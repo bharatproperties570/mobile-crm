@@ -20,6 +20,7 @@ import { getDealHealth } from "@/services/stageEngine.service";
 import { formatSize, getSizeLabel } from "@/utils/format.utils";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { safeApiCall } from "@/services/api.helpers";
+import { usePermissions } from "@/hooks/usePermissions";
 import DealPriceJourneyCard from "./components/DealPriceJourneyCard";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -218,6 +219,7 @@ export default function DealDetailScreen() {
     const { trackCall } = useCallTracking();
     const { getLookupValue } = useLookup();
     const { users, findUser } = useUsers();
+    const { canRentalField } = usePermissions();
     
     // 🚀 GHOST HYDRATION: Initialize with forwarded data for instant UI
     const [deal, setDeal] = useState<any>(() => {
@@ -768,6 +770,30 @@ export default function DealDetailScreen() {
                     <ScrollView contentContainerStyle={styles.innerScroll}>
 
                         <DealPriceJourneyCard dealId={id as string} deal={deal} />
+
+                        {/rent|lease/i.test(String(lv(deal.intent, getLookupValue, findUser))) && (canRentalField("mandatesConsent") || canRentalField("inspections")) && (
+                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: "#0284C7" }]}>
+                                <Text style={[styles.cardTitle, { color: "#0284C7" }]}>Rental Field Actions</Text>
+                                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                                    {canRentalField("mandatesConsent") && (
+                                        <TouchableOpacity
+                                            style={{ backgroundColor: "#7C3AED", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 }}
+                                            onPress={() => router.push({ pathname: "/rental-mandate-consent" as any, params: { dealId: String(id), mandateId: deal.rentalConfig?.mandateId || "" } })}
+                                        >
+                                            <Text style={{ color: "#fff", fontSize: 12, fontWeight: "700" }}>Mandate Consent / Ping</Text>
+                                        </TouchableOpacity>
+                                    )}
+                                    {canRentalField("inspections") && (
+                                        <TouchableOpacity
+                                            style={{ backgroundColor: "#0F766E", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 }}
+                                            onPress={() => router.push("/rental-inspection" as any)}
+                                        >
+                                            <Text style={{ color: "#fff", fontSize: 12, fontWeight: "700" }}>35-Pt Inspect</Text>
+                                        </TouchableOpacity>
+                                    )}
+                                </View>
+                            </View>
+                        )}
 
                         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <Text style={[styles.cardTitle, { color: theme.text }]}>Pricing Architecture</Text>

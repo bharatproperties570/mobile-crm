@@ -470,6 +470,28 @@ export default function AddDealScreen() {
                 payload.inventoryId = selectedUnit._id;
             }
 
+            // Sync Rental Mandate & Heartbeat configuration when creating Rent / Lease deal
+            if (formData.intent === 'Rent' || formData.intent === 'Lease') {
+                const monthlyRent = Number(payload.expectedRent || payload.price || 0);
+                payload.price = monthlyRent || payload.price || 0;
+                payload.autoSyncMandate = true;
+                payload.financialDetails = {
+                    ...(payload.financialDetails || {}),
+                    monthlyRent,
+                    securityDeposit: Number(payload.securityDeposit || 0),
+                    leaseTermMonths: Number(payload.leaseTermMonths || 11),
+                    lockInMonths: Number(payload.lockInMonths || 6),
+                };
+                payload.rentalConfig = {
+                    ...(payload.rentalConfig || {}),
+                    mandateType: 'Exclusive',
+                    autoSyncMandate: true,
+                    consentMethod: 'Digital',
+                    mandateExpiryDays: 15,
+                    heartbeat: { enabled: true, intervalDays: 3 },
+                };
+            }
+
             // ── Enterprise Field Rules Validation (Backend Rules) ──────────
             // Admin-configured mandatory/pattern rules from backend.
             // Cached 5 min — no extra latency on repeated form opens.

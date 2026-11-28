@@ -4,22 +4,33 @@ import { useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useDepartment } from "@/context/DepartmentContext";
 import { useTheme } from "@/context/ThemeContext";
+import { usePermissions } from "@/hooks/usePermissions";
+import type { MobileModulePermissions } from "@/utils/rbac";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
-const TABS_CONFIG = [
-    { name: 'index', label: 'Home', icon: 'home-outline', iconActive: 'home' },
-    { name: 'leads', label: 'Leads', icon: 'people-outline', iconActive: 'people' },
-    { name: 'deals', label: 'Deals', icon: 'wallet-outline', iconActive: 'wallet' },
-    { name: 'bookings', label: 'Bookings', icon: 'document-text-outline', iconActive: 'document-text' },
-    { name: 'activities', label: 'Activities', icon: 'calendar-outline', iconActive: 'calendar' },
-    { name: 'communication', label: 'Inbox', icon: 'chatbox-ellipses-outline', iconActive: 'chatbox-ellipses' },
-    { name: 'contacts', label: 'Contacts', icon: 'person-circle-outline', iconActive: 'person-circle' },
-    { name: 'companies', label: 'Company', icon: 'business-outline', iconActive: 'business' },
-    { name: 'inventory', label: 'Inventory', icon: 'grid-outline', iconActive: 'grid' },
-    { name: 'projects', label: 'Projects', icon: 'layers-outline', iconActive: 'layers' },
-    { name: 'marketing', label: 'Marketing', icon: 'megaphone-outline', iconActive: 'megaphone' },
-    { name: 'intake', label: 'Intake', icon: 'scan-outline', iconActive: 'scan' },
+interface TabConfigItem {
+    name: string;
+    label: string;
+    icon: string;
+    iconActive: string;
+    moduleKey: keyof MobileModulePermissions | "home" | "communication" | "intake";
+}
+
+const TABS_CONFIG: TabConfigItem[] = [
+    { name: 'index', label: 'Home', icon: 'home-outline', iconActive: 'home', moduleKey: 'home' },
+    { name: 'rental', label: 'Rental', icon: 'key-outline', iconActive: 'key', moduleKey: 'rentals' },
+    { name: 'leads', label: 'Leads', icon: 'people-outline', iconActive: 'people', moduleKey: 'leads' },
+    { name: 'deals', label: 'Deals', icon: 'wallet-outline', iconActive: 'wallet', moduleKey: 'deals' },
+    { name: 'bookings', label: 'Bookings', icon: 'document-text-outline', iconActive: 'document-text', moduleKey: 'bookings' },
+    { name: 'activities', label: 'Activities', icon: 'calendar-outline', iconActive: 'calendar', moduleKey: 'activities' },
+    { name: 'communication', label: 'Inbox', icon: 'chatbox-ellipses-outline', iconActive: 'chatbox-ellipses', moduleKey: 'communication' },
+    { name: 'contacts', label: 'Contacts', icon: 'person-circle-outline', iconActive: 'person-circle', moduleKey: 'contacts' },
+    { name: 'companies', label: 'Company', icon: 'business-outline', iconActive: 'business', moduleKey: 'companies' },
+    { name: 'inventory', label: 'Inventory', icon: 'grid-outline', iconActive: 'grid', moduleKey: 'inventory' },
+    { name: 'projects', label: 'Projects', icon: 'layers-outline', iconActive: 'layers', moduleKey: 'projects' },
+    { name: 'marketing', label: 'Marketing', icon: 'megaphone-outline', iconActive: 'megaphone', moduleKey: 'marketing' },
+    { name: 'intake', label: 'Intake', icon: 'scan-outline', iconActive: 'scan', moduleKey: 'intake' },
 ];
 
 const AnimatedTabItem = ({ route, isFocused, activeColor, navigation, config }: any) => {
@@ -112,7 +123,7 @@ const AnimatedTabItem = ({ route, isFocused, activeColor, navigation, config }: 
     );
 };
 
-function CustomTabBar({ state, descriptors, navigation, activeColor }: any) {
+function CustomTabBar({ state, descriptors, navigation, activeColor, canAccessModule }: any) {
     const { theme } = useTheme();
     return (
         <View style={[styles.tabBarContainer, { backgroundColor: theme.glassBg, borderColor: theme.glassBorder }]}>
@@ -127,7 +138,7 @@ function CustomTabBar({ state, descriptors, navigation, activeColor }: any) {
                     const isFocused = state.index === index;
                     const config = TABS_CONFIG.find(t => t.name === route.name);
 
-                    if (!config || options.href === null) return null;
+                    if (!config || options.href === null || !canAccessModule(config.moduleKey)) return null;
 
                     return (
                         <AnimatedTabItem
@@ -149,14 +160,12 @@ function CustomTabBar({ state, descriptors, navigation, activeColor }: any) {
 export default function TabsLayout() {
     const { config } = useDepartment();
     const { theme } = useTheme();
-
-    // In Omni-Nav, all tabs are visible and accessible. 
-    // We hta-ing the DepartmentSwitcher and consolidating all icons in one place.
+    const { canAccessModule } = usePermissions();
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.background }}>
             <Tabs
-                tabBar={(props) => <CustomTabBar {...props} activeColor={config.color} />}
+                tabBar={(props) => <CustomTabBar {...props} activeColor={config.color} canAccessModule={canAccessModule} />}
                 screenOptions={{
                     headerShown: false,
                 }}
@@ -167,6 +176,7 @@ export default function TabsLayout() {
                         name={tab.name}
                         options={{
                             title: tab.label,
+                            href: canAccessModule(tab.moduleKey) ? undefined : null,
                         }}
                     />
                 ))}

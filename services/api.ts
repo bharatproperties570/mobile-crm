@@ -156,7 +156,7 @@ api.interceptors.response.use(
         error.response = { data: { message: msg } };
     }
 
-    if (status === 401 && !error.config._retry) {
+    if (status === 401 && !error.config._retry && !url.includes('/auth/login')) {
       // 1. If the refresh call itself fails, we must logout
       if (url.includes('/auth/refresh')) {
         console.warn('[API] Refresh token expired. Force logout.');

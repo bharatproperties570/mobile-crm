@@ -36,6 +36,7 @@
         "android.permission.BIND_TELECOM_CONNECTION_SERVICE",
         "android.permission.READ_CALENDAR",
         "android.permission.WRITE_CALENDAR",
+        "CAMERA",
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION"
       ],
@@ -69,6 +70,18 @@
       "expo-splash-screen",
       "expo-status-bar",
       "expo-web-browser",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Bharat Properties CRM to verify property GPS location during inspections and site visits."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Bharat Properties CRM to capture timestamped property inspection and handover photos."
+        }
+      ],
       "./plugins/withCallKeep"
     ],
     "experiments": {

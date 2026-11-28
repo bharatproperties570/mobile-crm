@@ -1,8 +1,12 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { useRouter, useSegments, useRootNavigationState } from "expo-router";
+import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import NetInfo from "@react-native-community/netinfo";
+import * as Notifications from "expo-notifications";
 import { storage } from "@/services/storage";
 import api, { set401Callback } from "@/services/api";
+import { flushPendingFieldActions } from "@/services/rentalField.service";
 import * as SplashScreen from "expo-splash-screen";
 
 interface AuthContextType {
@@ -14,6 +18,7 @@ interface AuthContextType {
     login: (token: string, refreshToken: string, user: any) => Promise<void>;
     logout: () => Promise<void>;
     checkAuth: () => Promise<void>;
+    refreshCapabilities: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -76,6 +81,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         console.warn("[AuthContext] userData parse failed — ignoring cached user");
                     }
                 }
+                refreshCapabilities().catch(() => {});
             } else {
                 console.log("[AuthContext] No token — user must log in");
             }
@@ -142,6 +148,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // NOTE: Intentionally NOT including `segments` in deps — it causes loop
     // when navigating. token+loading is the correct minimal dependency set.
 
+    const registerPushDeviceBestEffort = async () => {
+        try {
+            const { status } = await Notifications.getPermissionsAsync();
+            if (status !== "granted") return;
+            const expoToken = await Notifications.getExpoPushTokenAsync().catch(() => null);
+            if (expoToken?.data) {
+                await api.post("/auth/register-device", {
+                    token: expoToken.data,
+                    platform: Platform.OS === "ios" ? "ios" : "android",
+                }).catch(() => {});
+            }
+        } catch {}
+    };
+
+    const refreshCapabilities = async () => {
+        try {
+            const res = await api.get("/auth/me");
+            const latestUser = res.data?.user || res.data?.data;
+            if (latestUser) {
+                setUser(latestUser);
+                await storage.setItem("userData", JSON.stringify(latestUser));
+            }
+        } catch {}
+    };
+
+    // Auto-flush offline field queue when network connectivity returns
+    useEffect(() => {
+        if (!token) return;
+        const unsubscribe = NetInfo.addEventListener((state) => {
+            if (state.isConnected && state.isInternetReachable !== false) {
+                flushPendingFieldActions().catch(() => {});
+            }
+        });
+        return () => unsubscribe();
+    }, [token]);
+
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
         setToken(newToken);
@@ -152,6 +194,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             storage.setItem("refreshToken", newRefreshToken),
             storage.setItem("userData", JSON.stringify(userData)),
         ]);
+        refreshCapabilities().catch(() => {});
+        registerPushDeviceBestEffort().catch(() => {});
     };
 
     const logout = async () => {
@@ -184,6 +228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 login,
                 logout,
                 checkAuth,
+                refreshCapabilities,
             }}
         >
             {children}
