@@ -1,0 +1,392 @@
+import React, { useState, useCallback } from 'react';
+import {
+    View, Text, StyleSheet, ScrollView, TouchableOpacity,
+    RefreshControl, ActivityIndicator, SafeAreaView, Alert
+} from 'react-native';
+import { useRouter, useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
+import api from '@/services/api';
+import { getFieldCommandSummary, MobileFieldSummaryPayload } from '@/services/rentalField.service';
+import {
+    clearConflictOutboxItems,
+    flushOfflineOutbox,
+    getOutboxItems,
+    OfflineOutboxItem,
+} from '@/services/offlineOutbox.service';
+import { RentalAccessGuard } from '@/components/RentalAccessGuard';
+
+export default function RentalFieldWorkspaceScreen() {
+    const router = useRouter();
+    const { theme } = useTheme();
+    const { user, isAdmin, appMode, hasRentalFieldAccess } = useAuth();
+
+    const [loading, setLoading] = useState(true);
+    const [refreshing, setRefreshing] = useState(false);
+    const [syncing, setSyncing] = useState(false);
+    const [summary, setSummary] = useState<MobileFieldSummaryPayload | null>(null);
+    const [outbox, setOutbox] = useState<OfflineOutboxItem[]>([]);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+    const loadData = useCallback(async () => {
+        try {
+            setErrorMsg(null);
+            const [res, queue] = await Promise.all([
+                getFieldCommandSummary(),
+                getOutboxItems(),
+            ]);
+            setSummary(res);
+            setOutbox(queue);
+        } catch (err: any) {
+            setErrorMsg(err?.response?.data?.message || err?.message || 'Unable to load Rental Field summary');
+            const queue = await getOutboxItems().catch(() => []);
+            setOutbox(queue);
+        } finally {
+            setLoading(false);
+            setRefreshing(false);
+        }
+    }, []);
+
+    useFocusEffect(
+        useCallback(() => {
+            loadData();
+        }, [loadData])
+    );
+
+    const handleSyncQueue = async () => {
+        setSyncing(true);
+        try {
+            const result = await flushOfflineOutbox(api);
+            await loadData();
+            Alert.alert(
+                'Offline Outbox Sync',
+                `Synced: ${result.synced}\nConflicts: ${result.conflicts}\nFailed: ${result.failed}\nRemaining: ${result.remaining}`
+            );
+        } finally {
+            setSyncing(false);
+        }
+    };
+
+    const handleClearConflicts = async () => {
+        await clearConflictOutboxItems();
+        await loadData();
+    };
+
+    const inspections = summary?.pendingInspections || [];
+    const mandates = summary?.mandatesForConsentAndHeartbeat || [];
+    const batches = summary?.todayVisitBatches || [];
+    const handovers = summary?.pendingHandovers || [];
+    const wallet = summary?.incentiveWallet || { accrued: 0, eligible: 0, released: 0, fraudHold: 0, total: 0 };
+
+    const conflictItems = outbox.filter((i) => i.status === 'conflict');
+    const pendingItems = outbox.filter((i) => i.status !== 'conflict');
+
+    const roleActions = [
+        hasRentalFieldAccess('inspections') && {
+            key: 'inspections',
+            title: 'Physical Inspections',
+            count: inspections.length,
+            desc: 'Checklist, Camera Evidence, GPS Tag & Pass/Fail',
+            icon: 'clipboard-outline',
+            color: '#7C3AED',
+            route: '/rental/inspection',
+        },
+        hasRentalFieldAccess('mandatesConsent') && {
+            key: 'mandates',
+            title: 'Mandate Consent & Heartbeat',
+            count: mandates.length,
+            desc: 'On-Spot Consent, 15d Expiry & 72h Availability Pulse',
+            icon: 'document-lock-outline',
+            color: '#0F766E',
+            route: '/rental/mandate-consent',
+        },
+        hasRentalFieldAccess('visitTours') && {
+            key: 'visits',
+            title: 'RM Multi-Property Visit Tours',
+            count: batches.length,
+            desc: '3-8 Stop Route, Maps Navigation & Live Tenant Feedback',
+            icon: 'navigate-outline',
+            color: '#2563EB',
+            route: '/rental/visit-tours',
+        },
+        hasRentalFieldAccess('handovers') && {
+            key: 'handovers',
+            title: 'Move-In / Move-Out Handovers',
+            count: handovers.length,
+            desc: 'Rooms, Furniture, Meters, Keys & Diff Comparison',
+            icon: 'key-outline',
+            color: '#D97706',
+            route: '/rental/handover',
+        },
+        hasRentalFieldAccess('incentives') && {
+            key: 'incentives',
+            title: 'My Incentives Wallet',
+            count: `₹${Number(wallet.eligible || 0).toLocaleString('en-IN')}`,
+            desc: 'Accrued, Eligible, Release Gate Blockers & Payouts',
+            icon: 'wallet-outline',
+            color: '#059669',
+            route: '/rental/incentives',
+        },
+    ].filter(Boolean) as Array<{
+        key: string;
+        title: string;
+        count: number | string;
+        desc: string;
+        icon: string;
+        color: string;
+        route: string;
+    }>;
+
+    return (
+        <RentalAccessGuard capability="view" featureTitle="Rental & Field Ops">
+            <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
+                <View style={[styles.topBar, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
+                    <View>
+                        <Text style={[styles.title, { color: theme.text }]}>Rental Field Command</Text>
+                        <Text style={[styles.subtitle, { color: theme.textMuted }]}>
+                            {isAdmin ? 'Admin Full Field Access' : user?.role?.name || 'Field Role'} • Mode: {appMode.toUpperCase()}
+                        </Text>
+                    </View>
+                    <TouchableOpacity
+                        style={[styles.modeBtn, { backgroundColor: '#0F766E18' }]}
+                        onPress={() => router.push('/settings' as any)}
+                    >
+                        <Ionicons name="options-outline" size={16} color="#0F766E" />
+                        <Text style={{ color: '#0F766E', fontSize: 12, fontWeight: '800' }}>Mode</Text>
+                    </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                    style={styles.scroll}
+                    contentContainerStyle={{ paddingBottom: 110 }}
+                    refreshControl={
+                        <RefreshControl
+                            refreshing={refreshing}
+                            onRefresh={() => {
+                                setRefreshing(true);
+                                loadData();
+                            }}
+                        />
+                    }
+                >
+                    {errorMsg ? (
+                        <View style={styles.errorBanner}>
+                            <Ionicons name="warning-outline" size={18} color="#B45309" />
+                            <Text style={{ color: '#92400E', fontSize: 12, fontWeight: '600', flex: 1 }}>{errorMsg}</Text>
+                        </View>
+                    ) : null}
+
+                    {/* Offline Sync & Conflict Queue */}
+                    {outbox.length > 0 ? (
+                        <View style={[styles.outboxCard, { backgroundColor: theme.card, borderColor: conflictItems.length > 0 ? '#EF4444' : '#F59E0B' }]}>
+                            <View style={styles.outboxHeader}>
+                                <Ionicons
+                                    name={conflictItems.length > 0 ? 'alert-circle' : 'cloud-upload-outline'}
+                                    size={20}
+                                    color={conflictItems.length > 0 ? '#DC2626' : '#D97706'}
+                                />
+                                <Text style={[styles.outboxTitle, { color: theme.text }]}>
+                                    Offline Field Outbox ({pendingItems.length} pending, {conflictItems.length} conflicts)
+                                </Text>
+                            </View>
+                            {outbox.slice(0, 4).map((item) => (
+                                <View key={item.id} style={[styles.outboxRow, { borderTopColor: theme.border }]}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={{ fontSize: 13, fontWeight: '700', color: theme.text }}>{item.entityLabel}</Text>
+                                        <Text style={{ fontSize: 11, color: item.status === 'conflict' ? '#DC2626' : theme.textMuted }}>
+                                            {item.actionType} • {item.lastError || 'Queued offline'}
+                                        </Text>
+                                    </View>
+                                    <View style={[styles.statusPill, { backgroundColor: item.status === 'conflict' ? '#FEE2E2' : '#FEF3C7' }]}>
+                                        <Text style={{ fontSize: 10, fontWeight: '800', color: item.status === 'conflict' ? '#991B1B' : '#92400E' }}>
+                                            {item.status.toUpperCase()}
+                                        </Text>
+                                    </View>
+                                </View>
+                            ))}
+                            <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                                <TouchableOpacity
+                                    style={[styles.syncBtn, { backgroundColor: '#0F766E', flex: 1 }]}
+                                    onPress={handleSyncQueue}
+                                    disabled={syncing}
+                                >
+                                    {syncing ? (
+                                        <ActivityIndicator size="small" color="#fff" />
+                                    ) : (
+                                        <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Retry Pending Queue</Text>
+                                    )}
+                                </TouchableOpacity>
+                                {conflictItems.length > 0 ? (
+                                    <TouchableOpacity
+                                        style={[styles.syncBtn, { backgroundColor: '#FEE2E2' }]}
+                                        onPress={handleClearConflicts}
+                                    >
+                                        <Text style={{ color: '#991B1B', fontWeight: '800', fontSize: 12 }}>Clear Conflicts</Text>
+                                    </TouchableOpacity>
+                                ) : null}
+                            </View>
+                        </View>
+                    ) : null}
+
+                    {loading ? (
+                        <ActivityIndicator size="large" color="#0F766E" style={{ marginTop: 40 }} />
+                    ) : (
+                        <>
+                            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>PERMITTED FIELD OPERATIONS</Text>
+                            {roleActions.map((card) => (
+                                <TouchableOpacity
+                                    key={card.key}
+                                    style={[styles.moduleCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+                                    onPress={() => router.push(card.route as any)}
+                                    activeOpacity={0.75}
+                                >
+                                    <View style={[styles.moduleIconBox, { backgroundColor: card.color + '18' }]}>
+                                        <Ionicons name={card.icon as any} size={22} color={card.color} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.moduleTitle, { color: theme.text }]}>{card.title}</Text>
+                                        <Text style={[styles.moduleDesc, { color: theme.textSecondary }]}>{card.desc}</Text>
+                                    </View>
+                                    <View style={[styles.countBadge, { backgroundColor: card.color + '15' }]}>
+                                        <Text style={{ color: card.color, fontSize: 14, fontWeight: '900' }}>{card.count}</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={18} color={theme.textMuted} style={{ marginLeft: 4 }} />
+                                </TouchableOpacity>
+                            ))}
+
+                            {/* Live Assigned Priority Queues Preview */}
+                            {hasRentalFieldAccess('inspections') && inspections.length > 0 ? (
+                                <View style={styles.queueSection}>
+                                    <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>NEXT INSPECTIONS</Text>
+                                    {inspections.slice(0, 3).map((insp: any) => (
+                                        <TouchableOpacity
+                                            key={insp._id}
+                                            style={[styles.queueItem, { backgroundColor: theme.card, borderColor: theme.border }]}
+                                            onPress={() => router.push({ pathname: '/rental/inspection' as any, params: { id: insp._id } })}
+                                        >
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.queueTitle, { color: theme.text }]}>
+                                                    {insp.propertyId?.projectName || 'Property'} • {insp.propertyId?.unitNo || ''}
+                                                </Text>
+                                                <Text style={[styles.queueMeta, { color: theme.textMuted }]}>
+                                                    {insp.status} • Scheduled {insp.scheduledDate ? new Date(insp.scheduledDate).toLocaleDateString('en-IN') : 'Today'}
+                                                </Text>
+                                            </View>
+                                            <Text style={{ color: '#7C3AED', fontWeight: '800', fontSize: 12 }}>Inspect -&gt;</Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </View>
+                            ) : null}
+
+                            {hasRentalFieldAccess('visitTours') && batches.length > 0 ? (
+                                <View style={styles.queueSection}>
+                                    <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>ACTIVE VISIT TOURS</Text>
+                                    {batches.slice(0, 3).map((batch: any) => (
+                                        <TouchableOpacity
+                                            key={batch._id}
+                                            style={[styles.queueItem, { backgroundColor: theme.card, borderColor: theme.border }]}
+                                            onPress={() => router.push({ pathname: '/rental/visit-tours' as any, params: { id: batch._id } })}
+                                        >
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.queueTitle, { color: theme.text }]}>
+                                                    {batch.batchNumber} • {(batch.visits || []).length} Stops
+                                                </Text>
+                                                <Text style={[styles.queueMeta, { color: theme.textMuted }]}>
+                                                    Tenant: {batch.tenantLeadId?.firstName || 'Prospect'} • {batch.status}
+                                                </Text>
+                                            </View>
+                                            <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Tour -&gt;</Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </View>
+                            ) : null}
+                        </>
+                    )}
+                </ScrollView>
+            </SafeAreaView>
+        </RentalAccessGuard>
+    );
+}
+
+const styles = StyleSheet.create({
+    container: { flex: 1 },
+    topBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 18,
+        paddingVertical: 14,
+        borderBottomWidth: 1,
+    },
+    title: { fontSize: 20, fontWeight: '900' },
+    subtitle: { fontSize: 11, fontWeight: '700', marginTop: 2 },
+    modeBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 12,
+    },
+    scroll: { flex: 1, paddingHorizontal: 16, paddingTop: 14 },
+    errorBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: '#FEF3C7',
+        borderWidth: 1,
+        borderColor: '#F59E0B',
+        borderRadius: 12,
+        padding: 12,
+        marginBottom: 14,
+    },
+    outboxCard: {
+        borderRadius: 16,
+        borderWidth: 1.5,
+        padding: 14,
+        marginBottom: 16,
+    },
+    outboxHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+    outboxTitle: { fontSize: 13, fontWeight: '800', flex: 1 },
+    outboxRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 8,
+        borderTopWidth: 1,
+        gap: 8,
+    },
+    statusPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+    syncBtn: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 10, alignItems: 'center' },
+    sectionLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6, marginBottom: 10, marginTop: 6 },
+    moduleCard: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: 14,
+        borderRadius: 18,
+        borderWidth: 1,
+        marginBottom: 10,
+        gap: 12,
+    },
+    moduleIconBox: {
+        width: 44,
+        height: 44,
+        borderRadius: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    moduleTitle: { fontSize: 15, fontWeight: '800' },
+    moduleDesc: { fontSize: 12, marginTop: 2 },
+    countBadge: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 },
+    queueSection: { marginTop: 14 },
+    queueItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        padding: 13,
+        borderRadius: 14,
+        borderWidth: 1,
+        marginBottom: 8,
+    },
+    queueTitle: { fontSize: 14, fontWeight: '800' },
+    queueMeta: { fontSize: 11, marginTop: 2 },
+});

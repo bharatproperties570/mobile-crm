@@ -4,11 +4,14 @@ import { useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useDepartment } from "@/context/DepartmentContext";
 import { useTheme } from "@/context/ThemeContext";
+import { useAuth } from "@/context/AuthContext";
+import { isTabAllowed } from "@/services/rbac";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 const TABS_CONFIG = [
     { name: 'index', label: 'Home', icon: 'home-outline', iconActive: 'home' },
+    { name: 'rental-field', label: 'Rental Ops', icon: 'key-outline', iconActive: 'key' },
     { name: 'leads', label: 'Leads', icon: 'people-outline', iconActive: 'people' },
     { name: 'deals', label: 'Deals', icon: 'wallet-outline', iconActive: 'wallet' },
     { name: 'bookings', label: 'Bookings', icon: 'document-text-outline', iconActive: 'document-text' },
@@ -149,9 +152,7 @@ function CustomTabBar({ state, descriptors, navigation, activeColor }: any) {
 export default function TabsLayout() {
     const { config } = useDepartment();
     const { theme } = useTheme();
-
-    // In Omni-Nav, all tabs are visible and accessible. 
-    // We hta-ing the DepartmentSwitcher and consolidating all icons in one place.
+    const { capabilities, appMode } = useAuth();
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.background }}>
@@ -161,17 +162,27 @@ export default function TabsLayout() {
                     headerShown: false,
                 }}
             >
-                {TABS_CONFIG.map(tab => (
-                    <Tabs.Screen
-                        key={tab.name}
-                        name={tab.name}
-                        options={{
-                            title: tab.label,
-                        }}
-                    />
-                ))}
+                {TABS_CONFIG.map((tab) => {
+                    const allowed = isTabAllowed(tab.name, capabilities, appMode);
+                    return (
+                        <Tabs.Screen
+                            key={tab.name}
+                            name={tab.name}
+                            options={{
+                                title: tab.label,
+                                href: allowed ? undefined : null,
+                            }}
+                        />
+                    );
+                })}
                 <Tabs.Screen
                     name="more"
+                    options={{
+                        href: null,
+                    }}
+                />
+                <Tabs.Screen
+                    name="accounts"
                     options={{
                         href: null,
                     }}

@@ -1,0 +1,371 @@
+import { Platform } from 'react-native';
+import api from './api';
+import {
+    createIdempotencyKey,
+    enqueueOfflineAction,
+    isNetworkOfflineError,
+} from './offlineOutbox.service';
+import type { MobileCapabilities } from './rbac';
+
+export interface GeoCaptureResult {
+    latitude: number;
+    longitude: number;
+    accuracyMeters?: number;
+    capturedAt: string;
+}
+
+export interface MobileFieldSummaryPayload {
+    capabilities: MobileCapabilities;
+    maskContacts: boolean;
+    pendingInspections: any[];
+    mandatesForConsentAndHeartbeat: any[];
+    todayVisitBatches: any[];
+    pendingHandovers: any[];
+    incentiveWallet: {
+        total: number;
+        accrued: number;
+        eligible: number;
+        released: number;
+        fraudHold: number;
+    };
+    incentives: any[];
+}
+
+export async function getCurrentPositionBestEffort(): Promise<GeoCaptureResult | null> {
+    try {
+        const geo = (globalThis as any)?.navigator?.geolocation;
+        if (!geo || typeof geo.getCurrentPosition !== 'function') {
+            return null;
+        }
+        return await new Promise<GeoCaptureResult | null>((resolve) => {
+            const timeoutId = setTimeout(() => resolve(null), 6000);
+            geo.getCurrentPosition(
+                (pos: any) => {
+                    clearTimeout(timeoutId);
+                    if (pos?.coords && Number.isFinite(pos.coords.latitude) && Number.isFinite(pos.coords.longitude)) {
+                        resolve({
+                            latitude: pos.coords.latitude,
+                            longitude: pos.coords.longitude,
+                            accuracyMeters: pos.coords.accuracy ?? undefined,
+                            capturedAt: new Date().toISOString(),
+                        });
+                    } else {
+                        resolve(null);
+                    }
+                },
+                () => {
+                    clearTimeout(timeoutId);
+                    resolve(null);
+                },
+                { enableHighAccuracy: true, timeout: 5000, maximumAge: 60000 }
+            );
+        });
+    } catch {
+        return null;
+    }
+}
+
+export async function uploadRentalEvidencePhoto(
+    asset: { uri: string; fileName?: string | null; name?: string | null; mimeType?: string | null },
+    meta: { entityType?: string; entityName?: string; docCategory?: string; docType?: string } = {}
+): Promise<string> {
+    const formData = new FormData();
+    const filename = asset.fileName || asset.name || `rental_evidence_${Date.now()}.jpg`;
+    const mimeType = asset.mimeType || 'image/jpeg';
+
+    if (Platform.OS === 'web') {
+        const resp = await fetch(asset.uri);
+        const blob = await resp.blob();
+        formData.append('file', blob, filename);
+    } else {
+        const fileUri = Platform.OS === 'android' ? asset.uri : asset.uri.replace('file://', '');
+        formData.append('file', {
+            uri: fileUri,
+            name: filename,
+            type: mimeType,
+        } as any);
+    }
+
+    formData.append('entityType', meta.entityType || 'RentalInspection');
+    formData.append('entityName', meta.entityName || 'Rental Field Evidence');
+    formData.append('docCategory', meta.docCategory || 'Evidence');
+    formData.append('docType', meta.docType || 'Image');
+
+    const res = await api.post('/upload', formData, {
+        headers: { Accept: 'application/json' },
+    });
+
+    const url =
+        res.data?.url ||
+        res.data?.data?.url ||
+        res.data?.fileUrl ||
+        res.data?.data?.fileUrl ||
+        asset.uri;
+    return String(url);
+}
+
+export async function getFieldCommandSummary(): Promise<MobileFieldSummaryPayload> {
+    const res = await api.get('/rental/mobile/field-summary');
+    return res.data?.data;
+}
+
+// ─── Mandates & Heartbeat ─────────────────────────────────────────────────
+export async function getMandates(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/mandates', { params });
+    return res.data?.data || [];
+}
+
+export async function recordMandateConsent(
+    mandateId: string,
+    payload: {
+        consentMethod: string;
+        consentEvidenceUrl?: string;
+        mandateDurationDays?: number;
+        startDate?: string;
+        expiryDate?: string;
+    }
+) {
+    const res = await api.post(`/rental/mandates/${mandateId}/consent`, payload);
+    return res.data;
+}
+
+export async function confirmMandateHeartbeat(
+    dealOrMandateId: string,
+    payload: { mandateId?: string; confirmedByOwner?: boolean; remarks?: string }
+) {
+    const res = await api.post(`/rental/heartbeat/${dealOrMandateId}/confirm`, payload);
+    return res.data;
+}
+
+// ─── Physical Inspections (Online + Offline Outbox Fallback) ───────────────
+export async function getInspections(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/inspections', { params });
+    return res.data?.data || [];
+}
+
+export async function getInspection(inspectionId: string) {
+    const res = await api.get(`/rental/inspections/${inspectionId}`);
+    return res.data?.data;
+}
+
+export async function updateInspection(inspectionId: string, payload: Record<string, any>) {
+    const res = await api.put(`/rental/inspections/${inspectionId}`, payload);
+    return res.data;
+}
+
+export async function completeInspection(
+    inspectionId: string,
+    payload: Record<string, any>,
+    entityLabel = 'Rental Inspection'
+): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const idempotencyKey = payload.idempotencyKey || createIdempotencyKey('insp');
+    const body = {
+        ...payload,
+        idempotencyKey,
+        capturedAt: payload.capturedAt || new Date().toISOString(),
+    };
+    const endpoint = `/rental/inspections/${inspectionId}/complete`;
+
+    try {
+        const res = await api.post(endpoint, body);
+        return { queuedOffline: false, data: res.data?.data };
+    } catch (err: any) {
+        if (isNetworkOfflineError(err)) {
+            const outboxItem = await enqueueOfflineAction({
+                actionType: 'COMPLETE_INSPECTION',
+                endpoint,
+                method: 'POST',
+                payload: body,
+                entityLabel,
+                idempotencyKey,
+            });
+            return { queuedOffline: true, outboxItem };
+        }
+        throw err;
+    }
+}
+
+export async function failInspection(
+    inspectionId: string,
+    payload: { failureReason: string; rescheduleDate?: string },
+    entityLabel = 'Rental Inspection'
+): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const endpoint = `/rental/inspections/${inspectionId}/fail`;
+    try {
+        const res = await api.post(endpoint, payload);
+        return { queuedOffline: false, data: res.data?.data };
+    } catch (err: any) {
+        if (isNetworkOfflineError(err)) {
+            const outboxItem = await enqueueOfflineAction({
+                actionType: 'FAIL_INSPECTION',
+                endpoint,
+                method: 'POST',
+                payload,
+                entityLabel,
+            });
+            return { queuedOffline: true, outboxItem };
+        }
+        throw err;
+    }
+}
+
+export async function addInspectionPhotos(
+    inspectionId: string,
+    photos: { url: string; category?: string; caption?: string }[]
+) {
+    const res = await api.post(`/rental/inspections/${inspectionId}/photos`, { photos });
+    return res.data;
+}
+
+// ─── RM Multi-Property Visit Tours ─────────────────────────────────────────
+export async function getVisitBatches(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/visit-batches', { params });
+    return res.data?.data || [];
+}
+
+export async function getVisitBatch(batchId: string) {
+    const res = await api.get(`/rental/visit-batches/${batchId}`);
+    return res.data?.data;
+}
+
+export async function updateVisitStop(
+    batchId: string,
+    visitId: string,
+    payload: Record<string, any>,
+    entityLabel = 'Visit Stop'
+): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const endpoint = `/rental/visit-batches/${batchId}/visits/${visitId}`;
+    try {
+        const res = await api.put(endpoint, payload);
+        return { queuedOffline: false, data: res.data?.data };
+    } catch (err: any) {
+        if (isNetworkOfflineError(err)) {
+            const outboxItem = await enqueueOfflineAction({
+                actionType: 'UPDATE_VISIT_STOP',
+                endpoint,
+                method: 'PUT',
+                payload,
+                entityLabel,
+            });
+            return { queuedOffline: true, outboxItem };
+        }
+        throw err;
+    }
+}
+
+export async function selectVisitPropertyAndApply(
+    batchId: string,
+    payload: {
+        propertyId: string;
+        proposedRent?: number;
+        proposedDeposit?: number;
+        proposedMoveInDate?: string;
+        leaseMonths?: number;
+        tenantProfileSummary?: string;
+    }
+) {
+    const res = await api.post(`/rental/visit-batches/${batchId}/select`, payload);
+    return res.data;
+}
+
+export async function optimizeVisitStops(propertyIds: string[]) {
+    const res = await api.post('/rental/visits/optimize-route', { propertyIds });
+    return res.data?.data;
+}
+
+// ─── Masked Contact Reveal ─────────────────────────────────────────────────
+export async function revealMaskedContact(
+    contactId: string,
+    payload: { entityType?: 'contact' | 'lead'; entityId?: string; purpose?: string } = {}
+) {
+    const res = await api.post(`/rental/contacts/${contactId}/reveal-contact`, {
+        purpose: payload.purpose || 'Mobile Field Coordination',
+        entityType: payload.entityType || 'contact',
+        entityId: payload.entityId || null,
+    });
+    return res.data?.data;
+}
+
+// ─── Handovers (Move-In / Move-Out + Offline Fallback) ─────────────────────
+export async function getTenancies(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/tenancies', { params });
+    return res.data?.data || [];
+}
+
+export async function getHandovers(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/handovers', { params });
+    return res.data?.data || [];
+}
+
+export async function saveMoveInHandover(
+    payload: Record<string, any>,
+    entityLabel = 'Move-In Handover'
+): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const idempotencyKey = payload.idempotencyKey || createIdempotencyKey('movein');
+    const body = {
+        ...payload,
+        idempotencyKey,
+        capturedAt: payload.capturedAt || new Date().toISOString(),
+    };
+    const endpoint = '/rental/handovers/move-in';
+    try {
+        const res = await api.post(endpoint, body);
+        return { queuedOffline: false, data: res.data?.data };
+    } catch (err: any) {
+        if (isNetworkOfflineError(err)) {
+            const outboxItem = await enqueueOfflineAction({
+                actionType: 'MOVE_IN_HANDOVER',
+                endpoint,
+                method: 'POST',
+                payload: body,
+                entityLabel,
+                idempotencyKey,
+            });
+            return { queuedOffline: true, outboxItem };
+        }
+        throw err;
+    }
+}
+
+export async function acknowledgeMoveInHandover(
+    handoverId: string,
+    payload: { party: 'Tenant' | 'Owner'; remarks?: string }
+) {
+    const res = await api.post(`/rental/handovers/${handoverId}/acknowledge-move-in`, payload);
+    return res.data;
+}
+
+export async function recordMoveOutInspection(
+    handoverId: string,
+    payload: Record<string, any>,
+    entityLabel = 'Move-Out Inspection'
+): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const endpoint = `/rental/handovers/${handoverId}/move-out`;
+    try {
+        const res = await api.post(endpoint, payload);
+        return { queuedOffline: false, data: res.data?.data };
+    } catch (err: any) {
+        if (isNetworkOfflineError(err)) {
+            const outboxItem = await enqueueOfflineAction({
+                actionType: 'MOVE_OUT_HANDOVER',
+                endpoint,
+                method: 'POST',
+                payload,
+                entityLabel,
+            });
+            return { queuedOffline: true, outboxItem };
+        }
+        throw err;
+    }
+}
+
+// ─── Incentives Wallet ─────────────────────────────────────────────────────
+export async function getMyIncentives(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/incentives', {
+        params: { employeeId: 'me', ...params },
+    });
+    return {
+        items: res.data?.data || [],
+        summary: res.data?.employeeSummary || [],
+    };
+}

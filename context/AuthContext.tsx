@@ -1,9 +1,24 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter, useSegments, useRootNavigationState } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { storage } from "@/services/storage";
 import api, { set401Callback } from "@/services/api";
 import * as SplashScreen from "expo-splash-screen";
+import {
+    AppMode,
+    MobileCapabilities,
+    MobileModuleKey,
+    RentalFieldKey,
+    resolveEffectiveAppMode,
+    resolveEffectiveCapabilities,
+    hasModuleAccess as checkModuleAccess,
+    hasRentalFieldAccess as checkRentalFieldAccess,
+    canUseFieldMode,
+    canUseClassicMode,
+} from "@/services/rbac";
+import { subscribeOutboxNetworkReplay } from "@/services/offlineOutbox.service";
+
+const APP_MODE_STORAGE_KEY = "@mobile_workspace_mode_v1";
 
 interface AuthContextType {
     token: string | null;
@@ -11,6 +26,16 @@ interface AuthContextType {
     user: any | null;
     isAuthenticated: boolean;
     loading: boolean;
+    isAdmin: boolean;
+    capabilities: MobileCapabilities;
+    preferredAppMode: AppMode;
+    appMode: AppMode;
+    canSwitchToField: boolean;
+    canSwitchToClassic: boolean;
+    setAppMode: (mode: AppMode) => Promise<void>;
+    hasModuleAccess: (moduleKey: MobileModuleKey) => boolean;
+    hasRentalFieldAccess: (fieldKey: RentalFieldKey) => boolean;
+    refreshSessionUser: () => Promise<any | null>;
     login: (token: string, refreshToken: string, user: any) => Promise<void>;
     logout: () => Promise<void>;
     checkAuth: () => Promise<void>;
@@ -22,9 +47,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [token, setToken] = useState<string | null>(null);
     const [refreshToken, setRefreshToken] = useState<string | null>(null);
     const [user, setUser] = useState<any | null>(null);
+    const [preferredAppMode, setPreferredAppMode] = useState<AppMode>("both");
 
     // loading=true on mount — prevents redirect engine from firing before auth check
     const [loading, setLoading] = useState(true);
+
+    const capabilities = useMemo(() => resolveEffectiveCapabilities(user), [user]);
+    const isAdmin = capabilities.isAdmin;
+    const canSwitchToField = useMemo(() => canUseFieldMode(capabilities), [capabilities]);
+    const canSwitchToClassic = useMemo(() => canUseClassicMode(capabilities), [capabilities]);
+    const appMode = useMemo(
+        () => resolveEffectiveAppMode(preferredAppMode, capabilities),
+        [preferredAppMode, capabilities]
+    );
+
+    const refreshSessionUser = useCallback(async () => {
+        try {
+            const res = await api.get("/auth/me");
+            const freshUser = res.data?.user || res.data?.data;
+            if (freshUser) {
+                setUser(freshUser);
+                await storage.setItem("userData", JSON.stringify(freshUser));
+                return freshUser;
+            }
+        } catch (err) {
+            console.warn("[AuthContext] /auth/me capability sync failed (using cached user):", (err as any)?.message);
+        }
+        return null;
+    }, []);
+
+    const setAppMode = useCallback(async (mode: AppMode) => {
+        setPreferredAppMode(mode);
+        await storage.setItem(APP_MODE_STORAGE_KEY, mode);
+    }, []);
+
+    const hasModuleAccess = useCallback(
+        (moduleKey: MobileModuleKey) => checkModuleAccess(capabilities, moduleKey),
+        [capabilities]
+    );
+
+    const hasRentalFieldAccess = useCallback(
+        (fieldKey: RentalFieldKey) => checkRentalFieldAccess(capabilities, fieldKey),
+        [capabilities]
+    );
 
     const router = useRouter();
     const rootNavigationState = useRootNavigationState();
@@ -59,11 +124,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, 8000);
 
         try {
-            const [savedToken, savedRefreshToken, savedUser] = await Promise.all([
+            const [savedToken, savedRefreshToken, savedUser, savedMode] = await Promise.all([
                 storage.getItem("authToken"),
                 storage.getItem("refreshToken"),
                 storage.getItem("userData"),
+                storage.getItem(APP_MODE_STORAGE_KEY),
             ]);
+
+            if (savedMode === "classic" || savedMode === "field" || savedMode === "both") {
+                setPreferredAppMode(savedMode);
+            }
 
             if (savedToken) {
                 console.log("[AuthContext] ✅ Token found — restoring session");
@@ -76,6 +146,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         console.warn("[AuthContext] userData parse failed — ignoring cached user");
                     }
                 }
+                // Refresh latest role / User Management RBAC capabilities in background
+                refreshSessionUser().catch(() => {});
             } else {
                 console.log("[AuthContext] No token — user must log in");
             }
@@ -173,6 +245,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {}
     };
 
+    useEffect(() => {
+        if (!token) return;
+        const unsubscribe = subscribeOutboxNetworkReplay(api, (res) => {
+            console.log(`[OfflineOutbox] Replayed: synced=${res.synced}, conflicts=${res.conflicts}, remaining=${res.remaining}`);
+        });
+        return () => unsubscribe();
+    }, [token]);
+
     return (
         <AuthContext.Provider
             value={{
@@ -181,6 +261,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 user,
                 isAuthenticated: !!token,
                 loading,
+                isAdmin,
+                capabilities,
+                preferredAppMode,
+                appMode,
+                canSwitchToField,
+                canSwitchToClassic,
+                setAppMode,
+                hasModuleAccess,
+                hasRentalFieldAccess,
+                refreshSessionUser,
                 login,
                 logout,
                 checkAuth,

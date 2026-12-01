@@ -11,17 +11,19 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 // The env var EXPO_PUBLIC_API_BASE_URL can override this.
 // ============================================================
 const MACHINE_IP = "192.168.1.13";
-const BACKEND_PORT = "4000";
+const BACKEND_PORT = "4001";
+export const API_URL_OVERRIDE_STORAGE_KEY = "@crm_api_base_url_override";
 
 const WEB_URL = `http://localhost:${BACKEND_PORT}/api`;
-const PROD_URL = "https://api.bharatproperties.co/api";
+export const PROD_URL = "https://api.bharatproperties.co/api";
 export const TUNNEL_URL = "https://bharat-properties-crm-v3.loca.lt/api";
-const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
+export const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
 // Choose base URL:
 // - If EXPO_PUBLIC_API_BASE_URL is set, use it (allows explicit override).
-// - Otherwise, default to LAN for native (development) and keep PROD for web.
+// - Otherwise, default to LAN for native (development) and local backend for web.
 const NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || LAN_URL;
-const BASE_URL = Platform.OS === "web" ? WEB_URL : NATIVE_URL;
+export const DEFAULT_BASE_URL = Platform.OS === "web" ? WEB_URL : NATIVE_URL;
+const BASE_URL = DEFAULT_BASE_URL;
 
 console.log(`[API] Configuration Initialized:`);
 console.log(`- Platform: ${Platform.OS}`);
@@ -190,7 +192,8 @@ api.interceptors.response.use(
         }
 
         console.log('[API] Attempting silent token refresh...');
-        const res = await axios.post(`${BASE_URL}/auth/refresh`, {
+        const activeBaseUrl = api.defaults.baseURL || BASE_URL;
+        const res = await axios.post(`${activeBaseUrl}/auth/refresh`, {
           refreshToken: savedRefreshToken
         }, {
           headers: { 
@@ -245,12 +248,28 @@ api.interceptors.response.use(
   }
 );
 
-// Helper to dynamically update base URL (e.g., fallback to tunnel)
-export const setApiBaseUrl = (newBaseUrl: string) => {
-  if (newBaseUrl) {
-    api.defaults.baseURL = newBaseUrl;
-    console.log(`[API] Base URL dynamically set to ${newBaseUrl}`);
+// Hydrate saved API URL override at startup
+storage.getItem(API_URL_OVERRIDE_STORAGE_KEY).then((savedUrl) => {
+  if (savedUrl && /^https?:\/\//i.test(savedUrl.trim())) {
+    api.defaults.baseURL = savedUrl.trim();
+    console.log(`[API] Restored custom Base URL override: ${savedUrl.trim()}`);
   }
+}).catch(() => {});
+
+// Helper to dynamically update base URL (e.g., Settings server switch / fallback)
+export const setApiBaseUrl = async (newBaseUrl: string) => {
+  if (newBaseUrl && /^https?:\/\//i.test(newBaseUrl.trim())) {
+    const clean = newBaseUrl.trim();
+    api.defaults.baseURL = clean;
+    await storage.setItem(API_URL_OVERRIDE_STORAGE_KEY, clean);
+    console.log(`[API] Base URL dynamically set to ${clean}`);
+  }
+};
+
+export const resetApiBaseUrl = async () => {
+  api.defaults.baseURL = DEFAULT_BASE_URL;
+  await storage.deleteItem(API_URL_OVERRIDE_STORAGE_KEY);
+  console.log(`[API] Base URL reset to default: ${DEFAULT_BASE_URL}`);
 };
 
 export default api;

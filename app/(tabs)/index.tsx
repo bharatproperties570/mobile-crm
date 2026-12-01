@@ -20,6 +20,8 @@ import { useAuth } from "@/context/AuthContext";
 import { useNotifications } from "@/context/NotificationContext";
 import { NotificationListModal } from "@/components/NotificationListModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { getFieldCommandSummary, MobileFieldSummaryPayload } from "@/services/rentalField.service";
+import { getOutboxItems } from "@/services/offlineOutbox.service";
 
 const CACHE_KEY_DASHBOARD = "@cache_dashboard_stats";
 
@@ -430,11 +432,14 @@ export default function MissionControlScreen() {
     const isDark = theme.background === '#0F172A';
     const { getLookupValue } = useLookup();
     const { simulateIncomingCall } = useCallTracking();
-    const { isAuthenticated } = useAuth();
+    const { isAuthenticated, user, appMode, hasModuleAccess, hasRentalFieldAccess } = useAuth();
     const { unreadCount } = useNotifications();
     const [dashboardData, setDashboardData] = useState<DashboardStats | null>(null);
     const [stats, setStats] = useState<any>({});
     const [activities, setActivities] = useState<any[]>([]);
+    const [fieldSummary, setFieldSummary] = useState<MobileFieldSummaryPayload | null>(null);
+    const [outboxPending, setOutboxPending] = useState(0);
+    const [outboxConflicts, setOutboxConflicts] = useState(0);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const { notifications, unreadCount: nc, loading: nl, markAsRead: mr, markAllAsRead: mar, fetchNotifications: fn } = useNotifications();
@@ -477,11 +482,29 @@ export default function MissionControlScreen() {
                 else params.userId = selectedFilter;
             }
 
+            const wantClassic = appMode !== 'field' && (
+                hasModuleAccess('leads') ||
+                hasModuleAccess('deals') ||
+                hasModuleAccess('inventory') ||
+                hasModuleAccess('projects') ||
+                hasModuleAccess('activities')
+            );
+            const wantField = appMode !== 'classic' && hasRentalFieldAccess('view');
+
             // 2. Parallel Fetching for Fresh Data
-            const [actvRes, dsRes] = await Promise.all([
-                getActivities({ status: 'Pending', limit: 5 }).catch(() => null),
-                getDashboardStats(params).catch(() => null)
+            const [actvRes, dsRes, rfRes, outboxItems] = await Promise.all([
+                wantClassic ? getActivities({ status: 'Pending', limit: 5 }).catch(() => null) : Promise.resolve(null),
+                wantClassic ? getDashboardStats(params).catch(() => null) : Promise.resolve(null),
+                wantField ? getFieldCommandSummary().catch(() => null) : Promise.resolve(null),
+                wantField ? getOutboxItems().catch(() => []) : Promise.resolve([]),
             ]);
+
+            if (wantField) {
+                if (rfRes) setFieldSummary(rfRes);
+                const list = Array.isArray(outboxItems) ? outboxItems : [];
+                setOutboxPending(list.filter((i: any) => i.status !== 'conflict').length);
+                setOutboxConflicts(list.filter((i: any) => i.status === 'conflict').length);
+            }
 
             if (actvRes) {
                 const actData = actvRes?.data ?? actvRes?.records ?? [];
@@ -518,7 +541,7 @@ export default function MissionControlScreen() {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [fadeAnim, selectedFilter, isAuthenticated]);
+    }, [fadeAnim, selectedFilter, isAuthenticated, appMode, hasModuleAccess, hasRentalFieldAccess]);
 
     useFocusEffect(
         useCallback(() => {
@@ -918,6 +941,155 @@ export default function MissionControlScreen() {
         );
     };
 
+    const renderRentalFieldSection = () => {
+        if (appMode === 'classic' || !hasRentalFieldAccess('view')) return null;
+
+        const fieldCards = [
+            hasRentalFieldAccess('inspections') && {
+                key: 'inspections',
+                label: 'Inspections',
+                value: String(fieldSummary?.pendingInspections?.length ?? 0),
+                sub: 'Scheduled / In Progress',
+                icon: 'clipboard-outline',
+                color: '#7C3AED',
+                route: '/rental/inspection',
+            },
+            hasRentalFieldAccess('mandatesConsent') && {
+                key: 'mandates',
+                label: 'Mandates & Heartbeat',
+                value: String(fieldSummary?.mandatesForConsentAndHeartbeat?.length ?? 0),
+                sub: 'Consent & 72h Pulse',
+                icon: 'document-lock-outline',
+                color: '#0F766E',
+                route: '/rental/mandate-consent',
+            },
+            hasRentalFieldAccess('visitTours') && {
+                key: 'visits',
+                label: 'RM Visit Tours',
+                value: String(fieldSummary?.todayVisitBatches?.length ?? 0),
+                sub: 'Multi-Property Stops',
+                icon: 'navigate-outline',
+                color: '#2563EB',
+                route: '/rental/visit-tours',
+            },
+            hasRentalFieldAccess('handovers') && {
+                key: 'handovers',
+                label: 'Handovers (In/Out)',
+                value: String(fieldSummary?.pendingHandovers?.length ?? 0),
+                sub: 'Meters, Keys & Photos',
+                icon: 'key-outline',
+                color: '#D97706',
+                route: '/rental/handover',
+            },
+            hasRentalFieldAccess('incentives') && {
+                key: 'incentives',
+                label: 'Incentives Wallet',
+                value: `₹${Number(fieldSummary?.incentiveWallet?.eligible || 0).toLocaleString('en-IN')}`,
+                sub: 'Eligible Payouts',
+                icon: 'wallet-outline',
+                color: '#059669',
+                route: '/rental/incentives',
+            },
+        ].filter(Boolean) as Array<{
+            key: string;
+            label: string;
+            value: string;
+            sub: string;
+            icon: string;
+            color: string;
+            route: string;
+        }>;
+
+        return (
+            <View style={[styles.pipelineContainer, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 20 }]}>
+                <View style={styles.pipeHeaderRow}>
+                    <View>
+                        <Text style={[styles.sectionHeader, { color: theme.textMuted, marginBottom: 2 }]}>RENTAL & FIELD OPS</Text>
+                        <Text style={{ fontSize: 16, fontWeight: '800', color: theme.text }}>
+                            {appMode === 'field' ? 'Dedicated Field Command' : 'Field Operations Suite'}
+                        </Text>
+                    </View>
+                    <TouchableOpacity
+                        style={{ backgroundColor: '#0F766E18', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 }}
+                        onPress={() => router.push('/settings' as any)}
+                    >
+                        <Text style={{ color: '#0F766E', fontSize: 11, fontWeight: '800' }}>
+                            {appMode === 'field' ? 'FIELD MODE' : 'UNIFIED MODE'}
+                        </Text>
+                    </TouchableOpacity>
+                </View>
+
+                {(outboxPending > 0 || outboxConflicts > 0) && (
+                    <TouchableOpacity
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: 10,
+                            borderRadius: 12,
+                            marginBottom: 12,
+                            backgroundColor: outboxConflicts > 0 ? '#FEF2F2' : '#FFFBEB',
+                            borderWidth: 1,
+                            borderColor: outboxConflicts > 0 ? '#FCA5A5' : '#FCD34D',
+                        }}
+                        onPress={() => router.push('/settings' as any)}
+                    >
+                        <Ionicons
+                            name={outboxConflicts > 0 ? 'alert-circle' : 'cloud-upload-outline'}
+                            size={16}
+                            color={outboxConflicts > 0 ? '#DC2626' : '#D97706'}
+                        />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: outboxConflicts > 0 ? '#991B1B' : '#92400E', flex: 1 }}>
+                            Offline Queue: {outboxPending} pending • {outboxConflicts} conflicts
+                        </Text>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#2563EB' }}>Sync</Text>
+                    </TouchableOpacity>
+                )}
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                    {fieldCards.map((fc) => (
+                        <TouchableOpacity
+                            key={fc.key}
+                            style={{
+                                width: '48%',
+                                padding: 12,
+                                borderRadius: 14,
+                                borderWidth: 1,
+                                borderColor: theme.border,
+                                backgroundColor: theme.background,
+                            }}
+                            onPress={() => router.push(fc.route as any)}
+                        >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                                <Ionicons name={fc.icon as any} size={18} color={fc.color} />
+                                <Text style={{ fontSize: 17, fontWeight: '900', color: fc.color }}>{fc.value}</Text>
+                            </View>
+                            <Text style={{ fontSize: 13, fontWeight: '800', color: theme.text }} numberOfLines={1}>{fc.label}</Text>
+                            <Text style={{ fontSize: 11, color: theme.textMuted, marginTop: 2 }} numberOfLines={1}>{fc.sub}</Text>
+                        </TouchableOpacity>
+                    ))}
+                </View>
+
+                <TouchableOpacity
+                    style={{
+                        marginTop: 14,
+                        backgroundColor: '#0F766E',
+                        paddingVertical: 13,
+                        borderRadius: 14,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                    }}
+                    onPress={() => router.push('/(tabs)/rental-field' as any)}
+                >
+                    <Ionicons name="key-outline" size={18} color="#fff" />
+                    <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800' }}>Open Rental Field Workspace</Text>
+                </TouchableOpacity>
+            </View>
+        );
+    };
+
     const renderPostSalesDashboard = () => (
         <View>
             <View style={styles.grid}>
@@ -971,14 +1143,19 @@ export default function MissionControlScreen() {
                                 style={styles.headerLogo} 
                             />
                             <View>
-                                <Text style={[styles.greetText, { color: theme.text }]}>Morning, Bharat</Text>
+                                <Text style={[styles.greetText, { color: theme.text }]}>Morning, {user?.fullName?.split(" ")?.[0] || "Bharat"}</Text>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
                                     <View style={[styles.versionBadge, { backgroundColor: theme.primary + '20' }]}>
-                                        <Text style={[styles.versionText, { color: theme.primary }]}>v3.0 PREMIUM</Text>
+                                        <Text style={[styles.versionText, { color: theme.primary }]}>v3.1 ENTERPRISE</Text>
                                     </View>
-                                    <View style={[styles.autoPilotBadge, { backgroundColor: 'rgba(53, 185, 122, 0.1)' }]}>
-                                        <Text style={[styles.autoPilotText, { color: '#35B97A' }]}>⚡ AUTO-PILOT</Text>
-                                    </View>
+                                    <TouchableOpacity
+                                        style={[styles.autoPilotBadge, { backgroundColor: appMode === 'field' ? 'rgba(124, 58, 237, 0.14)' : 'rgba(53, 185, 122, 0.1)' }]}
+                                        onPress={() => router.push('/settings' as any)}
+                                    >
+                                        <Text style={[styles.autoPilotText, { color: appMode === 'field' ? '#7C3AED' : '#35B97A' }]}>
+                                            {appMode === 'field' ? '🔑 FIELD OPS' : appMode === 'classic' ? '⚡ CLASSIC CRM' : '⚡ HYBRID'}
+                                        </Text>
+                                    </TouchableOpacity>
                                 </View>
                                 <TouchableOpacity 
                                     style={[styles.filterSelector, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' }]}
@@ -1042,92 +1219,104 @@ export default function MissionControlScreen() {
                         onClose={() => setIsNotificationModalOpen(false)} 
                     />
                     
-                    {/* Performance Index Header Component */}
-                    <View style={[styles.performanceRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                        <View style={styles.perfInfo}>
-                            <View style={styles.perfHeaderRow}>
-                                <Text style={[styles.perfTitle, { color: theme.textMuted }]}>Performance Index</Text>
-                                <View style={styles.trendIndicator}>
-                                    <Ionicons name={dashboardData?.performance?.trend && dashboardData.performance.trend >= 0 ? "caret-up" : "caret-down"} size={12} color={dashboardData?.performance?.trend && dashboardData.performance.trend >= 0 ? "#10B981" : "#EF4444"} />
-                                    <Text style={styles.trendText}>{dashboardData?.performance?.trend || 0}%</Text>
+                    {/* Performance Index Header Component (Classic / Both Mode Only) */}
+                    {appMode !== 'field' && (hasModuleAccess('leads') || hasModuleAccess('deals') || hasModuleAccess('bookings')) && (
+                        <View style={[styles.performanceRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                            <View style={styles.perfInfo}>
+                                <View style={styles.perfHeaderRow}>
+                                    <Text style={[styles.perfTitle, { color: theme.textMuted }]}>Performance Index</Text>
+                                    <View style={styles.trendIndicator}>
+                                        <Ionicons name={dashboardData?.performance?.trend && dashboardData.performance.trend >= 0 ? "caret-up" : "caret-down"} size={12} color={dashboardData?.performance?.trend && dashboardData.performance.trend >= 0 ? "#10B981" : "#EF4444"} />
+                                        <Text style={styles.trendText}>{dashboardData?.performance?.trend || 0}%</Text>
+                                    </View>
+                                </View>
+                                <View style={styles.targetGrid}>
+                                    <View style={styles.targetCell}>
+                                        <Text style={[styles.targetValSmall, { color: theme.text }]}>₹{(dashboardData?.performance?.target || 0) / 100000}L</Text>
+                                        <Text style={[styles.targetLabelSmall, { color: theme.textMuted }]}>Target</Text>
+                                    </View>
+                                    <View style={styles.targetCell}>
+                                        <Text style={[styles.targetValSmall, { color: isDark ? '#34D399' : "#10B981" }]}>₹{(dashboardData?.performance?.achieved || 0) / 100000}L</Text>
+                                        <Text style={[styles.targetLabelSmall, { color: theme.textMuted }]}>Achieved</Text>
+                                    </View>
+                                    <View style={styles.targetCell}>
+                                        <Text style={[styles.targetValSmall, { color: isDark ? '#FBBF24' : "#F59E0B" }]}>₹{(dashboardData?.performance?.remaining || 0) / 100000}L</Text>
+                                        <Text style={styles.targetLabelSmall}>Rem.</Text>
+                                    </View>
+                                    <View style={styles.targetCell}>
+                                        <Text style={[styles.targetValSmall, { color: isDark ? '#60A5FA' : "#3B82F6" }]}>{Math.round(dashboardData?.performance?.conversion || 0)}%</Text>
+                                        <Text style={styles.targetLabelSmall}>Conv.</Text>
+                                    </View>
                                 </View>
                             </View>
-                            <View style={styles.targetGrid}>
-                                <View style={styles.targetCell}>
-                                    <Text style={[styles.targetValSmall, { color: theme.text }]}>₹{(dashboardData?.performance?.target || 0) / 100000}L</Text>
-                                    <Text style={[styles.targetLabelSmall, { color: theme.textMuted }]}>Target</Text>
-                                </View>
-                                <View style={styles.targetCell}>
-                                    <Text style={[styles.targetValSmall, { color: isDark ? '#34D399' : "#10B981" }]}>₹{(dashboardData?.performance?.achieved || 0) / 100000}L</Text>
-                                    <Text style={[styles.targetLabelSmall, { color: theme.textMuted }]}>Achieved</Text>
-                                </View>
-                                <View style={styles.targetCell}>
-                                    <Text style={[styles.targetValSmall, { color: isDark ? '#FBBF24' : "#F59E0B" }]}>₹{(dashboardData?.performance?.remaining || 0) / 100000}L</Text>
-                                    <Text style={styles.targetLabelSmall}>Rem.</Text>
-                                </View>
-                                <View style={styles.targetCell}>
-                                    <Text style={[styles.targetValSmall, { color: isDark ? '#60A5FA' : "#3B82F6" }]}>{Math.round(dashboardData?.performance?.conversion || 0)}%</Text>
-                                    <Text style={styles.targetLabelSmall}>Conv.</Text>
-                                </View>
-                            </View>
+                            <ProgressRing progress={dashboardData?.performance?.conversion || 0} size={72} strokeWidth={7} color={theme.primary} />
                         </View>
-                        <ProgressRing progress={dashboardData?.performance?.conversion || 0} size={72} strokeWidth={7} color={theme.primary} />
-                    </View>
-
-                {/* 2. Smart KPI Horizontal Scroll Row */}
-                <View style={styles.kpiContainer}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
-                        <KPIItem label="Leads" value={stats.leads || 0} icon="people" color="#3B82F6" delay={0} />
-                        <KPIItem label="Deals" value={stats.deals || 0} icon="briefcase" color="#F59E0B" delay={100} />
-                        <KPIItem label="Inv." value={stats.inventory || 0} icon="cube" color="#8B5CF6" delay={200} />
-                        <KPIItem label="Proj." value={dashboardData?.projects || 0} icon="business" color="#4F46E5" delay={300} />
-                        <KPIItem label="Revenue" value={Math.round((dashboardData?.performance?.revenue || 0) / 1000)} icon="wallet" color="#10B981" delay={400} trend="up" />
-                    </ScrollView>
-                </View>
-
-                <View style={styles.content}>
-                    {loading ? (
-                        <ActivityIndicator size="large" color={config.color} style={{ marginTop: 60 }} />
-                    ) : (
-                        <>
-                            {currentDept === 'Sales' && renderSalesDashboard()}
-                            {currentDept === 'Inventory' && renderInventoryDashboard()}
-                            {currentDept === 'Post-Sales' && renderPostSalesDashboard()}
-                        </>
                     )}
 
-                    {/* 8. Smart Insight Card */}
-                    <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} />
-
-                    {/* 9. Command Log (Timeline View) */}
-                    <View style={[styles.activityBox, { paddingBottom: 10, marginBottom: 30 }]}>
-                        <Text style={styles.sectionTitle}>Command Log (Recent Events)</Text>
-                        {dashboardData?.recentActivityFeed?.length ? (
-                            <View style={styles.timelineContainer}>
-                                <View style={styles.timelineLine} />
-                                {dashboardData.recentActivityFeed.slice(0, 6).map((act, idx) => {
-                                    const aIcon: any = { Call: 'call', WhatsApp: 'logo-whatsapp', Meeting: 'people', Note: 'document-text', Email: 'mail', Site_Visit: 'pin' };
-                                    const aColor: any = { Call: '#10B981', WhatsApp: '#25D366', Meeting: '#4F46E5', Note: '#F59E0B', Email: '#3B82F6', Site_Visit: '#8B5CF6' };
-                                    const config = { color: aColor[act.type] || theme.primary };
-                                    return <CommandLogItem key={idx} act={act} idx={idx} config={config} router={router} />;
-                                })}
-                            </View>
-                        ) : activities.length > 0 ? (
-                            <View style={styles.timelineContainer}>
-                                <View style={styles.timelineLine} />
-                                {activities.map((act, idx) => (
-                                    <CommandLogItem key={act._id} act={act} idx={idx} config={config} router={router} />
-                                ))}
-                            </View>
-                        ) : (
-                            <Text style={styles.emptyText}>Standing by... No logs reported.</Text>
-                        )}
+                {/* 2. Smart KPI Horizontal Scroll Row (RBAC Filtered) */}
+                {appMode !== 'field' && (
+                    <View style={styles.kpiContainer}>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
+                            {hasModuleAccess('leads') && <KPIItem label="Leads" value={stats.leads || 0} icon="people" color="#3B82F6" delay={0} />}
+                            {hasModuleAccess('deals') && <KPIItem label="Deals" value={stats.deals || 0} icon="briefcase" color="#F59E0B" delay={100} />}
+                            {hasModuleAccess('inventory') && <KPIItem label="Inv." value={stats.inventory || 0} icon="cube" color="#8B5CF6" delay={200} />}
+                            {hasModuleAccess('projects') && <KPIItem label="Proj." value={dashboardData?.projects || 0} icon="business" color="#4F46E5" delay={300} />}
+                            {(hasModuleAccess('bookings') || hasModuleAccess('reports')) && (
+                                <KPIItem label="Revenue" value={Math.round((dashboardData?.performance?.revenue || 0) / 1000)} icon="wallet" color="#10B981" delay={400} trend="up" />
+                            )}
+                        </ScrollView>
                     </View>
+                )}
+
+                <View style={styles.content}>
+                    {renderRentalFieldSection()}
+
+                    {appMode !== 'field' && (
+                        loading ? (
+                            <ActivityIndicator size="large" color={config.color} style={{ marginTop: 60 }} />
+                        ) : (
+                            <>
+                                {currentDept === 'Sales' && (hasModuleAccess('leads') || hasModuleAccess('deals') || hasModuleAccess('activities')) && renderSalesDashboard()}
+                                {currentDept === 'Inventory' && (hasModuleAccess('inventory') || hasModuleAccess('projects')) && renderInventoryDashboard()}
+                                {currentDept === 'Post-Sales' && (hasModuleAccess('bookings') || hasModuleAccess('deals')) && renderPostSalesDashboard()}
+                            </>
+                        )
+                    )}
+
+                    {/* 8. Smart Insight Card (Classic / Both Mode Only) */}
+                    {appMode !== 'field' && <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} />}
+
+                    {/* 9. Command Log (Timeline View - Classic / Both Mode & Activities RBAC) */}
+                    {appMode !== 'field' && (hasModuleAccess('activities') || hasModuleAccess('leads')) && (
+                        <View style={[styles.activityBox, { paddingBottom: 10, marginBottom: 30 }]}>
+                            <Text style={styles.sectionTitle}>Command Log (Recent Events)</Text>
+                            {dashboardData?.recentActivityFeed?.length ? (
+                                <View style={styles.timelineContainer}>
+                                    <View style={styles.timelineLine} />
+                                    {dashboardData.recentActivityFeed.slice(0, 6).map((act, idx) => {
+                                        const aIcon: any = { Call: 'call', WhatsApp: 'logo-whatsapp', Meeting: 'people', Note: 'document-text', Email: 'mail', Site_Visit: 'pin' };
+                                        const aColor: any = { Call: '#10B981', WhatsApp: '#25D366', Meeting: '#4F46E5', Note: '#F59E0B', Email: '#3B82F6', Site_Visit: '#8B5CF6' };
+                                        const config = { color: aColor[act.type] || theme.primary };
+                                        return <CommandLogItem key={idx} act={act} idx={idx} config={config} router={router} />;
+                                    })}
+                                </View>
+                            ) : activities.length > 0 ? (
+                                <View style={styles.timelineContainer}>
+                                    <View style={styles.timelineLine} />
+                                    {activities.map((act, idx) => (
+                                        <CommandLogItem key={act._id} act={act} idx={idx} config={config} router={router} />
+                                    ))}
+                                </View>
+                            ) : (
+                                <Text style={styles.emptyText}>Standing by... No logs reported.</Text>
+                            )}
+                        </View>
+                    )}
 
                     {/* System Message */}
                     <View style={styles.systemNote}>
                         <Text style={styles.systemNoteText}>
-                            💡 System morphing active. Current terminal optimized for {currentDept} workflow.
+                            💡 Active mode: {appMode === 'field' ? 'Rental & Field Ops' : appMode === 'classic' ? `Classic ${currentDept}` : `Unified Hybrid (${currentDept} + Rental Field)`}.
                         </Text>
                     </View>
                 </View>
