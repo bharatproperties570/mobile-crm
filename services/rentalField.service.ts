@@ -187,12 +187,18 @@ export async function completeInspection(
 
 export async function failInspection(
     inspectionId: string,
-    payload: { failureReason: string; rescheduleDate?: string },
+    payload: { failureReason: string; rescheduleDate?: string; idempotencyKey?: string; capturedAt?: string },
     entityLabel = 'Rental Inspection'
 ): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const idempotencyKey = payload.idempotencyKey || createIdempotencyKey('insp_fail');
+    const body = {
+        ...payload,
+        idempotencyKey,
+        capturedAt: payload.capturedAt || new Date().toISOString(),
+    };
     const endpoint = `/rental/inspections/${inspectionId}/fail`;
     try {
-        const res = await api.post(endpoint, payload);
+        const res = await api.post(endpoint, body);
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
@@ -200,8 +206,9 @@ export async function failInspection(
                 actionType: 'FAIL_INSPECTION',
                 endpoint,
                 method: 'POST',
-                payload,
+                payload: body,
                 entityLabel,
+                idempotencyKey,
             });
             return { queuedOffline: true, outboxItem };
         }
@@ -234,9 +241,15 @@ export async function updateVisitStop(
     payload: Record<string, any>,
     entityLabel = 'Visit Stop'
 ): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const idempotencyKey = payload.idempotencyKey || createIdempotencyKey('visit');
+    const body = {
+        ...payload,
+        idempotencyKey,
+        capturedAt: payload.capturedAt || new Date().toISOString(),
+    };
     const endpoint = `/rental/visit-batches/${batchId}/visits/${visitId}`;
     try {
-        const res = await api.put(endpoint, payload);
+        const res = await api.put(endpoint, body);
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
@@ -244,8 +257,9 @@ export async function updateVisitStop(
                 actionType: 'UPDATE_VISIT_STOP',
                 endpoint,
                 method: 'PUT',
-                payload,
+                payload: body,
                 entityLabel,
+                idempotencyKey,
             });
             return { queuedOffline: true, outboxItem };
         }
@@ -340,9 +354,15 @@ export async function recordMoveOutInspection(
     payload: Record<string, any>,
     entityLabel = 'Move-Out Inspection'
 ): Promise<{ queuedOffline: boolean; data?: any; outboxItem?: any }> {
+    const idempotencyKey = payload.idempotencyKey || createIdempotencyKey('moveout');
+    const body = {
+        ...payload,
+        idempotencyKey,
+        capturedAt: payload.capturedAt || new Date().toISOString(),
+    };
     const endpoint = `/rental/handovers/${handoverId}/move-out`;
     try {
-        const res = await api.post(endpoint, payload);
+        const res = await api.post(endpoint, body);
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
@@ -350,8 +370,9 @@ export async function recordMoveOutInspection(
                 actionType: 'MOVE_OUT_HANDOVER',
                 endpoint,
                 method: 'POST',
-                payload,
+                payload: body,
                 entityLabel,
+                idempotencyKey,
             });
             return { queuedOffline: true, outboxItem };
         }

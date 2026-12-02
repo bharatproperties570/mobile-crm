@@ -292,4 +292,37 @@ test('Offline-to-online sync keeps idempotencyKey across failed network attempts
     assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'mandatesConsent'), true);
     assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'inspections'), false);
     assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'contactReveal'), false);
+
+    // Offline failInspection & recordMoveOutInspection retain identical upfront idempotencyKey into outbox
+    let observedHttpKey = null;
+    const fieldSvc = loadTsModule('services/rentalField.service.ts', {
+        'react-native': { Platform: { OS: 'android' } },
+        './api': {
+            __esModule: true,
+            default: {
+                post: async (_url, body) => {
+                    observedHttpKey = body?.idempotencyKey;
+                    const netErr = new Error('Network Error');
+                    netErr.code = 'ERR_NETWORK';
+                    throw netErr;
+                },
+                put: async (_url, body) => {
+                    observedHttpKey = body?.idempotencyKey;
+                    const netErr = new Error('Network Error');
+                    netErr.code = 'ERR_NETWORK';
+                    throw netErr;
+                },
+            },
+        },
+        './offlineOutbox.service': outbox,
+    });
+
+    const failRes = await fieldSvc.failInspection('insp99', { failureReason: 'Locked door' });
+    assert.equal(failRes.queuedOffline, true);
+    assert.ok(observedHttpKey && failRes.outboxItem.idempotencyKey === observedHttpKey);
+
+    observedHttpKey = null;
+    const moveOutRes = await fieldSvc.recordMoveOutInspection('hnd99', { roomChecklist: [] });
+    assert.equal(moveOutRes.queuedOffline, true);
+    assert.ok(observedHttpKey && moveOutRes.outboxItem.idempotencyKey === observedHttpKey);
 });
