@@ -219,3 +219,77 @@ test('Offline outbox enqueues with idempotencyKey, syncs 200 items, and quaranti
     await outbox.clearConflictOutboxItems();
     assert.equal((await outbox.getOutboxItems()).length, 0);
 });
+
+test('Offline-to-online sync keeps idempotencyKey across failed network attempts and enforces field screen RBAC', async () => {
+    const store = new Map();
+    const outbox = loadTsModule('services/offlineOutbox.service.ts', {
+        '@react-native-async-storage/async-storage': {
+            __esModule: true,
+            default: {
+                getItem: async (k) => (store.has(k) ? store.get(k) : null),
+                setItem: async (k, v) => { store.set(k, v); },
+            },
+        },
+        '@react-native-community/netinfo': {
+            __esModule: true,
+            default: { addEventListener: () => () => {} },
+        },
+    });
+
+    const enqueued = await outbox.enqueueOfflineAction({
+        actionType: 'UPDATE_VISIT_STOP',
+        endpoint: '/rental/visit-batches/vb1/visits/v1',
+        method: 'PUT',
+        payload: { status: 'Visited', rating: 5 },
+        entityLabel: 'Stop 1',
+    });
+
+    const firstFlush = await outbox.flushOfflineOutbox({
+        request: async () => {
+            const netErr = new Error('Network Error');
+            netErr.code = 'ERR_NETWORK';
+            throw netErr;
+        },
+    });
+    assert.equal(firstFlush.synced, 0);
+    assert.equal(firstFlush.failed, 0);
+    assert.equal(firstFlush.remaining, 1);
+    const queuedAfterFail = await outbox.getOutboxItems();
+    assert.equal(queuedAfterFail.length, 1);
+    assert.equal(queuedAfterFail[0].status, 'pending');
+    assert.equal(queuedAfterFail[0].idempotencyKey, enqueued.idempotencyKey);
+    assert.equal(queuedAfterFail[0].retryCount, 1);
+
+    const seenKeys = [];
+    const secondFlush = await outbox.flushOfflineOutbox({
+        request: async ({ data }) => {
+            seenKeys.push(data.idempotencyKey);
+            return { status: 200, data: { success: true } };
+        },
+    });
+    assert.equal(secondFlush.synced, 1);
+    assert.equal(secondFlush.remaining, 0);
+    assert.deepEqual(seenKeys, [enqueued.idempotencyKey]);
+
+    const leasingExec = rbac.resolveEffectiveCapabilities({
+        email: 'exec@bharatproperties.local',
+        isAdmin: false,
+        mobileCapabilities: {
+            isAdmin: false,
+            modules: { leads: true, deals: true, rentals: true, inventory: true, activities: true },
+            rentalField: {
+                view: true,
+                inspections: false,
+                mandatesConsent: true,
+                visitTours: true,
+                handovers: true,
+                incentives: true,
+                contactReveal: false,
+            },
+        },
+    });
+    assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'visitTours'), true);
+    assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'mandatesConsent'), true);
+    assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'inspections'), false);
+    assert.equal(rbac.hasRentalFieldAccess(leasingExec, 'contactReveal'), false);
+});
