@@ -49,6 +49,7 @@ export default function OutcomeScreen() {
     const pMobile = params.mobile as string;
     const pJarvisAutoAnalyze = params.jarvisAutoAnalyze === 'true';
     const jarvisAutoTriggeredRef = useRef(false);
+    const activeIdempotencyKeyRef = useRef<string | null>(null);
     const router = useRouter();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -85,6 +86,7 @@ export default function OutcomeScreen() {
     const [jarvisAnalysisResult, setJarvisAnalysisResult] = useState<any>(null);
 
     useEffect(() => {
+        activeIdempotencyKeyRef.current = null;
         if (id) {
             loadInitialData();
         }
@@ -416,7 +418,10 @@ export default function OutcomeScreen() {
             };
 
             let savedActivity;
-            const idempotencyKey = createIdempotencyKey('outcome');
+            if (!activeIdempotencyKeyRef.current) {
+                activeIdempotencyKeyRef.current = createIdempotencyKey('outcome');
+            }
+            const idempotencyKey = activeIdempotencyKeyRef.current;
             try {
                 if (id === 'new') {
                     const res = await api.post("/activities", payload, {
@@ -429,6 +434,7 @@ export default function OutcomeScreen() {
                     });
                     savedActivity = res.data?.data || activity;
                 }
+                activeIdempotencyKeyRef.current = null;
             } catch (saveErr: any) {
                 const isOfflineError =
                     saveErr?.code === 'ECONNABORTED' ||
@@ -441,6 +447,7 @@ export default function OutcomeScreen() {
                         idempotencyKey,
                         entityLabel: payload.subject || 'Activity Outcome',
                     });
+                    activeIdempotencyKeyRef.current = null;
                     Alert.alert(
                         "Saved Offline",
                         "No network connection. Your outcome has been safely queued and will sync automatically when online.",

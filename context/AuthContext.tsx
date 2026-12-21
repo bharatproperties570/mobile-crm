@@ -3,6 +3,8 @@ import { useRouter, useSegments, useRootNavigationState } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { storage } from "@/services/storage";
 import api, { set401Callback } from "@/services/api";
+import { clearOfflineQueue } from "@/services/offlineQueue.service";
+import jarvisService from "@/services/jarvis.service";
 import * as SplashScreen from "expo-splash-screen";
 
 interface AuthContextType {
@@ -199,8 +201,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             storage.deleteItem("refreshToken"),
             storage.deleteItem("userData"),
         ]);
-        // Clear all user-scoped caches and pending offline mutation queues
+        // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
         try {
+            await Promise.all([
+                clearOfflineQueue(),
+                jarvisService.clearOfflineQueue(),
+            ]);
             const keys = await AsyncStorage.getAllKeys();
             const cacheKeys = keys.filter(
                 (k) =>

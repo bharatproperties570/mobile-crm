@@ -15,7 +15,7 @@
 ## 2. Automated Verification Gates (Run Before Release)
 - [ ] `npm ci` (clean deterministic install from `package-lock.json` + `patch-package`)
 - [ ] `npx tsc --noEmit` (must exit `0` with `0` errors)
-- [ ] `npm test -- --no-cache --runInBand` (all 13 suites / 50 tests must pass)
+- [ ] `npm test -- --no-cache --runInBand` (all 14 suites / 57 tests must pass)
 - [ ] `git diff --check` (no trailing whitespace or merge conflict markers)
 - [ ] Verify `.quarantine/` contains only archived legacy scripts and is not imported anywhere
 
@@ -36,10 +36,11 @@ Because mobile-only remediation cannot alter backend routes/deployments, complet
 - [ ] **Authentication & Device Push Registration**: Verify login, `/auth/me` role capability hydration, `/auth/refresh` concurrency on 401, `/auth/logout` revocation, and `POST /auth/register-device` on a physical Android custom dev client.
 - [ ] **Android Telephony (Physical Device)**: Verify `react-native-callkeep` + `react-native-call-log` on Android custom dev client (permissions prompt, delta `last_call_sync_ts` deduplication, outcome navigation).
 - [ ] **Offline Mutation Queue**: Disconnect network, complete a Call Outcome, reconnect, verify `POST /activities` replays with `X-Idempotency-Key` without duplicate activities.
+- [ ] **Backend & Live Execution Details**: See [ENTERPRISE_LIVE_TEST_AND_BACKEND_PLAN.md](./ENTERPRISE_LIVE_TEST_AND_BACKEND_PLAN.md) for executable staging scripts and MongoDB partial unique index plan.
 - [ ] **Backend Follow-Up Items**:
-  1. Ensure `backend/routes/jarvis.routes.js` is tracked in backend git and mounts `getTeamPerformanceController`, `processMeetingNotesController`, and `handleJarvisSpeak`.
+  1. Ensure production backend deployment includes `backend/routes/jarvis.routes.js` & `backend/controllers/jarvis.controller.js` parity (verified tracked on backend branch `release/enterprise-filters-2026-12-15` `dff752c4`).
   2. Add a mobile sequence unenroll/pause endpoint if unenroll from mobile is required.
-  3. Enforce `X-Idempotency-Key` deduplication server-side on `POST /api/activities` and `POST /api/bookings/:id/payments`.
+  3. Add server-side `X-Idempotency-Key` enforcement + partial unique index on `POST /api/activities` (`POST /api/bookings/:id/payments` already enforces `idempotencyKey` server-side).
 
 ## 6. Release Build Command (DO NOT RUN WITHOUT PO SIGN-OFF)
 ```bash

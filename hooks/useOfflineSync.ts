@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { useAuth } from '../context/AuthContext';
 import { flushOfflineQueue, getOfflineQueue } from '../services/offlineQueue.service';
@@ -64,9 +65,16 @@ export function useOfflineSync(): OfflineSyncState {
     const unsubscribe = NetInfo.addEventListener(handleState);
     NetInfo.fetch().then(handleState).catch(() => {});
 
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && isAuthenticated) {
+        NetInfo.fetch().then(handleState).catch(() => {});
+      }
+    });
+
     return () => {
       isMountedRef.current = false;
       unsubscribe();
+      appSub.remove();
     };
   }, [isAuthenticated, refreshQueueStats, syncNow]);
 

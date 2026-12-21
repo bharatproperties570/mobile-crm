@@ -1,6 +1,8 @@
 /**
- * Centralized Single-Org Mobile RBAC Evaluator (M12)
- * Mirrors backend Role.moduleAccess and resolveMobileCapabilities contracts.
+ * Centralized Single-Org Mobile RBAC Evaluator (M12 / M16-R1)
+ * Mirrors backend Role.moduleAccess, financialPermissions, approvalRights,
+ * and resolveMobileCapabilities contracts.
+ * Unknown/missing roles & modules fail closed for restricted UI access.
  * Server authorization always remains authoritative.
  */
 
@@ -32,64 +34,132 @@ export type RentalFieldCapability =
   | 'incentives'
   | 'contactReveal';
 
+const KNOWN_MODULES = new Set<string>([
+  'index',
+  'leads',
+  'deals',
+  'contacts',
+  'companies',
+  'inventory',
+  'projects',
+  'activities',
+  'bookings',
+  'marketing',
+  'communication',
+  'intake',
+  'reports',
+  'matching',
+  'rentals',
+]);
+
+const KNOWN_ACTIONS = new Set<string>(['view', 'create', 'edit', 'delete', 'approve']);
+
+const KNOWN_RENTAL_CAPS = new Set<string>([
+  'view',
+  'inspections',
+  'mandatesConsent',
+  'visitTours',
+  'handovers',
+  'incentives',
+  'contactReveal',
+]);
+
 /**
- * Matches backend elevated admin check without inventing multi-tenant roles.
+ * Matches backend isElevatedAdminUser / permission.service admin resolution
+ * without introducing multi-tenant abstractions.
  */
 export function isAdminUser(user: any): boolean {
   if (!user || typeof user !== 'object') return false;
-  if (user.isAdmin === true || user.mobileCapabilities?.isAdmin === true) {
+  if (
+    user.isAdmin === true ||
+    user.mobileCapabilities?.isAdmin === true ||
+    user.isSuperAdmin === true ||
+    user.isSystemOwner === true ||
+    user.dataScope === 'all'
+  ) {
     return true;
   }
+
+  const roleObj = user.role && typeof user.role === 'object' ? user.role : null;
+  if (roleObj?.defaultDataScope === 'all') {
+    return true;
+  }
+
   const roleName =
     typeof user.role === 'string'
       ? user.role
-      : user.role?.name || user.roleName || '';
-  if (/^(admin|super\s*admin|administrator)$/i.test(String(roleName).trim())) {
-    return true;
-  }
-  return user.dataScope === 'all' && !user.role?.moduleAccess;
+      : roleObj?.name || user.roleName || '';
+  return /^(admin|super\s*admin|system\s*admin|system\s*owner|owner|administrator)$/i.test(
+    String(roleName).trim()
+  );
 }
 
-function readModuleAccessFlag(
-  moduleAccess: Record<string, any>,
+function readRoleModuleFlag(
+  roleObj: Record<string, any>,
   module: CrmModule,
   action: PermissionAction
 ): boolean | undefined {
-  if (!moduleAccess || typeof moduleAccess !== 'object') return undefined;
+  const moduleAccess =
+    roleObj?.moduleAccess && typeof roleObj.moduleAccess === 'object'
+      ? roleObj.moduleAccess
+      : undefined;
+  if (!moduleAccess) return undefined;
 
   if (module === 'bookings') {
-    const payFlag = moduleAccess.payments?.[action];
-    const dealFlag = moduleAccess.deals?.[action];
-    const bookingFlag = moduleAccess.bookings?.[action];
-    if (
-      payFlag === undefined &&
-      dealFlag === undefined &&
-      bookingFlag === undefined
-    ) {
-      return undefined;
+    if (action === 'approve') {
+      const fin = roleObj.financialPermissions?.approvePayment;
+      const dealAppr = roleObj.approvalRights?.approveDeal;
+      if (fin === undefined && dealAppr === undefined) return undefined;
+      return Boolean(fin || dealAppr);
     }
-    return Boolean(payFlag || dealFlag || bookingFlag);
+    if (action === 'view') {
+      const hasAnyKey =
+        moduleAccess.payments?.view !== undefined ||
+        moduleAccess.deals?.view !== undefined ||
+        moduleAccess.rentals?.view !== undefined ||
+        moduleAccess.commission?.view !== undefined;
+      if (!hasAnyKey) return undefined;
+      return Boolean(
+        moduleAccess.payments?.view ||
+          moduleAccess.deals?.view ||
+          moduleAccess.rentals?.view ||
+          moduleAccess.commission?.view
+      );
+    }
+    const payVal = moduleAccess.payments?.[action];
+    const dealVal = moduleAccess.deals?.[action];
+    if (payVal === undefined && dealVal === undefined) return undefined;
+    return Boolean(payVal || dealVal);
   }
 
   if (module === 'marketing') {
-    const campFlag = moduleAccess.campaigns?.[action];
-    const mktFlag = moduleAccess.marketing?.[action];
-    if (campFlag === undefined && mktFlag === undefined) return undefined;
-    return Boolean(campFlag || mktFlag);
+    const campVal = moduleAccess.campaigns?.[action];
+    if (campVal === undefined) return undefined;
+    return Boolean(campVal);
   }
 
   if (module === 'communication') {
-    const actFlag = moduleAccess.activities?.[action];
-    const leadFlag = moduleAccess.leads?.[action];
-    if (actFlag === undefined && leadFlag === undefined) return undefined;
-    return Boolean(actFlag || leadFlag);
+    if (action === 'delete' || action === 'approve') {
+      const actDel = moduleAccess.activities?.[action];
+      return actDel === undefined ? undefined : Boolean(actDel);
+    }
+    const actVal = moduleAccess.activities?.[action];
+    const leadVal = moduleAccess.leads?.[action];
+    if (actVal === undefined && leadVal === undefined) return undefined;
+    return Boolean(actVal || leadVal);
   }
 
   if (module === 'intake') {
-    const leadFlag = moduleAccess.leads?.[action];
-    const actFlag = moduleAccess.activities?.[action];
-    if (leadFlag === undefined && actFlag === undefined) return undefined;
-    return Boolean(leadFlag || actFlag);
+    if (action === 'delete' || action === 'approve') {
+      return false;
+    }
+    const leadVal = moduleAccess.leads?.[action];
+    return leadVal === undefined ? undefined : Boolean(leadVal);
+  }
+
+  if (module === 'deals' && action === 'approve') {
+    const dealAppr = roleObj.approvalRights?.approveDeal;
+    return dealAppr === undefined ? undefined : Boolean(dealAppr);
   }
 
   const modObj = moduleAccess[module];
@@ -98,70 +168,60 @@ function readModuleAccessFlag(
 }
 
 /**
- * Evaluate module/action permissions strictly from backend user.mobileCapabilities
- * and user.role.moduleAccess payloads.
+ * Evaluate module/action permissions strictly from backend role & mobileCapabilities.
+ * Unknown modules, unknown actions, missing roles, and partial permission definitions
+ * fail closed (return false) for restricted CRM modules.
  */
 export function hasModulePermission(
   user: any,
   module: CrmModule,
   action: PermissionAction = 'view'
 ): boolean {
-  if (!user) return false;
+  if (!user || typeof user !== 'object') return false;
+  if (!KNOWN_MODULES.has(module) || !KNOWN_ACTIONS.has(action)) return false;
+
+  // Authenticated users always retain Dashboard Home read access
   if (module === 'index') return action === 'view';
+
   if (isAdminUser(user)) return true;
 
-  const moduleAccess =
-    user?.role && typeof user.role === 'object' ? user.role.moduleAccess : undefined;
-  if (moduleAccess) {
-    const flag = readModuleAccessFlag(moduleAccess, module, action);
-    if (flag !== undefined) return flag;
+  const roleObj = user.role && typeof user.role === 'object' ? user.role : undefined;
+  if (roleObj) {
+    const roleFlag = readRoleModuleFlag(roleObj, module, action);
+    if (roleFlag !== undefined) return roleFlag;
   }
 
   const capModules = user?.mobileCapabilities?.modules;
   if (capModules && typeof capModules === 'object' && action === 'view') {
-    if (module === 'communication' || module === 'intake') {
-      return Boolean(capModules.leads || capModules.activities);
+    if (module === 'communication') {
+      if (capModules.activities !== undefined || capModules.leads !== undefined) {
+        return Boolean(capModules.activities || capModules.leads);
+      }
+      return false;
+    }
+    if (module === 'intake') {
+      return capModules.leads !== undefined ? Boolean(capModules.leads) : false;
     }
     if (capModules[module] !== undefined) {
       return Boolean(capModules[module]);
     }
   }
 
-  // Never grant destructive delete/approve client-side without explicit server capability
-  if (action === 'delete' || action === 'approve') {
-    return false;
-  }
-
-  // Conservative fallback while /auth/me hydrates full role payload on legacy cached sessions
-  return action === 'view';
+  // Fail closed when role or permission definition is missing/incomplete
+  return false;
 }
 
 export function canAccessTab(user: any, tabName: string): boolean {
-  if (!user) return false;
-  const knownTabs: Record<string, CrmModule> = {
-    index: 'index',
-    leads: 'leads',
-    deals: 'deals',
-    bookings: 'bookings',
-    activities: 'activities',
-    communication: 'communication',
-    contacts: 'contacts',
-    companies: 'companies',
-    inventory: 'inventory',
-    projects: 'projects',
-    marketing: 'marketing',
-    intake: 'intake',
-  };
-  const mapped = knownTabs[tabName];
-  if (!mapped) return false;
-  return hasModulePermission(user, mapped, 'view');
+  if (!user || !KNOWN_MODULES.has(tabName)) return false;
+  return hasModulePermission(user, tabName as CrmModule, 'view');
 }
 
 export function hasRentalCapability(
   user: any,
   capability: RentalFieldCapability
 ): boolean {
-  if (!user) return false;
+  if (!user || typeof user !== 'object') return false;
+  if (!KNOWN_RENTAL_CAPS.has(capability)) return false;
   if (isAdminUser(user)) return true;
   return Boolean(user?.mobileCapabilities?.rentalField?.[capability]);
 }

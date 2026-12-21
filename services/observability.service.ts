@@ -9,6 +9,7 @@ export type ObservabilitySeverity = 'info' | 'warn' | 'error' | 'fatal';
 export type ObservabilityCategory =
   | 'api'
   | 'auth'
+  | 'ai'
   | 'offline'
   | 'crash'
   | 'perf'
