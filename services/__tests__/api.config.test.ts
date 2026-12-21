@@ -8,24 +8,24 @@ describe('API Configuration Environment Resolution', () => {
 
     beforeEach(() => {
         originalEnv = process.env;
-        originalDev = global.__DEV__;
+        originalDev = (global as any).__DEV__;
         jest.resetModules(); // clears the cache so api.ts is re-evaluated
     });
 
     afterEach(() => {
         process.env = originalEnv;
-        global.__DEV__ = originalDev;
+        (global as any).__DEV__ = originalDev;
     });
 
     it('1. production environment resolves production API', () => {
-        global.__DEV__ = false;
+        (global as any).__DEV__ = false;
         process.env = { ...originalEnv, EXPO_PUBLIC_API_BASE_URL: 'https://api.bharatproperties.co/api' };
         const api = require('../api').default;
         expect(api.defaults.baseURL).toBe('https://api.bharatproperties.co/api');
     });
 
     it('2. production does not resolve LAN_URL (fails closed when env is missing)', () => {
-        global.__DEV__ = false;
+        (global as any).__DEV__ = false;
         process.env = { ...originalEnv };
         delete process.env.EXPO_PUBLIC_API_BASE_URL;
         
@@ -35,7 +35,7 @@ describe('API Configuration Environment Resolution', () => {
     });
 
     it('4. preview/development behavior remains valid', () => {
-        global.__DEV__ = true;
+        (global as any).__DEV__ = true;
         process.env = { ...originalEnv };
         delete process.env.EXPO_PUBLIC_API_BASE_URL;
         

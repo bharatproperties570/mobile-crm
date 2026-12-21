@@ -165,7 +165,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               activity: '/outcome',
             };
             const pathname = map[type];
-            if (pathname) {
+            if (type === 'activity') {
+              router.push(`/activity/${String(data.entityId)}` as any);
+            } else if (pathname) {
               router.push({ pathname: pathname as any, params: { id: String(data.entityId) } });
             }
           }

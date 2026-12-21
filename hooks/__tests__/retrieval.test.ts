@@ -1,17 +1,15 @@
-import { renderHook, act } from '@testing-library/react-hooks';
+import { renderHook, waitFor } from '@testing-library/react-native';
 import { useDocumentManager } from '../useDocumentManager';
 import * as docService from '../../services/documents.service';
 import { Alert, Linking } from 'react-native';
 
 jest.mock('../../services/documents.service');
-jest.mock('react-native', () => ({
-    Alert: { alert: jest.fn() },
-    Linking: { openURL: jest.fn().mockResolvedValue(true) }
-}));
 
 describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+        jest.spyOn(Linking, 'openURL').mockResolvedValue(true as any);
     });
 
     it('Contact: Phase 11 list retrieval & legacy mapping', async () => {
@@ -28,11 +26,11 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
 
         const legacyDocs = [{ url: 'http://legacy.com/doc', isInventoryDoc: true }];
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Contact', entityId: 'contact-1', legacyDocuments: legacyDocs })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(2);
     });
     
@@ -46,11 +44,11 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
             }]
         });
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Lead', entityId: 'lead-1' })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(1);
     });
     
@@ -64,11 +62,11 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
             }]
         });
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Deal', entityId: 'deal-1' })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(1);
     });
     
@@ -82,11 +80,11 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
             }]
         });
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Project', entityId: 'project-1' })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(1);
     });
 
@@ -109,11 +107,11 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
             { url: 'http://legacy.com/img', _mediaLegacyType: 'image' }
         ];
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Inventory', entityId: 'inv-1', legacyDocuments: legacyDocs })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(2);
         
         // Assert Phase 11 document is returned unaltered, preserving its authentic metadata
@@ -126,7 +124,7 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
             data: { url: 'https://s3.signed.url' }
         });
 
-        const { result } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Deal', entityId: 'deal-1', legacyDocuments: [] })
         );
 

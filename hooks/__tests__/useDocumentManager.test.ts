@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react-hooks';
+import { renderHook, waitFor } from '@testing-library/react-native';
 import { useDocumentManager } from '../useDocumentManager';
 import * as docService from '../../services/documents.service';
 import { Alert, Linking } from 'react-native';
@@ -9,14 +9,11 @@ jest.mock('../../services/documents.service', () => ({
     getDownloadUrl: jest.fn(),
 }));
 
-jest.mock('react-native', () => ({
-    Alert: { alert: jest.fn() },
-    Linking: { openURL: jest.fn().mockResolvedValue(true) }
-}));
-
 describe('useDocumentManager', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+        jest.spyOn(Linking, 'openURL').mockResolvedValue(true as any);
     });
 
     it('A. Phase 11 list success & C. Phase11 + legacy merge', async () => {
@@ -38,13 +35,11 @@ describe('useDocumentManager', () => {
 
         const legacyDocs = ['https://legacy.com/old.pdf'];
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Contact', entityId: 'ent-456', legacyDocuments: legacyDocs })
         );
 
-        expect(result.current.loading).toBe(true);
-        await waitForNextUpdate();
-        expect(result.current.loading).toBe(false);
+        await waitFor(() => expect(result.current.loading).toBe(false));
 
         expect(result.current.documents.length).toBe(2);
         
@@ -68,11 +63,11 @@ describe('useDocumentManager', () => {
 
         const legacyDocs = ['https://legacy.com/one.jpg', 'https://legacy.com/two.jpg'];
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Contact', entityId: 'ent-456', legacyDocuments: legacyDocs })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(2);
         expect(result.current.documents[0].source).toBe('legacy');
     });
@@ -86,11 +81,11 @@ describe('useDocumentManager', () => {
 
         const legacyDocs = ['https://dup.com', 'https://dup.com'];
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Contact', entityId: 'ent-456', legacyDocuments: legacyDocs })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         expect(result.current.documents.length).toBe(2);
         expect(result.current.documents[0].id).not.toBe(result.current.documents[1].id); // Uses index internally
     });
@@ -102,11 +97,11 @@ describe('useDocumentManager', () => {
             error: null
         });
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Contact', entityId: 'ent-456', legacyDocuments: [] })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         
         const url = await result.current.getDocumentDownloadUrl('doc-123');
         expect(url).toBe('https://s3.signed.url');
@@ -121,11 +116,11 @@ describe('useDocumentManager', () => {
             backendMessage: "Network failed"
         });
 
-        const { result, waitForNextUpdate } = renderHook(() => 
+        const { result } = renderHook(() =>
             useDocumentManager({ entityType: 'Contact', entityId: 'ent-456', legacyDocuments: [] })
         );
 
-        await waitForNextUpdate();
+        await waitFor(() => expect(result.current.loading).toBe(false));
         // Hook swallows list fetch error into console.warn but continues rendering legacy if any
         expect(result.current.documents.length).toBe(0);
         
@@ -140,5 +135,26 @@ describe('useDocumentManager', () => {
         const url = await result.current.getDocumentDownloadUrl('doc-123');
         expect(url).toBeNull();
         expect(Alert.alert).toHaveBeenCalledWith("Error", "No access");
+    });
+
+    it('G. Inline legacyDocuments array rerenders do NOT trigger infinite listDocuments loops', async () => {
+        (docService.listDocuments as jest.Mock).mockResolvedValue({ data: [], error: null });
+
+        const { result, rerender } = renderHook(
+            ({ tick }: { tick: number }) =>
+                useDocumentManager({
+                    entityType: 'Lead',
+                    entityId: 'lead-stable-1',
+                    legacyDocuments: [{ url: `https://legacy.com/${tick > -1 ? 'a' : 'b'}.pdf`, documentPicture: 'https://legacy.com/pic.jpg' }],
+                }),
+            { initialProps: { tick: 0 } }
+        );
+
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        rerender({ tick: 1 });
+        rerender({ tick: 2 });
+
+        await waitFor(() => expect(docService.listDocuments).toHaveBeenCalledTimes(1));
+        expect(result.current.documents.length).toBe(1);
     });
 });

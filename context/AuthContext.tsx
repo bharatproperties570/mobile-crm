@@ -144,7 +144,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // In production on Android, imperative routing during mount can cause black screens.
         // A short timeout ensures the navigation container is fully settled.
-        setTimeout(() => {
+        const redirectTimer = setTimeout(() => {
             if (!token) {
                 if (!inAuthGroup) {
                     console.log("[AuthContext] Redirect → /(auth)/login");
@@ -157,6 +157,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }
             }
         }, 50);
+
+        return () => clearTimeout(redirectTimer);
     }, [token, loading, rootNavigationState?.key, segments]);
     // NOTE: Intentionally NOT including `segments` in deps — it causes loop
     // when navigating. token+loading is the correct minimal dependency set.

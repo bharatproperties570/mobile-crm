@@ -5,13 +5,19 @@ import * as SecureStore from "expo-secure-store";
  * Cross-platform storage with safety timeouts to prevent startup hangs.
  */
 const withTimeout = <T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> => {
-    return Promise.race([
-        promise,
-        new Promise<T>((resolve) => setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<T>((resolve) => {
+        timer = setTimeout(() => {
             console.warn(`[Storage] Operation timed out after ${timeoutMs}ms`);
             resolve(fallback);
-        }, timeoutMs))
-    ]);
+        }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timer) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    });
 };
 
 export const storage = {

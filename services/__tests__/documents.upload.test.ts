@@ -91,7 +91,7 @@ describe('M1.7-1 Media Lookup Contract', () => {
         
         // Ensure the lookup logic is used
         expect(uploadMediaContent).toMatch(/const catRes = await getHierarchicalDocs\(\)/);
-        expect(uploadMediaContent).toMatch(/mediaCat\.lookup_value === "Media"/);
+        expect(uploadMediaContent).toMatch(/\.lookup_value === "Media"/);
         expect(uploadMediaContent).toMatch(/documentCategory:\s*mediaCat\._id/);
     });
 

@@ -108,7 +108,11 @@ export async function safeApiCall<T>(fn: () => Promise<any>): Promise<SafeApiRes
     } catch (err: any) {
         const backendMessage = err?.response?.data?.message;
         const backendError = err?.response?.data?.error;
-        const backendCode = err?.response?.data?.code;
+        const backendCode =
+            err?.response?.data?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
         const httpStatus = err?.response?.status;
         const msg = backendMessage || backendError || err?.message || "Network error — check your connection";
         
@@ -155,7 +159,11 @@ export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<Safe
     } catch (err: any) {
         const backendMessage = err?.response?.data?.message;
         const backendError = err?.response?.data?.error;
-        const backendCode = err?.response?.data?.code;
+        const backendCode =
+            err?.response?.data?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
         const httpStatus = err?.response?.status;
         const msg = backendMessage || backendError || err?.message || "Network error";
         

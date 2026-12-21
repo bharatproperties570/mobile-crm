@@ -3,13 +3,19 @@ import api from './api';
 import * as SecureStore from 'expo-secure-store';
 
 let CallLog: any = null;
-try {
-    if (Platform.OS === 'android') {
-        CallLog = require('react-native-call-log');
+const loadCallLogModule = () => {
+    if (CallLog) return CallLog;
+    try {
+        if (Platform.OS === 'android') {
+            const mod = require('react-native-call-log');
+            CallLog = mod?.default || mod;
+        }
+    } catch (e) {
+        console.warn('[CallSync] Native call-log module not available. This is normal in Expo Go.');
     }
-} catch (e) {
-    console.warn('[CallSync] Native call-log module not available. This is normal in Expo Go.');
-}
+    return CallLog;
+};
+loadCallLogModule();
 
 export interface MobileCall {
     id: string;
@@ -64,7 +70,8 @@ class CallSyncService {
         const hasPermission = await this.requestPermissions();
         if (!hasPermission) return { success: false, count: 0, error: 'Permission denied' };
 
-        if (!CallLog) {
+        const callLogModule = loadCallLogModule();
+        if (!callLogModule) {
             console.warn('[CallSync] Skipping sync: CallLog module not linked.');
             return { success: false, count: 0, error: 'Module not linked' };
         }
@@ -77,7 +84,7 @@ class CallSyncService {
             const lastSyncNum = parseInt(lastSync, 10) || 0;
 
             // 2. Fetch logs from device (Limit to last 100 for performance)
-            const logs = await CallLog.load(100);
+            const logs = await callLogModule.load(100);
 
             if (!logs || logs.length === 0) {
                 return { success: true, count: 0 };

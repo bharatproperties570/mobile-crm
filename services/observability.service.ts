@@ -60,9 +60,9 @@ export function redactSensitiveText(input: string): string {
     /([?&])(X-Amz-[^=]+|AWSAccessKeyId|Signature|Expires|token|refreshToken|accessToken|authToken|key|apiKey|password)=([^&\s]+)/gi,
     '$1$2=[REDACTED]'
   );
-  // Redact Indian mobile numbers (10-digit starting 6-9) & email addresses in free text logs
+  // Redact Indian mobile numbers (with or without +91 prefix) & email addresses in free text logs
   result = result.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]');
-  result = result.replace(/(?:\+?91[-.\s]?)?\b[6-9]\d{9}\b/g, '[REDACTED_PHONE]');
+  result = result.replace(/(^|[^\d])(?:\+?91[-.\s]?)?[6-9]\d{9}(?=\D|$)/g, '$1[REDACTED_PHONE]');
   return result;
 }
 
