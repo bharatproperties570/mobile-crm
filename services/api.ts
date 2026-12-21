@@ -17,10 +17,13 @@ const WEB_URL = `http://localhost:${BACKEND_PORT}/api`;
 const PROD_URL = "https://api.bharatproperties.co/api";
 export const TUNNEL_URL = "https://bharat-properties-crm-v3.loca.lt/api";
 const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
-// Choose base URL:
-// - If EXPO_PUBLIC_API_BASE_URL is set, use it (allows explicit override).
-// - Otherwise, default to LAN for native (development) and keep PROD for web.
-const NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || LAN_URL;
+let NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
+if (!NATIVE_URL) {
+    if (!__DEV__) {
+        throw new Error("CRITICAL: EXPO_PUBLIC_API_BASE_URL is missing in a production build. Failing closed.");
+    }
+    NATIVE_URL = LAN_URL;
+}
 const BASE_URL = Platform.OS === "web" ? WEB_URL : NATIVE_URL;
 
 console.log(`[API] Configuration Initialized:`);
@@ -84,6 +87,7 @@ let on401Callback: (() => void) | null = null;
 export const set401Callback = (callback: () => void) => {
   on401Callback = callback;
 };
+
 
 // --- Response Interceptor: Offline Caching & Handle 401 ---
 api.interceptors.response.use(

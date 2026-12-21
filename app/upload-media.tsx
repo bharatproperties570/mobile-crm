@@ -9,6 +9,8 @@ import * as DocumentPicker from "expo-document-picker";
 import { useTheme } from "@/context/ThemeContext";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import api from "@/services/api";
+import { createDocument, uploadContent } from "@/services/documents.service";
+import { getHierarchicalDocs } from "@/services/lookups.service";
 
 const { width } = Dimensions.get("window");
 const GRID_SIZE = (width - 60) / 3;
@@ -61,10 +63,52 @@ export default function UploadMediaScreen() {
     const handleUploads = async (assets: any[]) => {
         setUploading(true);
         try {
-            const uploadedUrls = [];
+            const catRes = await getHierarchicalDocs();
+            const cats = catRes?.data || (Array.isArray(catRes) ? catRes : []);
+            const mediaCat = cats.find((c: any) => c.lookup_value === "Media");
+
+            if (!mediaCat || !mediaCat._id) {
+                Alert.alert("Error", "Media category configuration is missing from backend. Upload cannot proceed.");
+                setUploading(false);
+                return;
+            }
+
+            let successCount = 0;
+            const videoType = (mediaCat.subCategories || []).find((s: any) => s.lookup_value === "Video" || s.lookup_value === "Videos");
+            const imageType = (mediaCat.subCategories || []).find((s: any) => s.lookup_value === "Image" || s.lookup_value === "Images");
+
             for (const asset of assets) {
-                const formData = new FormData();
+                const isVideo = asset.mimeType?.startsWith('video');
+                const matchedType = isVideo ? videoType : imageType;
                 
+                const metadata: any = {
+                    documentCategory: mediaCat._id,
+                    documentName: mediaCat.lookup_value,
+                    name: asset.name || asset.fileName || `upload_${Date.now()}`,
+                    type: matchedType ? matchedType.lookup_value : (isVideo ? "Video" : "Image")
+                };
+                
+                if (matchedType && matchedType._id) {
+                    metadata.documentType = matchedType._id;
+                }
+
+
+                // Step 1: Create Document
+                const createRes = await createDocument({
+                    entityType: "Inventory",
+                    entityId: id as string,
+                    metadata
+                });
+
+                if (createRes.error || !createRes.data) {
+                    console.warn("[WARN] File upload metadata creation failed:", createRes.backendMessage || createRes.error);
+                    continue;
+                }
+
+                const documentId = createRes.data.document.documentId;
+
+                // Step 2: Upload File
+                const formData = new FormData();
                 if (Platform.OS === 'web') {
                     const response = await fetch(asset.uri);
                     const blob = await response.blob();
@@ -78,40 +122,26 @@ export default function UploadMediaScreen() {
                     } as any);
                 }
 
-                // Add GDrive metadata
-                formData.append("entityType", "Inventory");
-                formData.append("entityName", entityName);
-                formData.append("docCategory", "Media");
-                formData.append("docType", asset.mimeType?.startsWith('video') ? "Video" : "Image");
-
-                console.log("[DEBUG] Uploading file:", asset.name, "Type:", asset.mimeType);
-
-                const res = await api.post("/upload", formData, {
-                    headers: { 'Accept': 'application/json' },
-                    transformRequest: (data) => data, 
-                });
-
-                console.log("[DEBUG] Upload Response:", res.status, res.data?.success);
-
-                if (res.data?.success) {
-                    uploadedUrls.push({
-                        url: res.data.url,
-                        type: asset.mimeType?.startsWith('video') ? 'video' : 'image',
-                        thumbnail: res.data.thumbnail || res.data.url
-                    });
+                const uploadRes = await uploadContent(documentId, formData);
+                
+                if (uploadRes.error) {
+                    console.warn("[WARN] File byte upload failed:", uploadRes.backendMessage || uploadRes.error, documentId);
                 } else {
-                    console.warn("[WARN] File upload failed:", res.data?.error || "Unknown error");
+                    successCount++;
                 }
             }
 
-            const updatedMedia = [...media, ...uploadedUrls];
-            setMedia(updatedMedia);
-            await updateInventory(id!, { media: updatedMedia });
-            Alert.alert("Success", `${uploadedUrls.length} file(s) uploaded successfully`);
+            // DO NOT manually push the resulting document URL into inventory.media
+            // Legacy arrays remain untouched. The user will see them via useDocumentManager in the future.
+            
+            Alert.alert("Success", `${successCount} file(s) uploaded successfully`, [
+                { text: "OK", onPress: () => router.back() }
+            ]);
         } catch (error: any) {
             console.error("[CRITICAL] Upload error:", error.response?.data || error.message);
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
             const serverError = error.response?.data?.error || error.response?.data?.message || error.message;
-            Alert.alert("Upload Failed", serverError);
+            Alert.alert(isLock ? "Maintenance Mode" : "Upload Failed", isLock ? serverError : serverError);
         } finally {
             setUploading(false);
         }
@@ -123,8 +153,12 @@ export default function UploadMediaScreen() {
         setMedia(updatedMedia);
         try {
             await updateInventory(id!, { media: updatedMedia });
-        } catch (error) {
+        } catch (error: any) {
             console.error("Remove error:", error);
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            if (isLock) {
+                Alert.alert("Maintenance Mode", error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.");
+            }
         }
     };
 
