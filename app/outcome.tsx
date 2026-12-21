@@ -16,6 +16,8 @@ import { safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
 import { getAuthorizedFolder, requestFolderPermission, findLatestRecording } from "@/services/storage.service";
 import jarvisService from "@/services/jarvis.service";
+import { createIdempotencyKey, enqueueOfflineMutation } from "@/services/offlineQueue.service";
+import { reportError } from "@/services/observability.service";
 
 // Standard Outcome Data (Fallback)
 const DEFAULT_OUTCOMES: any = {
@@ -400,12 +402,40 @@ export default function OutcomeScreen() {
             };
 
             let savedActivity;
-            if (id === 'new') {
-                const res = await api.post("/activities", payload);
-                savedActivity = res.data?.data || res.data;
-            } else {
-                await updateActivity(id as any, payload);
-                savedActivity = activity;
+            const idempotencyKey = createIdempotencyKey('outcome');
+            try {
+                if (id === 'new') {
+                    const res = await api.post("/activities", payload, {
+                        headers: { 'X-Idempotency-Key': idempotencyKey },
+                    });
+                    savedActivity = res.data?.data || res.data;
+                } else {
+                    const res = await api.put(`/activities/${id}`, payload, {
+                        headers: { 'X-Idempotency-Key': idempotencyKey },
+                    });
+                    savedActivity = res.data?.data || activity;
+                }
+            } catch (saveErr: any) {
+                const isOfflineError =
+                    saveErr?.code === 'ECONNABORTED' ||
+                    (!saveErr?.response?.status && Boolean(saveErr?.request));
+                if (isOfflineError) {
+                    await enqueueOfflineMutation({
+                        method: id === 'new' ? 'POST' : 'PUT',
+                        url: id === 'new' ? '/activities' : `/activities/${id}`,
+                        payload,
+                        idempotencyKey,
+                        entityLabel: payload.subject || 'Activity Outcome',
+                    });
+                    Alert.alert(
+                        "Saved Offline",
+                        "No network connection. Your outcome has been safely queued and will sync automatically when online.",
+                        [{ text: "OK", onPress: () => router.back() }]
+                    );
+                    return;
+                }
+                reportError('ui', saveErr, { screen: 'outcome', action: 'save' });
+                throw saveErr;
             }
 
             // ── Stage Engine: backend rules-driven stage update ─────────────────
