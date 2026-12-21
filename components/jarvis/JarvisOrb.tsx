@@ -47,7 +47,7 @@ export const JarvisOrb: React.FC = () => {
 
   useEffect(() => {
     // Ambient breathing pulse animation
-    Animated.loop(
+    const pulseLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
           toValue: 1.08,
@@ -60,17 +60,25 @@ export const JarvisOrb: React.FC = () => {
           useNativeDriver: true,
         }),
       ])
-    ).start();
+    );
 
     // Subtle rotation for arc-reactor ring
-    Animated.loop(
+    const rotateLoop = Animated.loop(
       Animated.timing(rotateAnim, {
         toValue: 1,
         duration: 12000,
         useNativeDriver: true,
       })
-    ).start();
-  }, []);
+    );
+
+    pulseLoop.start();
+    rotateLoop.start();
+
+    return () => {
+      pulseLoop.stop();
+      rotateLoop.stop();
+    };
+  }, [pulseAnim, rotateAnim]);
 
   const spin = rotateAnim.interpolate({
     inputRange: [0, 1],

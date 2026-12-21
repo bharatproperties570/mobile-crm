@@ -4,6 +4,8 @@ import { lookupVal } from "./api.helpers";
 export interface Company {
     _id: string;
     name: string;
+    website?: string;
+    websiteUrl?: string;
     phones: { phoneCode: string; phoneNumber: string; type: string }[];
     emails: { address: string; type: string }[];
     companyType?: any;

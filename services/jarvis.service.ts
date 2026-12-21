@@ -164,10 +164,13 @@ class JarvisMobileService {
       const response = await api.get('/jarvis/team-performance', { params });
       return response.data;
     } catch (error: any) {
-      console.error('[JarvisMobileService] Error fetching team performance:', error);
+      const isNotMounted = error?.response?.status === 404;
       return {
         success: false,
-        speechResponse: "Sir, team performance data fetch nahi ho paayi."
+        unsupportedOnServer: isNotMounted,
+        speechResponse: isNotMounted
+          ? "Sir, team performance endpoint server par abhi enabled nahi hai."
+          : "Sir, team performance data fetch nahi ho paayi."
       };
     }
   }
@@ -188,10 +191,13 @@ class JarvisMobileService {
       });
       return response.data;
     } catch (error: any) {
-      console.error('[JarvisMobileService] Error processing meeting notes:', error);
+      const isNotMounted = error?.response?.status === 404;
       return {
         success: false,
-        speechResponse: "Sir, meeting notes process karne me error aayi."
+        unsupportedOnServer: isNotMounted,
+        speechResponse: isNotMounted
+          ? "Sir, meeting notes endpoint server par abhi enabled nahi hai."
+          : "Sir, meeting notes process karne me error aayi."
       };
     }
   }
@@ -222,30 +228,42 @@ class JarvisMobileService {
   /**
    * Phase 5: Sync & flush offline command queue when online
    */
-  async syncOfflineQueue(): Promise<{ syncedCount: number; results: any[] }> {
+  async syncOfflineQueue(): Promise<{ syncedCount: number; failedCount: number; results: any[] }> {
     try {
       const queueKey = '@jarvis_offline_queue';
       const existing = await AsyncStorage.getItem(queueKey);
-      if (!existing) return { syncedCount: 0, results: [] };
+      if (!existing) return { syncedCount: 0, failedCount: 0, results: [] };
 
       const queue: OfflineCommand[] = JSON.parse(existing);
-      if (queue.length === 0) return { syncedCount: 0, results: [] };
+      if (!Array.isArray(queue) || queue.length === 0) return { syncedCount: 0, failedCount: 0, results: [] };
 
-      const results = [];
+      const results: any[] = [];
+      const remaining: OfflineCommand[] = [];
+      let syncedCount = 0;
+
       for (const item of queue) {
         try {
           const res = await this.sendCommand(item.transcript, item.inputType);
           results.push(res);
+          if (res?.success === false) {
+            remaining.push(item);
+          } else {
+            syncedCount += 1;
+          }
         } catch (err) {
-          console.warn('[JarvisMobileService] Offline item sync error:', err);
+          remaining.push(item);
         }
       }
 
-      await AsyncStorage.removeItem(queueKey);
-      return { syncedCount: queue.length, results };
+      if (remaining.length === 0) {
+        await AsyncStorage.removeItem(queueKey);
+      } else {
+        await AsyncStorage.setItem(queueKey, JSON.stringify(remaining));
+      }
+      return { syncedCount, failedCount: remaining.length, results };
     } catch (e) {
-      console.error('[JarvisMobileService] Failed to sync offline queue:', e);
-      return { syncedCount: 0, results: [] };
+      console.warn('[JarvisMobileService] Failed to sync offline queue');
+      return { syncedCount: 0, failedCount: 0, results: [] };
     }
   }
 

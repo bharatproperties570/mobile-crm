@@ -19,7 +19,7 @@ const CallTrackingContext = createContext<CallTrackingContextType | undefined>(u
 export function CallTrackingProvider({ children }: { children: React.ReactNode }) {
     const router = useRouter();
     const [activeBanner, setActiveBanner] = useState<CallerInfo | null>(null);
-    const [lastCall, setLastCall] = useState<{
+    const lastCallRef = useRef<{
         mobile: string;
         entityId: string;
         entityType: string;
@@ -27,6 +27,10 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
         startTime: number;
         direction: string;
     } | null>(null);
+
+    const updateLastCall = (next: typeof lastCallRef.current) => {
+        lastCallRef.current = next;
+    };
 
     const appState = useRef(AppState.currentState);
 
@@ -36,7 +40,6 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
                 appState.current.match(/inactive|background/) &&
                 nextAppState === 'active'
             ) {
-                // User returned to app
                 handleAppReturn();
             }
             appState.current = nextAppState;
@@ -45,9 +48,18 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
         return () => {
             subscription.remove();
         };
-    }, [lastCall]);
+    }, []);
 
-    const handleIncomingCall = async (mobile: string) => {
+    const handleIncomingCall = async (
+        mobile: string,
+        overrideCall?: {
+            entityId?: string;
+            entityType?: string;
+            entityName?: string;
+            direction?: string;
+            startTime?: number;
+        }
+    ) => {
         let info = await lookupCallerInfo(mobile);
         
         if (!info) {
@@ -80,15 +92,27 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
         
         setActiveBanner(info);
 
-        // AUTO-LOG: Set lastCall so prompt appears on app return
-        setLastCall({
-            mobile,
-            entityId: info.entityId,
-            entityType: info.type,
-            entityName: info.name,
-            startTime: Date.now(),
-            direction: 'Incoming Call'
-        });
+        // Preserve explicit Outgoing Call context if lookup completes after dial starts
+        const activeCall = lastCallRef.current;
+        if (overrideCall || (activeCall && activeCall.mobile === mobile && activeCall.direction === 'Outgoing Call')) {
+            updateLastCall({
+                mobile,
+                entityId: overrideCall?.entityId || activeCall?.entityId || info.entityId,
+                entityType: overrideCall?.entityType || activeCall?.entityType || info.type,
+                entityName: overrideCall?.entityName || activeCall?.entityName || info.name,
+                startTime: overrideCall?.startTime || activeCall?.startTime || Date.now(),
+                direction: overrideCall?.direction || activeCall?.direction || 'Outgoing Call'
+            });
+        } else {
+            updateLastCall({
+                mobile,
+                entityId: info.entityId,
+                entityType: info.type,
+                entityName: info.name,
+                startTime: Date.now(),
+                direction: 'Incoming Call'
+            });
+        }
     };
 
     const simulateIncomingCall = (mobile: string) => {
@@ -96,14 +120,15 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
     };
 
     const handleAppReturn = async () => {
-        if (!lastCall) return;
+        const currentCall = lastCallRef.current;
+        if (!currentCall) return;
 
-        const timeSinceCall = Date.now() - lastCall.startTime;
+        const timeSinceCall = Date.now() - currentCall.startTime;
         // If they return within 2 hours, ask to log
         if (timeSinceCall < 2 * 60 * 60 * 1000) {
             // Fetch pending activities for this entity
             const activityRes = await safeApiCall(() => getActivities({
-                entityId: lastCall.entityId,
+                entityId: currentCall.entityId,
                 status: 'Pending',
                 type: 'Call'
             }));
@@ -112,14 +137,14 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
             if (pendingActivities.length > 0) {
                 Alert.alert(
                     "Call Finished",
-                    `Call with ${lastCall.entityName} ended. How would you like to log the intelligence?`,
+                    `Call with ${currentCall.entityName} ended. How would you like to log the intelligence?`,
                     [
-                        { text: "Not Now", onPress: () => setLastCall(null), style: "cancel" },
+                        { text: "Not Now", onPress: () => updateLastCall(null), style: "cancel" },
                         {
                             text: "📝 Manual Form",
                             onPress: () => {
-                                const callData = { ...lastCall };
-                                setLastCall(null);
+                                const callData = { ...currentCall };
+                                updateLastCall(null);
                                 router.push({
                                     pathname: "/outcome",
                                     params: {
@@ -137,8 +162,8 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
                         {
                             text: "🎙️ JARVIS AI Intelligence",
                             onPress: () => {
-                                const callData = { ...lastCall };
-                                setLastCall(null);
+                                const callData = { ...currentCall };
+                                updateLastCall(null);
                                 router.push({
                                     pathname: "/outcome",
                                     params: {
@@ -159,14 +184,14 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
             } else {
                 Alert.alert(
                     "Call Finished",
-                    `Log results for ${lastCall.entityName}?`,
+                    `Log results for ${currentCall.entityName}?`,
                     [
-                        { text: "No", onPress: () => setLastCall(null), style: "cancel" },
+                        { text: "No", onPress: () => updateLastCall(null), style: "cancel" },
                         {
                             text: "📝 Manual",
                             onPress: () => {
-                                const callData = { ...lastCall };
-                                setLastCall(null);
+                                const callData = { ...currentCall };
+                                updateLastCall(null);
                                 router.push({
                                     pathname: "/outcome",
                                     params: {
@@ -185,8 +210,8 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
                         {
                             text: "🎙️ JARVIS AI Intelligence",
                             onPress: () => {
-                                const callData = { ...lastCall };
-                                setLastCall(null);
+                                const callData = { ...currentCall };
+                                updateLastCall(null);
                                 router.push({
                                     pathname: "/outcome",
                                     params: {
@@ -207,7 +232,7 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
                 );
             }
         } else {
-            setLastCall(null);
+            updateLastCall(null);
         }
     };
 
@@ -216,19 +241,26 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
     };
 
     const trackCall = (mobile: string, entityId: string, entityType: string, entityName: string) => {
-        // 1. Immediately open the dial pad (Enterprise Speed UX)
-        initiateDial(mobile);
-
-        // 2. Fetch info and show the banner in the background (like Truecaller)
-        handleIncomingCall(mobile);
-
-        // 3. Prepare for outcome prompt on return
-        setLastCall({
+        const startTime = Date.now();
+        // 1. Set outgoing context immediately
+        updateLastCall({
             mobile,
             entityId,
             entityType,
             entityName,
-            startTime: Date.now(),
+            startTime,
+            direction: 'Outgoing Call'
+        });
+
+        // 2. Immediately open the dial pad (Enterprise Speed UX)
+        initiateDial(mobile);
+
+        // 3. Fetch caller banner asynchronously without clobbering outgoing direction
+        handleIncomingCall(mobile, {
+            entityId,
+            entityType,
+            entityName,
+            startTime,
             direction: 'Outgoing Call'
         });
     };

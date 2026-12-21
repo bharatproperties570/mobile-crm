@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
@@ -33,9 +33,11 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [teamIndex, setTeamIndex] = useState<Map<string, any>>(new Map());
     const [loading, setLoading] = useState(true);
     const { isAuthenticated } = useAuth();
+    const inFlightRef = useRef(false);
 
     const refreshUsers = useCallback(async () => {
-        console.log(`[UserContext] refreshUsers called (isAuthenticated=${isAuthenticated})`);
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
         // 1. Try to load from cache first
         try {
             const [cachedUsers, cachedTeams] = await Promise.all([
@@ -71,6 +73,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (e) { console.warn("[UserContext] Cache read failed", e); }
 
         if (!isAuthenticated) {
+            inFlightRef.current = false;
             setLoading(false);
             return;
         }
@@ -111,6 +114,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch (error: any) {
             console.error('[UserContext] Failed to fetch users/teams:', error);
         } finally {
+            inFlightRef.current = false;
             setLoading(false);
         }
     }, [isAuthenticated]);

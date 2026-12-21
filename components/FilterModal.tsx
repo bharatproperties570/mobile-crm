@@ -88,7 +88,7 @@ export default function FilterModal({
             <View key={field.key} style={styles.section}>
                 <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>{field.label}</Text>
                 <View style={styles.chipGrid}>
-                    {options.map(opt => {
+                    {options.map((opt: any) => {
                         const isSelected = (filters[field.key] || []).includes(opt._id);
                         let displayName = opt.lookup_value || getLookupValue(field.lookupType || "", opt._id);
                         

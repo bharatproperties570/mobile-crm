@@ -1,5 +1,5 @@
 // v1.0.2 - Fixed 401 handling
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
@@ -29,9 +29,11 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const [projectIndex, setProjectIndex] = useState<Map<string, Project>>(new Map());
     const [loading, setLoading] = useState(true);
     const { isAuthenticated } = useAuth();
+    const inFlightRef = useRef(false);
 
     const refreshProjects = useCallback(async () => {
-        console.log(`[ProjectContext] refreshProjects called (isAuthenticated=${isAuthenticated})`);
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
         // 1. Try cache first
         try {
             const cached = await AsyncStorage.getItem("@cache_projects");
@@ -51,6 +53,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
         } catch (e) { console.warn("[ProjectContext] Cache read failed", e); }
 
         if (!isAuthenticated) {
+            inFlightRef.current = false;
             setLoading(false);
             return;
         }
@@ -77,6 +80,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 console.error('[ProjectContext] Failed to fetch projects:', error.message || error);
             }
         } finally {
+            inFlightRef.current = false;
             setLoading(false);
         }
     }, [isAuthenticated]);

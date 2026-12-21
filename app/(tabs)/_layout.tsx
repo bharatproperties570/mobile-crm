@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useDepartment } from "@/context/DepartmentContext";
 import { useTheme } from "@/context/ThemeContext";
+import { usePermissions } from "@/hooks/usePermissions";
 import { JarvisOrb } from "@/components/jarvis/JarvisOrb";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -150,9 +151,7 @@ function CustomTabBar({ state, descriptors, navigation, activeColor }: any) {
 export default function TabsLayout() {
     const { config } = useDepartment();
     const { theme } = useTheme();
-
-    // In Omni-Nav, all tabs are visible and accessible. 
-    // We hta-ing the DepartmentSwitcher and consolidating all icons in one place.
+    const { canAccessTab } = usePermissions();
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.background }}>
@@ -168,6 +167,7 @@ export default function TabsLayout() {
                         name={tab.name}
                         options={{
                             title: tab.label,
+                            href: canAccessTab(tab.name) ? undefined : null,
                         }}
                     />
                 ))}

@@ -151,7 +151,7 @@ export default function SettingsScreen() {
 
                 <TouchableOpacity 
                     style={[styles.logoutBtn, { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.15)' : '#FEF2F2' }]}
-                    onPress={logout}
+                    onPress={() => logout()}
                 >
                     <Ionicons name="log-out-outline" size={20} color="#EF4444" />
                     <Text style={styles.logoutText}>Log Out</Text>

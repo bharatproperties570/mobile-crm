@@ -459,11 +459,11 @@ function SearchableDropdown({
     const handleImportContact = async () => {
         const { status } = await Contacts.requestPermissionsAsync();
         if (status === 'granted') {
-            const { data } = await Contacts.presentContactPickerAsync();
+            const data = await Contacts.presentContactPickerAsync();
             if (data) {
                 const phone = data.phoneNumbers?.[0]?.number?.replace(/[^0-9+]/g, '') || '';
                 const email = data.emails?.[0]?.email || '';
-                setFormData(prev => ({
+                setFormData((prev: any) => ({
                     ...prev,
                     firstName: data.firstName || prev.firstName,
                     lastName: data.lastName || prev.lastName,

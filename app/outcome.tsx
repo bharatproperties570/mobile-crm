@@ -10,7 +10,7 @@ import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Audio } from 'expo-av';
 import api from "@/services/api";
-import { getActivityById, updateActivity } from "@/services/activities.service";
+import { getActivityById } from "@/services/activities.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
@@ -47,6 +47,8 @@ export default function OutcomeScreen() {
     const pEntityName = params.entityName as string;
     const pActType = params.actType as string;
     const pMobile = params.mobile as string;
+    const pJarvisAutoAnalyze = params.jarvisAutoAnalyze === 'true';
+    const jarvisAutoTriggeredRef = useRef(false);
     const router = useRouter();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -83,11 +85,23 @@ export default function OutcomeScreen() {
     const [jarvisAnalysisResult, setJarvisAnalysisResult] = useState<any>(null);
 
     useEffect(() => {
-        console.log("[OutcomeScreen] Mounted with id:", id);
         if (id) {
             loadInitialData();
         }
     }, [id]);
+
+    useEffect(() => {
+        if (
+            !loading &&
+            activity &&
+            pJarvisAutoAnalyze &&
+            !jarvisAutoTriggeredRef.current &&
+            activity.type === 'Call'
+        ) {
+            jarvisAutoTriggeredRef.current = true;
+            handleJarvisCallAnalysis();
+        }
+    }, [loading, activity, pJarvisAutoAnalyze]);
 
     const loadInitialData = async () => {
         try {

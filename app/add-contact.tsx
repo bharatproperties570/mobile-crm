@@ -8,7 +8,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Contacts from 'expo-contacts';
 import { Ionicons } from "@expo/vector-icons";
 import { Vibration } from "react-native";
-import api, { TUNNEL_URL, setApiBaseUrl } from "@/services/api";
+import api from "@/services/api";
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
 import { getTeams } from "@/services/teams.service";
@@ -285,7 +285,7 @@ export default function AddContactScreen() {
     const handleImportContact = async () => {
         const { status } = await Contacts.requestPermissionsAsync();
         if (status === 'granted') {
-            const { data } = await Contacts.presentContactPickerAsync();
+            const data = await Contacts.presentContactPickerAsync();
             if (data) {
                 const phone = data.phoneNumbers?.[0]?.number?.replace(/[^0-9+]/g, '') || '';
                 const email = data.emails?.[0]?.email || '';
@@ -594,13 +594,13 @@ export default function AddContactScreen() {
                             <SelectButton value={form.personalAddress.city} options={getLookupsByType('City', form.personalAddress.state).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, city: v, location: "", tehsil: "", postOffice: "", pinCode: "" } }))} />
                         </Field>
                         <Field label="Location/Area">
-                            <SelectButton value={form.personalAddress.location} options={getLookupsByType('Location', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, location: v } }))} />
+                            <SelectButton value={form.personalAddress.location || ""} options={getLookupsByType('Location', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, location: v } }))} />
                         </Field>
                         <Field label="Tehsil">
-                            <SelectButton value={form.personalAddress.tehsil} options={getLookupsByType('Tehsil', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, tehsil: v } }))} />
+                            <SelectButton value={form.personalAddress.tehsil || ""} options={getLookupsByType('Tehsil', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, tehsil: v } }))} />
                         </Field>
                         <Field label="Post Office">
-                            <SelectButton value={form.personalAddress.postOffice} options={getLookupsByType('PostOffice', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, postOffice: v, pinCode: "" } }))} />
+                            <SelectButton value={form.personalAddress.postOffice || ""} options={getLookupsByType('PostOffice', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, postOffice: v, pinCode: "" } }))} />
                         </Field>
                         <Field label="Pin Code">
                             <SelectButton value={form.personalAddress.pinCode} options={getLookupsByType('Pincode', form.personalAddress.postOffice || form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, pinCode: v } }))} />

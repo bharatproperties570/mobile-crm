@@ -329,7 +329,7 @@ const DealCard = memo(({
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
             <Pressable 
-                delayPressIn={50}
+                unstable_pressDelay={50}
                 onPressIn={() => !isNonActionable && animatePress(0.97)}
                 onPressOut={() => !isNonActionable && animatePress(1)}
                 onPress={onPress}
