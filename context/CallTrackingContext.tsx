@@ -112,23 +112,44 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
             if (pendingActivities.length > 0) {
                 Alert.alert(
                     "Call Finished",
-                    `Would you like to log the outcome of your call with ${lastCall.entityName}?`,
+                    `Call with ${lastCall.entityName} ended. How would you like to log the intelligence?`,
                     [
                         { text: "Not Now", onPress: () => setLastCall(null), style: "cancel" },
                         {
-                            text: "Log Outcome",
+                            text: "📝 Manual Form",
                             onPress: () => {
+                                const callData = { ...lastCall };
                                 setLastCall(null);
                                 router.push({
                                     pathname: "/outcome",
                                     params: {
                                         id: pendingActivities[0]._id,
-                                        entityId: lastCall.entityId,
-                                        entityType: lastCall.entityType,
-                                        entityName: lastCall.entityName,
+                                        entityId: callData.entityId,
+                                        entityType: callData.entityType,
+                                        entityName: callData.entityName,
                                         actType: 'Call',
-                                        mobile: lastCall.mobile,
-                                        direction: lastCall.direction
+                                        mobile: callData.mobile,
+                                        direction: callData.direction
+                                    }
+                                });
+                            }
+                        },
+                        {
+                            text: "🎙️ JARVIS AI Intelligence",
+                            onPress: () => {
+                                const callData = { ...lastCall };
+                                setLastCall(null);
+                                router.push({
+                                    pathname: "/outcome",
+                                    params: {
+                                        id: pendingActivities[0]._id,
+                                        entityId: callData.entityId,
+                                        entityType: callData.entityType,
+                                        entityName: callData.entityName,
+                                        actType: 'Call',
+                                        mobile: callData.mobile,
+                                        direction: callData.direction,
+                                        jarvisAutoAnalyze: 'true'
                                     }
                                 });
                             }
@@ -142,20 +163,42 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
                     [
                         { text: "No", onPress: () => setLastCall(null), style: "cancel" },
                         {
-                            text: "Log Now",
+                            text: "📝 Manual",
                             onPress: () => {
+                                const callData = { ...lastCall };
                                 setLastCall(null);
                                 router.push({
                                     pathname: "/outcome",
                                     params: {
                                         id: 'new',
-                                        entityId: lastCall.entityId,
-                                        entityType: lastCall.entityType,
-                                        entityName: lastCall.entityName,
+                                        entityId: callData.entityId,
+                                        entityType: callData.entityType,
+                                        entityName: callData.entityName,
                                         actType: 'Call',
                                         status: 'Completed',
-                                        mobile: lastCall.mobile,
-                                        direction: lastCall.direction
+                                        mobile: callData.mobile,
+                                        direction: callData.direction
+                                    }
+                                });
+                            }
+                        },
+                        {
+                            text: "🎙️ JARVIS AI Intelligence",
+                            onPress: () => {
+                                const callData = { ...lastCall };
+                                setLastCall(null);
+                                router.push({
+                                    pathname: "/outcome",
+                                    params: {
+                                        id: 'new',
+                                        entityId: callData.entityId,
+                                        entityType: callData.entityType,
+                                        entityName: callData.entityName,
+                                        actType: 'Call',
+                                        status: 'Completed',
+                                        mobile: callData.mobile,
+                                        direction: callData.direction,
+                                        jarvisAutoAnalyze: 'true'
                                     }
                                 });
                             }

@@ -1,0 +1,282 @@
+import api from './api';
+import * as Speech from 'expo-speech';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+export interface OfflineCommand {
+  id: string;
+  transcript: string;
+  inputType: 'voice' | 'text';
+  queuedAt: number;
+}
+
+export interface JarvisCommandResponse {
+  success: boolean;
+  commandId?: string;
+  intent?: string;
+  action?: 'navigate' | 'search' | 'metrics' | 'count' | 'inventory_check' | 'pipeline_summary' | 'chat' | 'error';
+  targetUrl?: string;
+  speechResponse: string;
+  displayData?: any;
+  safetyTier: number;
+  latencyMs?: number;
+  requiresConfirmation?: boolean;
+  pendingAction?: any;
+  actionId?: string;
+}
+
+class JarvisMobileService {
+  /**
+   * Execute voice/text command on backend Jarvis engine
+   */
+  async sendCommand(transcript: string, inputType: 'voice' | 'text' = 'voice'): Promise<JarvisCommandResponse> {
+    try {
+      const response = await api.post('/jarvis/command', {
+        transcript,
+        inputType,
+        source: 'mobile'
+      });
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error sending command:', error.response?.data || error.message);
+      return {
+        success: false,
+        speechResponse: "Sir, network error ki wajah se request process nahi ho saki.",
+        safetyTier: 1
+      };
+    }
+  }
+
+  /**
+   * Confirm and execute a pending Tier 2 action
+   */
+  async confirmAction(actionId: string): Promise<JarvisCommandResponse> {
+    try {
+      const response = await api.post(`/jarvis/confirm/${actionId}`);
+      return response.data;
+    } catch (error: any) {
+      return {
+        success: false,
+        speechResponse: "Sir, action confirm karne me error aayi.",
+        safetyTier: 2
+      };
+    }
+  }
+
+  /**
+   * Cancel a pending Tier 2 action
+   */
+  async cancelAction(actionId: string): Promise<JarvisCommandResponse> {
+    try {
+      const response = await api.delete(`/jarvis/confirm/${actionId}`);
+      return response.data;
+    } catch (error: any) {
+      return {
+        success: false,
+        speechResponse: "Sir, action cancel karne me error aayi.",
+        safetyTier: 2
+      };
+    }
+  }
+
+  /**
+   * Phase 3: Process Call Intelligence
+   * Auto-extracts property requirements, budget, location, intent score, and schedules follow-up
+   */
+  async processCallIntelligence(payload: {
+    clientPhone: string;
+    clientName?: string;
+    callType?: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'UNKNOWN';
+    duration?: number;
+    callStartTime?: Date | number;
+    callEndTime?: Date | number;
+    recordingUrl?: string;
+    recordingSource?: string;
+    transcript?: string;
+    audioBase64?: string;
+    audioMimeType?: string;
+  }): Promise<any> {
+    try {
+      const response = await api.post('/jarvis/call-intel', {
+        ...payload,
+        source: 'mobile'
+      });
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error processing Call Intelligence:', error.response?.data || error.message);
+      return {
+        success: false,
+        speechResponse: "Sir, Call Intelligence process karne me dikkat aayi.",
+        error: error.response?.data?.message || error.message
+      };
+    }
+  }
+
+  /**
+   * Fetch recent Call Intelligence records
+   */
+  async getCallIntelligenceHistory(params?: any): Promise<any> {
+    try {
+      const response = await api.get('/jarvis/call-intel', { params });
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error fetching call intelligence:', error);
+      return { success: false, items: [], total: 0 };
+    }
+  }
+
+  /**
+   * Phase 4: Daily Executive Briefing
+   */
+  async getDailyBriefing(): Promise<any> {
+    try {
+      const response = await api.get('/jarvis/briefing');
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error fetching daily briefing:', error);
+      return {
+        success: false,
+        speechResponse: "Sir, daily briefing fetch nahi ho paayi."
+      };
+    }
+  }
+
+  /**
+   * Phase 4: Proactive AI Suggestions & Alerts
+   */
+  async getProactiveSuggestions(): Promise<any> {
+    try {
+      const response = await api.get('/jarvis/suggestions');
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error fetching proactive suggestions:', error);
+      return {
+        success: false,
+        speechResponse: "Sir, proactive recommendations fetch nahi ho sake."
+      };
+    }
+  }
+
+  /**
+   * Phase 5: Team Performance Intelligence (Manager Mode)
+   */
+  async getTeamPerformance(params?: any): Promise<any> {
+    try {
+      const response = await api.get('/jarvis/team-performance', { params });
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error fetching team performance:', error);
+      return {
+        success: false,
+        speechResponse: "Sir, team performance data fetch nahi ho paayi."
+      };
+    }
+  }
+
+  /**
+   * Phase 5: Smart Meeting Notes Dictation & Auto-Actionizer
+   */
+  async processMeetingNotes(payload: {
+    notes: string;
+    clientName?: string;
+    clientPhone?: string;
+    projectName?: string;
+  }): Promise<any> {
+    try {
+      const response = await api.post('/jarvis/meeting-notes', {
+        ...payload,
+        source: 'mobile'
+      });
+      return response.data;
+    } catch (error: any) {
+      console.error('[JarvisMobileService] Error processing meeting notes:', error);
+      return {
+        success: false,
+        speechResponse: "Sir, meeting notes process karne me error aayi."
+      };
+    }
+  }
+
+  /**
+   * Phase 5: Offline Command Queue - Queue command when offline
+   */
+  async queueOfflineCommand(transcript: string, inputType: 'voice' | 'text' = 'voice'): Promise<void> {
+    try {
+      const queueKey = '@jarvis_offline_queue';
+      const existing = await AsyncStorage.getItem(queueKey);
+      const queue: OfflineCommand[] = existing ? JSON.parse(existing) : [];
+
+      queue.push({
+        id: `off_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        transcript,
+        inputType,
+        queuedAt: Date.now()
+      });
+
+      await AsyncStorage.setItem(queueKey, JSON.stringify(queue));
+      console.log(`[JarvisMobileService] Queued offline command. Queue length: ${queue.length}`);
+    } catch (e) {
+      console.error('[JarvisMobileService] Failed to queue offline command:', e);
+    }
+  }
+
+  /**
+   * Phase 5: Sync & flush offline command queue when online
+   */
+  async syncOfflineQueue(): Promise<{ syncedCount: number; results: any[] }> {
+    try {
+      const queueKey = '@jarvis_offline_queue';
+      const existing = await AsyncStorage.getItem(queueKey);
+      if (!existing) return { syncedCount: 0, results: [] };
+
+      const queue: OfflineCommand[] = JSON.parse(existing);
+      if (queue.length === 0) return { syncedCount: 0, results: [] };
+
+      const results = [];
+      for (const item of queue) {
+        try {
+          const res = await this.sendCommand(item.transcript, item.inputType);
+          results.push(res);
+        } catch (err) {
+          console.warn('[JarvisMobileService] Offline item sync error:', err);
+        }
+      }
+
+      await AsyncStorage.removeItem(queueKey);
+      return { syncedCount: queue.length, results };
+    } catch (e) {
+      console.error('[JarvisMobileService] Failed to sync offline queue:', e);
+      return { syncedCount: 0, results: [] };
+    }
+  }
+
+  /**
+   * Speak response aloud via Expo Speech (Native Voice)
+   */
+  speak(text: string, onDone?: () => void) {
+    if (!text) return;
+    try {
+      Speech.stop();
+      Speech.speak(text, {
+        language: 'hi-IN',
+        rate: 1.05,
+        pitch: 1.0,
+        onDone: onDone,
+        onError: () => onDone?.()
+      });
+    } catch (e) {
+      console.warn('[JarvisMobileService] Speech error:', e);
+      onDone?.();
+    }
+  }
+
+  /**
+   * Stop speech
+   */
+  stopSpeaking() {
+    try {
+      Speech.stop();
+    } catch (e) {}
+  }
+}
+
+export default new JarvisMobileService();

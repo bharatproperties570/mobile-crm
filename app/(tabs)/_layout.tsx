@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useDepartment } from "@/context/DepartmentContext";
 import { useTheme } from "@/context/ThemeContext";
+import { JarvisOrb } from "@/components/jarvis/JarvisOrb";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -177,6 +178,8 @@ export default function TabsLayout() {
                     }}
                 />
             </Tabs>
+            {/* 🤖 JARVIS Enterprise Voice Operating System Mobile Orb */}
+            <JarvisOrb />
         </View>
     );
 }
