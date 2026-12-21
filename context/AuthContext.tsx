@@ -12,8 +12,9 @@ interface AuthContextType {
     isAuthenticated: boolean;
     loading: boolean;
     login: (token: string, refreshToken: string, user: any) => Promise<void>;
-    logout: () => Promise<void>;
+    logout: (skipServerRevoke?: boolean) => Promise<void>;
     checkAuth: () => Promise<void>;
+    refreshSessionUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -42,6 +43,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // block. This guarantees the splash ONLY hides after auth state is resolved,
     // meaning the correct destination screen is rendered BEFORE the splash goes away.
     // This eliminates the white flash window entirely.
+    const refreshSessionUser = async () => {
+        try {
+            const res = await api.get("/auth/me", { timeout: 10000 });
+            const freshUser = res.data?.user;
+            if (freshUser) {
+                setUser(freshUser);
+                await storage.setItem("userData", JSON.stringify(freshUser));
+            }
+        } catch (err: any) {
+            // 401 is handled globally by api interceptor
+            if (err?.response?.status !== 401) {
+                console.warn("[AuthContext] Background /auth/me refresh skipped");
+            }
+        }
+    };
+
     const checkAuth = async () => {
         setLoading(true);
         console.log("[AuthContext] Starting auth check...");
@@ -76,6 +93,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         console.warn("[AuthContext] userData parse failed — ignoring cached user");
                     }
                 }
+                // Refresh authoritative RBAC/user state from backend in background
+                refreshSessionUser().catch(() => {});
             } else {
                 console.log("[AuthContext] No token — user must log in");
             }
@@ -104,7 +123,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (set401Callback) {
             set401Callback(async () => {
                 console.warn("[AuthContext] 401 detected → logout");
-                await logout();
+                await logout(true);
             });
         }
         checkAuth();
@@ -154,7 +173,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ]);
     };
 
-    const logout = async () => {
+    const logout = async (skipServerRevoke = false) => {
+        const currentToken = token;
+        const currentRefresh = refreshToken;
+
+        if (!skipServerRevoke && currentToken) {
+            try {
+                await api.post(
+                    "/auth/logout",
+                    { refreshToken: currentRefresh },
+                    { timeout: 3000 }
+                );
+            } catch {
+                // Best-effort server token revocation; proceed with local cleanup
+            }
+        }
+
         setToken(null);
         setRefreshToken(null);
         setUser(null);
@@ -163,11 +197,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             storage.deleteItem("refreshToken"),
             storage.deleteItem("userData"),
         ]);
-        // Clear all caches
+        // Clear all user-scoped caches and pending offline mutation queues
         try {
             const keys = await AsyncStorage.getAllKeys();
             const cacheKeys = keys.filter(
-                (k) => k.startsWith("@cache_") || k.startsWith("@offline_cache_")
+                (k) =>
+                    k.startsWith("@cache_") ||
+                    k.startsWith("@offline_cache_") ||
+                    k === "@offline_mutation_queue" ||
+                    k === "@jarvis_offline_queue"
             );
             if (cacheKeys.length > 0) await AsyncStorage.multiRemove(cacheKeys);
         } catch {}
@@ -184,6 +222,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 login,
                 logout,
                 checkAuth,
+                refreshSessionUser,
             }}
         >
             {children}

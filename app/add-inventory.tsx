@@ -590,7 +590,9 @@ export default function AddInventoryScreen() {
                 teams: form.teams.length > 0 ? form.teams : (form.team ? [form.team] : [])
             };
 
-            console.log('[DEBUG-INVENTORY] Submitting Payload:', JSON.stringify(payload, null, 2));
+            if (__DEV__) {
+                console.log('[Inventory] Submitting inventory keys:', Object.keys(payload).length);
+            }
 
             const res = id 
                 ? await safeApiCall(() => api.put(`/inventory/${id}`, payload)) 

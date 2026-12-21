@@ -195,7 +195,6 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
                             <Text style={[styles.cardName, { color: theme.text }]} numberOfLines={1}>{name}</Text>
                             <View style={[styles.stageDot, { backgroundColor: stageColor }]} />
                         </View>
-                        {name.toLowerCase().includes("salinder") && console.log("[DEBUG] Salinder Contact:", { designation: contact.designation, company: contact.company, profCat: contact.professionCategory })}
                         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
                             {phone ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>

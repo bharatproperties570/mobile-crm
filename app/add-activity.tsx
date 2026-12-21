@@ -374,7 +374,9 @@ export default function AddActivityScreen() {
                 }
             };
 
-            console.log("[AddActivity] Dispatching payload:", JSON.stringify(payload, null, 2));
+            if (__DEV__) {
+                console.log('[AddActivity] Dispatching activity type:', payload.type);
+            }
             const res = await safeApiCallSingle(() => addActivity(payload));
 
             if (!res.error) {

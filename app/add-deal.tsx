@@ -487,9 +487,9 @@ export default function AddDealScreen() {
                 return;
             }
 
-            // ── DEBUG LOGGING (Senior Professional) ───────────────────────
-            console.log('[DEBUG-DEAL] Starting Save Workflow...');
-            console.log('[DEBUG-DEAL] Payload:', JSON.stringify(payload, null, 2));
+            if (__DEV__) {
+                console.log('[Deal] Saving deal keys:', Object.keys(payload).length);
+            }
 
             const res = id
                 ? await safeApiCall(() => api.put(`/deals/${id}`, payload))

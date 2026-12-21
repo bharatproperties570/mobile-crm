@@ -679,7 +679,9 @@ function SearchableDropdown({
                 return;
             }
 
-            console.log('[DEBUG-LEAD] Submitting Payload:', JSON.stringify(payload, null, 2));
+            if (__DEV__) {
+                console.log('[Lead] Submitting lead payload keys:', Object.keys(payload).length);
+            }
 
             const res = id
                 ? await safeApiCall(() => updateLead(id, payload))

@@ -35,9 +35,27 @@ export default function LoginScreen() {
                 Alert.alert("Security Check", "We couldn't verify those credentials. Please try again.");
             }
         } catch (error: any) {
-            console.error("Login attempt failed:", error?.response?.data || error.message);
+            console.warn("Login attempt failed:", error?.response?.status || "NETWORK_ERROR");
             const message = error?.response?.data?.message || "Ensure your server is reachable and try again.";
             Alert.alert("Authentication Failed", message);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleForgotPassword = async () => {
+        const cleanEmail = email.trim();
+        if (!cleanEmail) {
+            Alert.alert("Reset Password", "Enter your corporate email above first, then tap Forgot password.");
+            return;
+        }
+        try {
+            setLoading(true);
+            await api.post("/auth/forgot-password", { email: cleanEmail });
+            Alert.alert("Reset Link Sent", "If an account exists for that email, reset instructions have been sent.");
+        } catch (error: any) {
+            const msg = error?.response?.data?.message || "Unable to send password reset email right now.";
+            Alert.alert("Reset Password", msg);
         } finally {
             setLoading(false);
         }
@@ -106,6 +124,8 @@ export default function LoginScreen() {
 
                     <TouchableOpacity 
                         style={styles.forgotPassword}
+                        onPress={handleForgotPassword}
+                        disabled={loading}
                         activeOpacity={0.7}
                     >
                         <Text style={styles.forgotText}>Forgot password?</Text>
