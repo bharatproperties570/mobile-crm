@@ -363,7 +363,8 @@ export default function InventoryFeedbackScreen() {
             }
         } catch (error: any) {
             console.error("Error saving feedback:", error);
-            Alert.alert("Save Error", error.response?.data?.error || error.message || "Failed to save feedback.");
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            Alert.alert(isLock ? "Maintenance Mode" : "Save Error", isLock ? (error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.") : (error.response?.data?.error || error.message || "Failed to save feedback."));
         } finally {
             setSaving(false);
         }

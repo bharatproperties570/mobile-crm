@@ -4,6 +4,7 @@ import {
     ActivityIndicator, Linking, Alert, SafeAreaView, Animated, Dimensions
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
@@ -95,6 +96,26 @@ export default function ContactDetailScreen() {
     const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
     const [historyInventory, setHistoryInventory] = useState<any[]>([]);
     const [deals, setDeals] = useState<any[]>([]);
+
+    // Derive legacy docs first
+    const contactLegacyDocs = Array.isArray(contact?.documents) ? contact.documents : [];
+    const invLegacyDocs = (ownedInventory || []).reduce((acc: any[], inv: any) => {
+        const docs = (Array.isArray(inv.inventoryDocuments) ? inv.inventoryDocuments : []).map((d: any) => ({
+            ...d,
+            projectName: inv.projectName,
+            block: inv.block,
+            unitNumber: inv.unitNumber || inv.unitNo,
+            isInventoryDoc: true
+        }));
+        return [...acc, ...docs];
+    }, []);
+    const aggregatedLegacyDocs = [...contactLegacyDocs, ...invLegacyDocs];
+
+    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+        entityType: "Contact",
+        entityId: id as string,
+        legacyDocuments: aggregatedLegacyDocs
+    });
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState(0);
     const lastFetchRef = useRef<number>(0);
@@ -604,52 +625,39 @@ export default function ContactDetailScreen() {
                                 </TouchableOpacity>
                             </View>
                             {(() => {
-                                // Aggregate Contact Docs + Inventory Docs
-                                const contactDocs = Array.isArray(contact.documents) ? contact.documents : [];
-                                const invDocs = ownedInventory.reduce((acc: any[], inv: any) => {
-                                    const docs = (Array.isArray(inv.inventoryDocuments) ? inv.inventoryDocuments : []).map((d: any) => ({
-                                        ...d,
-                                        projectName: inv.projectName,
-                                        block: inv.block,
-                                        unitNumber: inv.unitNumber || inv.unitNo,
-                                        isInventoryDoc: true
-                                    }));
-                                    return [...acc, ...docs];
-                                }, []);
-
-                                const allDocs = [...contactDocs, ...invDocs];
-
-                                if (allDocs.length === 0) {
+                                if (!phase11Docs || phase11Docs.length === 0) {
                                     return <Text style={styles.emptyText}>No documents uploaded for this contact or their properties.</Text>;
                                 }
 
-                                return allDocs.map((doc: any, i: number) => (
-                                    <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
-                                        <View style={[styles.docIcon, { backgroundColor: theme.primary + (isDark ? '25' : '10') }]}>
-                                            <Ionicons name={doc.isInventoryDoc ? "business" : "document-text"} size={20} color={theme.primary} />
-                                        </View>
-                                        <View style={styles.docInfo}>
-                                            <Text style={[styles.docName, { color: theme.text }]}>
-                                                {lv(doc.documentType) || lv(doc.documentName) || "Unnamed Document"}
-                                            </Text>
-                                            <Text style={[styles.docMeta, { color: theme.textLight }]}>
-                                                {doc.documentNo ? `No: ${doc.documentNo}` : ""}
-                                                {doc.documentCategory ? ` • ${lv(doc.documentCategory)}` : ""}
-                                                {doc.isInventoryDoc && <Text style={{ color: theme.primary, fontWeight: '700' }}> • Property Doc</Text>}
-                                            </Text>
-                                            {!!(doc.projectName || doc.block || doc.unitNumber) && (
-                                                <Text style={[styles.docProject, { color: theme.textLight }]}>
-                                                    {doc.projectName}{doc.block ? ` • ${doc.block}` : ""}{doc.unitNumber ? ` • ${doc.unitNumber}` : ""}
+                                return phase11Docs.map((doc: NormalizedDocument, i: number) => {
+                                    const meta = doc.source === 'phase11' ? doc.originalData.metadata : doc.originalData;
+                                    const isInventoryDoc = !!meta?.isInventoryDoc || !!meta?.projectName || doc.originalData.isInventoryDoc;
+                                    const docType = lv(meta?.documentType) || lv(meta?.documentName) || doc.name;
+                                    const docNo = meta?.documentNo || meta?.documentNumber;
+                                    const category = lv(meta?.documentCategory);
+
+                                    return (
+                                        <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
+                                            <View style={[styles.docIcon, { backgroundColor: theme.primary + (isDark ? '25' : '10') }]}>
+                                                <Ionicons name={isInventoryDoc ? "business" : "document-text"} size={20} color={theme.primary} />
+                                            </View>
+                                            <View style={styles.docInfo}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>
+                                                    {docType || "Unnamed Document"}
                                                 </Text>
-                                            )}
-                                        </View>
-                                        {!!(doc.documentPicture || doc.fileUrl || doc.file) && (
-                                            <TouchableOpacity onPress={() => Linking.openURL(doc.documentPicture || doc.fileUrl || doc.file)}>
+                                                <Text style={[styles.docMeta, { color: theme.textLight }]}>
+                                                    {docNo ? `No: ${docNo}` : ""}
+                                                    {category ? ` • ${category}` : ""}
+                                                    {isInventoryDoc && <Text style={{ color: theme.primary, fontWeight: '700' }}> • Property Doc</Text>}
+                                                </Text>
+                                                {meta?.projectName && <Text style={[styles.docMeta, { color: theme.textLight }]}>{meta.projectName} {meta.block ? `| ${meta.block}` : ''} {meta.unitNumber ? `| Unit ${meta.unitNumber}` : ''}</Text>}
+                                            </View>
+                                            <TouchableOpacity onPress={() => handleDocPreview(doc)}>
                                                 <Ionicons name="eye-outline" size={20} color={theme.primary} />
                                             </TouchableOpacity>
-                                        )}
-                                    </View>
-                                ));
+                                        </View>
+                                    );
+                                });
                             })()}
                         </View>
                     </ScrollView>

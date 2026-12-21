@@ -1062,6 +1062,9 @@ export default function InventoryScreen() {
                                                             closeHub();
                                                             Vibration.vibrate(20);
                                                             Alert.alert("Success", "Inventory assigned successfully.");
+                                                        } else {
+                                                            const isLock = res.httpStatus === 503 && (res.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' || res.backendCode === 'INVENTORY_WRITE_LOCK_ACTIVE');
+                                                            Alert.alert(isLock ? "Maintenance Mode" : "Update Failed", isLock ? (res.backendMessage || "Inventory maintenance in progress. Please try again later.") : "Failed to assign inventory.");
                                                         }
                                                     }}
                                                 >
