@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 import { storage } from "./storage";
 import axiosRetry from "axios-retry";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { recordEvent, reportError, sanitizeUrlPath, trackApiMetric } from "./observability.service";
 
 // ============================================================
 // API BASE URL CONFIGURATION
@@ -11,19 +12,20 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 // The env var EXPO_PUBLIC_API_BASE_URL can override this.
 // ============================================================
 const MACHINE_IP = "192.168.1.13";
-const BACKEND_PORT = "4001";
-export const API_URL_OVERRIDE_STORAGE_KEY = "@crm_api_base_url_override";
+const BACKEND_PORT = "4000";
 
 const WEB_URL = `http://localhost:${BACKEND_PORT}/api`;
 export const PROD_URL = "https://api.bharatproperties.co/api";
 export const TUNNEL_URL = "https://bharat-properties-crm-v3.loca.lt/api";
-export const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
-// Choose base URL:
-// - If EXPO_PUBLIC_API_BASE_URL is set, use it (allows explicit override).
-// - Otherwise, default to LAN for native (development) and local backend for web.
-const NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL || LAN_URL;
-export const DEFAULT_BASE_URL = Platform.OS === "web" ? WEB_URL : NATIVE_URL;
-const BASE_URL = DEFAULT_BASE_URL;
+const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
+let NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
+if (!NATIVE_URL) {
+    if (!__DEV__) {
+        throw new Error("CRITICAL: EXPO_PUBLIC_API_BASE_URL is missing in a production build. Failing closed.");
+    }
+    NATIVE_URL = LAN_URL;
+}
+const BASE_URL = Platform.OS === "web" ? WEB_URL : NATIVE_URL;
 
 console.log(`[API] Configuration Initialized:`);
 console.log(`- Platform: ${Platform.OS}`);
@@ -40,14 +42,44 @@ const api = axios.create({
   },
 });
 
+// Safe Retry Predicate: never retry auth loops, binary uploads, or non-idempotent POST/PATCH without X-Idempotency-Key
+export const shouldRetryRequest = (error: any): boolean => {
+  const isTransient =
+    error?.code === 'ECONNABORTED' ||
+    (!error?.response && Boolean(error?.request)) ||
+    Boolean(error?.response?.status && error.response.status >= 500);
+
+  if (!isTransient) return false;
+
+  const url = String(error?.config?.url || '');
+  if (
+    url.includes('/auth/login') ||
+    url.includes('/auth/refresh') ||
+    url.includes('/auth/logout') ||
+    url.includes('/upload') ||
+    /\/documents\/[^/]+\/content/.test(url)
+  ) {
+    return false;
+  }
+
+  const method = String(error?.config?.method || 'GET').toUpperCase();
+  if (method === 'POST' || method === 'PATCH') {
+    const headers = error?.config?.headers;
+    const idemKey =
+      typeof headers?.get === 'function'
+        ? headers.get('X-Idempotency-Key') || headers.get('x-idempotency-key') || headers.get('idempotency-key')
+        : headers?.['X-Idempotency-Key'] || headers?.['x-idempotency-key'] || headers?.['idempotency-key'];
+    return Boolean(idemKey);
+  }
+
+  return true;
+};
+
 // Configure Exponential Backoff Retries
 axiosRetry(api, {
   retries: 3,
   retryDelay: axiosRetry.exponentialDelay,
-  retryCondition: (error) => {
-    // Retry on Network Error or 5xx status codes
-    return error.code === 'ECONNABORTED' || (!error.response && error.request) || (error.response?.status && error.response.status >= 500);
-  }
+  retryCondition: shouldRetryRequest,
 });
 
 // Duplicate setApiBaseUrl removed – using later definition
@@ -56,13 +88,16 @@ axiosRetry(api, {
 // End of removed duplicate
 api.interceptors.request.use(
   async (config) => {
+    (config as any)._reqStartMs = Date.now();
     try {
       const token = await storage.getItem("authToken");
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
       }
     } catch (_) { }
-    console.log(`[API] ${config.method?.toUpperCase()} ${config.baseURL}${config.url}`);
+    if (__DEV__) {
+      console.log(`[API] ${config.method?.toUpperCase()} ${sanitizeUrlPath(config.url)}`);
+    }
     return config;
   },
   (error) => Promise.reject(error)
@@ -87,10 +122,22 @@ export const set401Callback = (callback: () => void) => {
   on401Callback = callback;
 };
 
+
 // --- Response Interceptor: Offline Caching & Handle 401 ---
 api.interceptors.response.use(
   async (response) => {
-    console.log(`[API] ✅ ${response.status} ${response.config.url}`);
+    const reqStartMs = (response.config as any)?._reqStartMs;
+    const durationMs = typeof reqStartMs === 'number' ? Date.now() - reqStartMs : 0;
+    trackApiMetric({
+      method: response.config.method || 'GET',
+      url: response.config.url,
+      status: response.status,
+      durationMs,
+      ok: true,
+    });
+    if (__DEV__) {
+      console.log(`[API] ✅ ${response.status} ${sanitizeUrlPath(response.config.url)}`);
+    }
 
     // Cache successful GET requests for offline fallback
     if (response.config.method?.toUpperCase() === 'GET' && response.data) {
@@ -105,6 +152,20 @@ api.interceptors.response.use(
     return response;
   },
   async (error) => {
+    const rawStatus = error?.response?.status;
+    const reqStartMs = (error?.config as any)?._reqStartMs;
+    const durationMs = typeof reqStartMs === 'number' ? Date.now() - reqStartMs : 0;
+    const url = error?.config?.url || "";
+
+    trackApiMetric({
+      method: error?.config?.method || 'GET',
+      url,
+      status: rawStatus,
+      durationMs,
+      ok: false,
+      errorCode: error?.code || error?.response?.data?.code,
+    });
+
     const isNetworkError = !error.response && error.request;
     const isTimeout = error.code === 'ECONNABORTED';
 
@@ -141,27 +202,33 @@ api.interceptors.response.use(
     }
 
     const status = error?.response?.status;
-    const url = error?.config?.url || "";
     let msg = error?.response?.data?.message || error?.message || "Unknown error";
-    
+
     // Normalize Network & Timeout Errors
     if (isTimeout || msg.includes('timeout') || msg.includes('secureConnect')) {
         msg = "Server is unreachable. Please check your connection or try again later.";
     } else if (isNetworkError) {
         msg = "Network Error. Please ensure you are connected to the internet.";
     }
-    
-    console.warn(`[API] ❌ ${status || "NO_RESPONSE"} ${url} — ${msg}`);
-    
+
+    if (__DEV__) {
+      console.warn(`[API] ❌ ${status || "NO_RESPONSE"} ${sanitizeUrlPath(url)}`);
+    }
+
     // Inject the normalized message back into the error object so components can use it
     if (!error.response) {
         error.response = { data: { message: msg } };
     }
 
-    if (status === 401 && !error.config._retry) {
-      // 1. If the refresh call itself fails, we must logout
-      if (url.includes('/auth/refresh')) {
-        console.warn('[API] Refresh token expired. Force logout.');
+    if (status === 401 && !error.config?._retry) {
+      // Never intercept bad credentials on login with refresh/logout
+      if (url.includes('/auth/login')) {
+        return Promise.reject(error);
+      }
+
+      // 1. If the refresh or logout call itself returns 401, force logout cleanly
+      if (url.includes('/auth/refresh') || url.includes('/auth/logout')) {
+        recordEvent('warn', 'auth', 'Refresh or logout returned 401; clearing session');
         await storage.deleteItem("authToken");
         await storage.deleteItem("refreshToken");
         if (on401Callback) on401Callback();
@@ -192,8 +259,7 @@ api.interceptors.response.use(
         }
 
         console.log('[API] Attempting silent token refresh...');
-        const activeBaseUrl = api.defaults.baseURL || BASE_URL;
-        const res = await axios.post(`${activeBaseUrl}/auth/refresh`, {
+        const res = await axios.post(`${BASE_URL}/auth/refresh`, {
           refreshToken: savedRefreshToken
         }, {
           headers: { 
@@ -202,7 +268,7 @@ api.interceptors.response.use(
           }
         });
 
-        if (res.data.success && res.data.token) {
+        if (res.data?.success && res.data?.token) {
           const newToken = res.data.token;
           const newRefreshToken = res.data.refreshToken;
           
@@ -214,6 +280,8 @@ api.interceptors.response.use(
 
           error.config.headers.Authorization = `Bearer ${newToken}`;
           return api(error.config);
+        } else {
+          throw new Error('INVALID_REFRESH_RESPONSE');
         }
       } catch (refreshErr: any) {
         isRefreshing = false;
@@ -248,28 +316,23 @@ api.interceptors.response.use(
   }
 );
 
-// Hydrate saved API URL override at startup
-storage.getItem(API_URL_OVERRIDE_STORAGE_KEY).then((savedUrl) => {
-  if (savedUrl && /^https?:\/\//i.test(savedUrl.trim())) {
-    api.defaults.baseURL = savedUrl.trim();
-    console.log(`[API] Restored custom Base URL override: ${savedUrl.trim()}`);
+// Helper to dynamically update base URL in development builds (fail-closed in production)
+export const setApiBaseUrl = (newBaseUrl: string): boolean => {
+  if (!newBaseUrl) return false;
+  if (!__DEV__) {
+    const isHttps = newBaseUrl.startsWith('https://');
+    const isForbiddenDevHost =
+      /(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.|loca\.lt)/i.test(newBaseUrl);
+    if (!isHttps || isForbiddenDevHost) {
+      reportError('api', new Error('Blocked unsafe dynamic base URL change in production'), {
+        target: sanitizeUrlPath(newBaseUrl),
+      });
+      return false;
+    }
   }
-}).catch(() => {});
-
-// Helper to dynamically update base URL (e.g., Settings server switch / fallback)
-export const setApiBaseUrl = async (newBaseUrl: string) => {
-  if (newBaseUrl && /^https?:\/\//i.test(newBaseUrl.trim())) {
-    const clean = newBaseUrl.trim();
-    api.defaults.baseURL = clean;
-    await storage.setItem(API_URL_OVERRIDE_STORAGE_KEY, clean);
-    console.log(`[API] Base URL dynamically set to ${clean}`);
-  }
-};
-
-export const resetApiBaseUrl = async () => {
-  api.defaults.baseURL = DEFAULT_BASE_URL;
-  await storage.deleteItem(API_URL_OVERRIDE_STORAGE_KEY);
-  console.log(`[API] Base URL reset to default: ${DEFAULT_BASE_URL}`);
+  api.defaults.baseURL = newBaseUrl;
+  recordEvent('info', 'api', 'Base URL updated dynamically');
+  return true;
 };
 
 export default api;

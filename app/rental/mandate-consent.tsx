@@ -7,7 +7,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '@/context/ThemeContext';
-import { useAuth } from '@/context/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { RentalAccessGuard, RentalScreenHeader } from '@/components/RentalAccessGuard';
 import {
     confirmMandateHeartbeat,
@@ -21,7 +21,7 @@ const CONSENT_METHODS = ['Digital', 'Physical', 'WhatsApp', 'Phone Call', 'Email
 
 export default function MandateConsentScreen() {
     const { theme } = useTheme();
-    const { hasRentalFieldAccess } = useAuth();
+    const { hasRentalCapability } = usePermissions();
     const { id: paramId } = useLocalSearchParams<{ id?: string }>();
 
     const [loading, setLoading] = useState(true);
@@ -34,7 +34,7 @@ export default function MandateConsentScreen() {
     const [heartbeatRemarks, setHeartbeatRemarks] = useState('');
     const [revealedPhones, setRevealedPhones] = useState<Record<string, string>>({});
 
-    const canReveal = hasRentalFieldAccess('contactReveal');
+    const canReveal = hasRentalCapability('contactReveal');
 
     const loadMandates = useCallback(async () => {
         try {

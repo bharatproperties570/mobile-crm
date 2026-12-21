@@ -6,6 +6,7 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { getLeadById, leadName, getMatchingInventory, type Lead } from "@/services/leads.service";
 import { getActivities, getOrCreateCallActivity, getUnifiedTimeline } from "@/services/activities.service";
@@ -130,6 +131,12 @@ export default function LeadDetailScreen() {
 
     const [stageHistory, setStageHistory] = useState<any[]>([]);
     const [deleting, setDeleting] = useState(false);
+
+    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+        entityType: "Lead",
+        entityId: id as string,
+        legacyDocuments: lead?.documents || []
+    });
 
     const handleDelete = () => {
         Alert.alert(
@@ -1097,19 +1104,24 @@ export default function LeadDetailScreen() {
                                     <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
                                 </TouchableOpacity>
                             </View>
-                            {(!lead.documents || lead.documents.length === 0) ? (
+                            {(!phase11Docs || phase11Docs.length === 0) ? (
                                 <Text style={styles.emptyText}>No documents uploaded.</Text>
                             ) : (
-                                lead.documents.map((doc: any, i: number) => (
-                                    <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
-                                        <Ionicons name="document-text" size={20} color={theme.primary} />
-                                        <View style={styles.docInfo}>
-                                            <Text style={[styles.docName, { color: theme.text }]}>{doc.documentType || "Document"}</Text>
-                                            <Text style={[styles.docMeta, { color: theme.textLight }]}>{doc.documentNo}</Text>
+                                phase11Docs.map((doc: NormalizedDocument, i: number) => {
+                                    const docType = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type || doc.name) : (doc.originalData.documentType || doc.name);
+                                    const docNo = doc.source === 'phase11' ? (doc.originalData.metadata?.documentNo || doc.originalData.metadata?.documentNumber) : doc.originalData.documentNo;
+                                    
+                                    return (
+                                        <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
+                                            <Ionicons name="document-text" size={20} color={theme.primary} />
+                                            <View style={styles.docInfo}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
+                                                {docNo && <Text style={[styles.docMeta, { color: theme.textLight }]}>{docNo}</Text>}
+                                            </View>
+                                            <TouchableOpacity onPress={() => handleDocPreview(doc)}><Ionicons name="eye-outline" size={20} color={theme.primary} /></TouchableOpacity>
                                         </View>
-                                        {doc.url && <TouchableOpacity onPress={() => Linking.openURL(doc.url)}><Ionicons name="eye-outline" size={20} color={theme.primary} /></TouchableOpacity>}
-                                    </View>
-                                ))
+                                    );
+                                })
                             )}
                         </View>
                     </ScrollView>

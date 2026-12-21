@@ -11,16 +11,26 @@ export const getAiConversations = async () => {
 };
 
 export const updateAiConversationStatus = async (id: string, status: string) => {
-    const res = await api.put(`/conversations/${id}/status`, { status });
+    const res = await api.patch(`/conversations/${id}/status`, { status });
+    return res.data;
+};
+
+export const markAiConversationRead = async (id: string) => {
+    const res = await api.patch(`/conversations/${id}/read`);
+    return res.data;
+};
+
+export const getConversationMessages = async (id: string) => {
+    const res = await api.get(`/conversations/${id}/messages`);
     return res.data;
 };
 
 export const convertEmailToLead = async (uid: string) => {
-    const res = await api.post(`/email/convert-to-lead`, { uid });
+    const res = await api.post(`/email/convert-to-lead/${encodeURIComponent(uid)}`);
     return res.data;
 };
 
 export const getOAuthUrl = async () => {
-    const res = await api.get("/email/oauth-url");
+    const res = await api.get("/email/oauth/url");
     return res.data;
 };

@@ -70,9 +70,10 @@ export default function ManageTagsScreen() {
             Alert.alert("Success", "Tags updated successfully", [
                 { text: "OK", onPress: () => router.back() }
             ]);
-        } catch (error) {
+        } catch (error: any) {
             console.error("Save error:", error);
-            Alert.alert("Error", "Failed to save tags");
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            Alert.alert(isLock ? "Maintenance Mode" : "Error", isLock ? (error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.") : "Failed to save tags");
         } finally {
             setSaving(false);
         }

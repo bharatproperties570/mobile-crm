@@ -553,7 +553,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
         >
             <Pressable 
                 onPress={onPress} 
-                delayPressIn={50}
+                unstable_pressDelay={50}
                 style={({ pressed }) => [{ opacity: pressed ? 0.7 : 1 }]}
             >
                 <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>

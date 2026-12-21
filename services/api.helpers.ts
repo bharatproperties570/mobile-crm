@@ -61,9 +61,13 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2, delay = 1000): Pr
     try {
         return await fn();
     } catch (err: any) {
-        // Don't retry on certain status codes (401, 403, 404, 400)
+        // Don't retry on certain status codes (400, 401, 403, 404, 409)
         const status = err?.response?.status;
-        if (status && [400, 401, 403, 404].includes(status)) {
+        const backendErrorCode = err?.response?.data?.error || err?.response?.data?.code;
+        if (status && [400, 401, 403, 404, 409].includes(status)) {
+            throw err;
+        }
+        if (status === 503 && backendErrorCode === 'INVENTORY_WRITE_LOCK_ACTIVE') {
             throw err;
         }
 
@@ -74,17 +78,23 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2, delay = 1000): Pr
     }
 }
 
-/**
- * Safe API call wrapper for list endpoints.
- */
-export async function safeApiCall<T>(fn: () => Promise<any>): Promise<{
+export interface SafeApiResponse<T> {
     data: T[];
     total: number;
     activeCount?: number;
     inactiveCount?: number;
     stats?: any;
-    error: string | null
-}> {
+    error: string | null;
+    httpStatus?: number;
+    backendCode?: string;
+    backendError?: string;
+    backendMessage?: string;
+}
+
+/**
+ * Safe API call wrapper for list endpoints.
+ */
+export async function safeApiCall<T>(fn: () => Promise<any>): Promise<SafeApiResponse<T>> {
     try {
         const res = await withRetry(fn);
         return {
@@ -96,20 +106,42 @@ export async function safeApiCall<T>(fn: () => Promise<any>): Promise<{
             error: null
         };
     } catch (err: any) {
-        const msg =
-            err?.response?.data?.message ||
-            err?.response?.data?.error ||
-            err?.message ||
-            "Network error — check your connection";
-        console.log("[safeApiCall] Network Alert:", msg, err?.response?.status);
-        return { data: [], total: 0, error: msg };
+        const backendMessage = err?.response?.data?.message;
+        const backendError = err?.response?.data?.error;
+        const backendCode =
+            err?.response?.data?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
+        const httpStatus = err?.response?.status;
+        const msg = backendMessage || backendError || err?.message || "Network error — check your connection";
+        
+        console.log("[safeApiCall] Network Alert:", msg, httpStatus);
+        return { 
+            data: [], 
+            total: 0, 
+            error: msg,
+            httpStatus,
+            backendCode,
+            backendError,
+            backendMessage
+        };
     }
+}
+
+export interface SafeApiSingleResponse<T> {
+    data: T | null;
+    error: string | null;
+    httpStatus?: number;
+    backendCode?: string;
+    backendError?: string;
+    backendMessage?: string;
 }
 
 /**
  * Safe API call wrapper for single-resource endpoints.
  */
-export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<{ data: T | null; error: string | null }> {
+export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<SafeApiSingleResponse<T>> {
     try {
         const res = await withRetry(fn);
         
@@ -125,12 +157,24 @@ export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<{ da
         const data = res.data && !Array.isArray(res.data) ? res.data : res;
         return { data, error: null };
     } catch (err: any) {
-        const msg =
-            err?.response?.data?.message ||
-            err?.response?.data?.error ||
-            err?.message ||
-            "Network error";
-        return { data: null, error: msg };
+        const backendMessage = err?.response?.data?.message;
+        const backendError = err?.response?.data?.error;
+        const backendCode =
+            err?.response?.data?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
+        const httpStatus = err?.response?.status;
+        const msg = backendMessage || backendError || err?.message || "Network error";
+        
+        return { 
+            data: null, 
+            error: msg,
+            httpStatus,
+            backendCode,
+            backendError,
+            backendMessage
+        };
     }
 }
 

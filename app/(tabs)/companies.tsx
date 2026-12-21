@@ -124,7 +124,7 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
             <Pressable 
                 onPressIn={() => animatePress(0.97)}
                 onPressOut={() => animatePress(1)}
-                delayPressIn={50}
+                unstable_pressDelay={50}
                 onPress={onPress}
             >
                 <Animated.View style={[
@@ -526,7 +526,6 @@ export default function CompaniesScreen() {
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                        ListHeaderComponent={renderHeader()}
                         ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
                         ListEmptyComponent={
                             <View style={styles.empty}>

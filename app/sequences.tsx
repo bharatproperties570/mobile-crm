@@ -172,13 +172,7 @@ export default function SequencesScreen() {
                                 )
                             );
                         } else {
-                            // Even if API fails — update UI optimistically for offline UX
-                            setEnrollments(prev =>
-                                prev.map(e =>
-                                    e.id === enrollment.id ? { ...e, status: "stopped" } : e
-                                )
-                            );
-                            Alert.alert("Note", "Sequence stopped locally. Will sync when online.", [{ text: "OK" }]);
+                            Alert.alert("Action Unsupported", result.error || "Unable to stop sequence on the server.", [{ text: "OK" }]);
                         }
                     },
                 },

@@ -10,11 +10,14 @@ import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Audio } from 'expo-av';
 import api from "@/services/api";
-import { getActivityById, updateActivity } from "@/services/activities.service";
+import { getActivityById } from "@/services/activities.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
 import { getAuthorizedFolder, requestFolderPermission, findLatestRecording } from "@/services/storage.service";
+import jarvisService from "@/services/jarvis.service";
+import { createIdempotencyKey, enqueueOfflineMutation } from "@/services/offlineQueue.service";
+import { reportError } from "@/services/observability.service";
 
 // Standard Outcome Data (Fallback)
 const DEFAULT_OUTCOMES: any = {
@@ -44,6 +47,9 @@ export default function OutcomeScreen() {
     const pEntityName = params.entityName as string;
     const pActType = params.actType as string;
     const pMobile = params.mobile as string;
+    const pJarvisAutoAnalyze = params.jarvisAutoAnalyze === 'true';
+    const jarvisAutoTriggeredRef = useRef(false);
+    const activeIdempotencyKeyRef = useRef<string | null>(null);
     const router = useRouter();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -75,12 +81,29 @@ export default function OutcomeScreen() {
     const [isScanning, setIsScanning] = useState(false);
     const [autoFetched, setAutoFetched] = useState(false);
 
+    // JARVIS Call Intelligence State
+    const [isAnalyzingJarvis, setIsAnalyzingJarvis] = useState(false);
+    const [jarvisAnalysisResult, setJarvisAnalysisResult] = useState<any>(null);
+
     useEffect(() => {
-        console.log("[OutcomeScreen] Mounted with id:", id);
+        activeIdempotencyKeyRef.current = null;
         if (id) {
             loadInitialData();
         }
     }, [id]);
+
+    useEffect(() => {
+        if (
+            !loading &&
+            activity &&
+            pJarvisAutoAnalyze &&
+            !jarvisAutoTriggeredRef.current &&
+            activity.type === 'Call'
+        ) {
+            jarvisAutoTriggeredRef.current = true;
+            handleJarvisCallAnalysis();
+        }
+    }, [loading, activity, pJarvisAutoAnalyze]);
 
     const loadInitialData = async () => {
         try {
@@ -304,6 +327,63 @@ export default function OutcomeScreen() {
         return response.data?.url;
     };
 
+    const handleJarvisCallAnalysis = async () => {
+        setIsAnalyzingJarvis(true);
+        jarvisService.speak("Sir, call details analyze kar raha hoon...");
+        
+        try {
+            let uploadedUrl = null;
+            if (recordingUri) {
+                try {
+                    uploadedUrl = await uploadAudio(recordingUri);
+                } catch (err) {
+                    console.warn('[Outcome] Audio upload fallback:', err);
+                }
+            }
+
+            const mobileNumber = Array.isArray(pMobile) ? pMobile[0] : (pMobile || '');
+            const transcriptText = feedback.trim() || `Phone call with ${pEntityName || 'Client'}. Discussion on property requirement, budget, and follow-up.`;
+
+            const res = await jarvisService.processCallIntelligence({
+                clientPhone: mobileNumber,
+                clientName: pEntityName || '',
+                callType: (callDirection.includes('Incom') ? 'INCOMING' : 'OUTGOING') as any,
+                recordingUrl: uploadedUrl,
+                transcript: transcriptText,
+                duration: recordingDuration || 60
+            });
+
+            if (res.success && res.extractedEntities) {
+                setJarvisAnalysisResult(res.extractedEntities);
+                setOutcomeStatus("Answered / Connected");
+                setResult("Interested");
+
+                if (res.extractedEntities.callSummary) {
+                    setFeedback(res.extractedEntities.callSummary);
+                }
+
+                if (res.extractedEntities.followUp?.date) {
+                    const parsedDate = new Date(res.extractedEntities.followUp.date);
+                    if (!isNaN(parsedDate.getTime())) {
+                        setCompletionDate(parsedDate);
+                    }
+                }
+
+                Vibration.vibrate(200);
+                if (res.speechResponse) {
+                    jarvisService.speak(res.speechResponse);
+                }
+                Alert.alert("JARVIS Intelligence Extracted", res.speechResponse || "Call analyzed and details populated successfully!");
+            } else {
+                Alert.alert("Notice", res.speechResponse || "Could not extract specific details. Please check connection.");
+            }
+        } catch (err: any) {
+            Alert.alert("Error", err.message || "Failed to analyze with JARVIS");
+        } finally {
+            setIsAnalyzingJarvis(false);
+        }
+    };
+
     const handleSave = async () => {
         if (!outcomeStatus) return Alert.alert("Required", "Please select a status");
 
@@ -338,12 +418,45 @@ export default function OutcomeScreen() {
             };
 
             let savedActivity;
-            if (id === 'new') {
-                const res = await api.post("/activities", payload);
-                savedActivity = res.data?.data || res.data;
-            } else {
-                await updateActivity(id as any, payload);
-                savedActivity = activity;
+            if (!activeIdempotencyKeyRef.current) {
+                activeIdempotencyKeyRef.current = createIdempotencyKey('outcome');
+            }
+            const idempotencyKey = activeIdempotencyKeyRef.current;
+            try {
+                if (id === 'new') {
+                    const res = await api.post("/activities", payload, {
+                        headers: { 'X-Idempotency-Key': idempotencyKey },
+                    });
+                    savedActivity = res.data?.data || res.data;
+                } else {
+                    const res = await api.put(`/activities/${id}`, payload, {
+                        headers: { 'X-Idempotency-Key': idempotencyKey },
+                    });
+                    savedActivity = res.data?.data || activity;
+                }
+                activeIdempotencyKeyRef.current = null;
+            } catch (saveErr: any) {
+                const isOfflineError =
+                    saveErr?.code === 'ECONNABORTED' ||
+                    (!saveErr?.response?.status && Boolean(saveErr?.request));
+                if (isOfflineError) {
+                    await enqueueOfflineMutation({
+                        method: id === 'new' ? 'POST' : 'PUT',
+                        url: id === 'new' ? '/activities' : `/activities/${id}`,
+                        payload,
+                        idempotencyKey,
+                        entityLabel: payload.subject || 'Activity Outcome',
+                    });
+                    activeIdempotencyKeyRef.current = null;
+                    Alert.alert(
+                        "Saved Offline",
+                        "No network connection. Your outcome has been safely queued and will sync automatically when online.",
+                        [{ text: "OK", onPress: () => router.back() }]
+                    );
+                    return;
+                }
+                reportError('ui', saveErr, { screen: 'outcome', action: 'save' });
+                throw saveErr;
             }
 
             // ── Stage Engine: backend rules-driven stage update ─────────────────
@@ -518,6 +631,59 @@ export default function OutcomeScreen() {
                     />
                 </View>
 
+                {/* ⚡ JARVIS AI Call Intelligence Card */}
+                <View style={styles.jarvisCard}>
+                    <View style={styles.jarvisHeader}>
+                        <View style={styles.jarvisIconBox}>
+                            <Ionicons name="sparkles" size={18} color="#38BDF8" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                            <Text style={styles.jarvisTitle}>JARVIS Call Intelligence</Text>
+                            <Text style={styles.jarvisSubtitle}>Auto-extract budget, location, requirement & follow-up</Text>
+                        </View>
+                    </View>
+
+                    {jarvisAnalysisResult ? (
+                        <View style={styles.jarvisResultBox}>
+                            <View style={styles.jarvisTagRow}>
+                                {jarvisAnalysisResult.requirement ? (
+                                    <View style={styles.jarvisPill}>
+                                        <Text style={styles.jarvisPillText}>🏡 {jarvisAnalysisResult.requirement}</Text>
+                                    </View>
+                                ) : null}
+                                {jarvisAnalysisResult.budget ? (
+                                    <View style={styles.jarvisPill}>
+                                        <Text style={styles.jarvisPillText}>💰 {jarvisAnalysisResult.budget}</Text>
+                                    </View>
+                                ) : null}
+                                {jarvisAnalysisResult.intentScore !== undefined ? (
+                                    <View style={[styles.jarvisPill, { backgroundColor: 'rgba(16, 185, 129, 0.2)', borderColor: '#10B981' }]}>
+                                        <Text style={[styles.jarvisPillText, { color: '#10B981' }]}>⚡ Intent: {jarvisAnalysisResult.intentScore}%</Text>
+                                    </View>
+                                ) : null}
+                            </View>
+                            <Text style={styles.jarvisSummaryText}>{jarvisAnalysisResult.callSummary}</Text>
+                        </View>
+                    ) : null}
+
+                    <TouchableOpacity
+                        style={[styles.jarvisActionBtn, isAnalyzingJarvis && { opacity: 0.7 }]}
+                        onPress={handleJarvisCallAnalysis}
+                        disabled={isAnalyzingJarvis}
+                    >
+                        {isAnalyzingJarvis ? (
+                            <ActivityIndicator size="small" color="#0F172A" />
+                        ) : (
+                            <>
+                                <Ionicons name="flash" size={16} color="#0F172A" />
+                                <Text style={styles.jarvisBtnText}>
+                                    {recordingUri ? "Analyze Voice Recording with JARVIS" : "Analyze Call Notes with JARVIS"}
+                                </Text>
+                            </>
+                        )}
+                    </TouchableOpacity>
+                </View>
+
                 {/* Voice Memo Section */}
                 {activity.type === "Call" && (
                     <View style={styles.section}>
@@ -682,4 +848,61 @@ const styles = StyleSheet.create({
     autoFetchedTag: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 10, backgroundColor: '#DCFCE7', alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
     autoFetchedText: { fontSize: 9, fontWeight: '900', color: '#166534' },
     hintText: { fontSize: 11, color: '#94A3B8', fontWeight: '600', marginTop: 12, textAlign: 'center' },
+
+    // ⚡ JARVIS Call Intelligence Styles
+    jarvisCard: {
+        backgroundColor: '#0F172A',
+        borderRadius: 20,
+        padding: 16,
+        marginBottom: 20,
+        borderWidth: 1.5,
+        borderColor: '#0284C7',
+        shadowColor: '#00f2fe',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.25,
+        shadowRadius: 10,
+        elevation: 6
+    },
+    jarvisHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
+    jarvisIconBox: {
+        width: 38,
+        height: 38,
+        borderRadius: 12,
+        backgroundColor: 'rgba(2, 132, 199, 0.25)',
+        borderWidth: 1,
+        borderColor: '#38BDF8',
+        justifyContent: 'center',
+        alignItems: 'center'
+    },
+    jarvisTitle: { fontSize: 15, fontWeight: '900', color: '#F8FAFC', letterSpacing: 0.5 },
+    jarvisSubtitle: { fontSize: 11, color: '#94A3B8', marginTop: 2 },
+    jarvisResultBox: {
+        backgroundColor: 'rgba(30, 41, 59, 0.7)',
+        borderRadius: 12,
+        padding: 12,
+        marginBottom: 12,
+        borderWidth: 1,
+        borderColor: '#334155'
+    },
+    jarvisTagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 },
+    jarvisPill: {
+        backgroundColor: 'rgba(56, 189, 248, 0.15)',
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: 'rgba(56, 189, 248, 0.3)'
+    },
+    jarvisPillText: { fontSize: 11, fontWeight: '700', color: '#38BDF8' },
+    jarvisSummaryText: { fontSize: 12, color: '#E2E8F0', lineHeight: 18 },
+    jarvisActionBtn: {
+        backgroundColor: '#38BDF8',
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        paddingVertical: 12,
+        borderRadius: 14
+    },
+    jarvisBtnText: { color: '#0F172A', fontWeight: '900', fontSize: 13, letterSpacing: 0.3 }
 });

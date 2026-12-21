@@ -1,6 +1,7 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import api from './api';
 
 const isAndroidExpoGo = Platform.OS === 'android' && Constants.appOwnership === 'expo';
 
@@ -57,4 +58,50 @@ export const scheduleActivityReminder = async (activity: any) => {
 export const cancelAllReminders = async () => {
     if (isAndroidExpoGo) return;
     await Notifications.cancelAllScheduledNotificationsAsync();
+};
+
+export const registerDeviceForPushNotifications = async (): Promise<string | null> => {
+    if (isAndroidExpoGo || Platform.OS === 'web') return null;
+    try {
+        const granted = await requestNotificationPermissions();
+        if (!granted) return null;
+
+        if (Platform.OS === 'android') {
+            await Notifications.setNotificationChannelAsync('crm-default', {
+                name: 'CRM Alerts',
+                importance: Notifications.AndroidImportance.HIGH,
+                vibrationPattern: [0, 250, 250, 250],
+            }).catch(() => {});
+        }
+
+        const projectId =
+            Constants?.expoConfig?.extra?.eas?.projectId ||
+            (Constants as any)?.easConfig?.projectId;
+        const tokenResponse = await Notifications.getExpoPushTokenAsync(
+            projectId ? { projectId } : undefined
+        );
+        const pushToken = tokenResponse?.data;
+        if (!pushToken) return null;
+
+        await api.post('/auth/register-device', {
+            token: pushToken,
+            platform: Platform.OS,
+        });
+        return pushToken;
+    } catch (err) {
+        console.warn('[Notifications] Device registration skipped');
+        return null;
+    }
+};
+
+export const addNotificationResponseListener = (
+    onTap: (data: Record<string, any>) => void
+) => {
+    if (isAndroidExpoGo || Platform.OS === 'web') {
+        return { remove: () => {} };
+    }
+    return Notifications.addNotificationResponseReceivedListener((response) => {
+        const data = (response?.notification?.request?.content?.data || {}) as Record<string, any>;
+        onTap(data);
+    });
 };

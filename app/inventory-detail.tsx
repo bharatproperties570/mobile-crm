@@ -3,6 +3,7 @@ import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, SafeAreaView, Animated, Linking, Dimensions, Share
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
@@ -80,6 +81,29 @@ export default function InventoryDetailScreen() {
     const [activities, setActivities] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState(0);
+
+    const { documents: allDocs, handlePreview: handleDocPreview } = useDocumentManager({
+        entityType: "Inventory",
+        entityId: id as string,
+        legacyDocuments: [
+            ...(inv?.inventoryDocuments || []).map((d: any) => ({ ...d, _mediaLegacyType: 'doc' })),
+            ...(inv?.inventoryImages || []).map((d: any) => ({ ...d, _mediaLegacyType: 'image' })),
+            ...(inv?.inventoryVideos || []).map((d: any) => ({ ...d, _mediaLegacyType: 'video' }))
+        ]
+    });
+    
+    // EVIDENCE BLOCKER: DocumentCategory is a Lookup ObjectId, not the literal string "Media".
+    // Therefore, we cannot safely classify Phase 11 documents as Media vs generic Documents.
+    // All Phase 11 docs map to generic Documents to preserve safety. Legacy media maps to Media gallery.
+    const displayDocs = allDocs.filter((d: NormalizedDocument) => 
+        d.source === 'phase11' || 
+        (d.source === 'legacy' && d.originalData._mediaLegacyType === 'doc')
+    );
+    
+    const displayMedia = allDocs.filter((d: NormalizedDocument) => 
+        d.source === 'legacy' && (d.originalData._mediaLegacyType === 'image' || d.originalData._mediaLegacyType === 'video')
+    );
+
     const lastFetchRef = useRef<number>(0);
 
     const resolveStatus = (val: any): string => {
@@ -543,19 +567,24 @@ export default function InventoryDetailScreen() {
                                     <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
                                 </TouchableOpacity>
                             </View>
-                            {(!inv?.inventoryDocuments || inv?.inventoryDocuments.length === 0) ? (
+                            {(!displayDocs || displayDocs.length === 0) ? (
                                 <Text style={styles.emptyText}>No documents recorded.</Text>
                             ) : (
-                                inv?.inventoryDocuments.map((doc: any, i: number) => (
-                                    <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
-                                        <Ionicons name="document-text" size={20} color={theme.primary} />
-                                        <View style={styles.docInfo}>
-                                            <Text style={[styles.docName, { color: theme.text }]}>{doc.documentType || "Document"}</Text>
-                                            <Text style={[styles.docMeta, { color: theme.textLight }]}>{doc.documentNo}</Text>
+                                displayDocs.map((doc: NormalizedDocument, i: number) => {
+                                    const docType = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type || doc.name) : (doc.originalData.documentType || doc.name);
+                                    const docNo = doc.source === 'phase11' ? (doc.originalData.metadata?.documentNo || doc.originalData.metadata?.documentNumber) : doc.originalData.documentNo;
+                                    
+                                    return (
+                                        <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
+                                            <Ionicons name="document-text" size={20} color={theme.primary} />
+                                            <View style={styles.docInfo}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
+                                                {docNo && <Text style={[styles.docMeta, { color: theme.textLight }]}>{docNo}</Text>}
+                                            </View>
+                                            <TouchableOpacity onPress={() => handleDocPreview(doc)}><Ionicons name="eye-outline" size={20} color={theme.primary} /></TouchableOpacity>
                                         </View>
-                                        {doc.url && <TouchableOpacity onPress={() => Linking.openURL(doc.url)}><Ionicons name="eye-outline" size={20} color={theme.primary} /></TouchableOpacity>}
-                                    </View>
-                                ))
+                                    );
+                                })
                             )}
                         </View>
 
@@ -568,17 +597,25 @@ export default function InventoryDetailScreen() {
                                 </TouchableOpacity>
                             </View>
                             <View style={styles.mediaGrid}>
-                                {[...(inv?.inventoryImages || []), ...(inv?.inventoryVideos || [])].length === 0 ? (
+                                {displayMedia.length === 0 ? (
                                     <Text style={styles.emptyText}>No media uploaded.</Text>
                                 ) : (
-                                    [...(inv?.inventoryImages || []), ...(inv?.inventoryVideos || [])].map((item: any, i: number) => (
-                                        <TouchableOpacity key={i} style={styles.mediaItem} onPress={() => item.url && Linking.openURL(item.url)}>
-                                            <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: theme.border }]}>
-                                                <Ionicons name={item.type === 'video' || item.url?.includes('.mp4') ? "play-circle" : "image"} size={32} color={theme.primary} />
-                                            </View>
-                                            <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{item.title || "Media"}</Text>
-                                        </TouchableOpacity>
-                                    ))
+                                    displayMedia.map((doc: NormalizedDocument, i: number) => {
+                                        const isVideo = doc.source === 'phase11' 
+                                            ? (doc.originalData.metadata?.type === 'Video' || doc.mimeType?.startsWith('video'))
+                                            : (doc.originalData._mediaLegacyType === 'video' || doc.legacyUrl?.includes('.mp4'));
+                                            
+                                        const title = doc.source === 'phase11' ? (doc.originalData.metadata?.name || "Media") : (doc.originalData.title || "Media");
+
+                                        return (
+                                            <TouchableOpacity key={i} style={styles.mediaItem} onPress={() => handleDocPreview(doc)}>
+                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: theme.border }]}>
+                                                    <Ionicons name={isVideo ? "play-circle" : "image"} size={32} color={theme.primary} />
+                                                </View>
+                                                <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })
                                 )}
                             </View>
                         </View>

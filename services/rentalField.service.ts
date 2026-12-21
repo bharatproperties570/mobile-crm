@@ -2,10 +2,9 @@ import { Platform } from 'react-native';
 import api from './api';
 import {
     createIdempotencyKey,
-    enqueueOfflineAction,
+    enqueueOfflineMutation,
     isNetworkOfflineError,
-} from './offlineOutbox.service';
-import type { MobileCapabilities } from './rbac';
+} from './offlineQueue.service';
 
 export interface GeoCaptureResult {
     latitude: number;
@@ -15,7 +14,7 @@ export interface GeoCaptureResult {
 }
 
 export interface MobileFieldSummaryPayload {
-    capabilities: MobileCapabilities;
+    capabilities: Record<string, any>;
     maskContacts: boolean;
     pendingInspections: any[];
     mandatesForConsentAndHeartbeat: any[];
@@ -99,8 +98,10 @@ export async function uploadRentalEvidencePhoto(
         res.data?.url ||
         res.data?.data?.url ||
         res.data?.fileUrl ||
-        res.data?.data?.fileUrl ||
-        asset.uri;
+        res.data?.data?.fileUrl;
+    if (!url) {
+        throw new Error('Upload succeeded without a remote URL');
+    }
     return String(url);
 }
 
@@ -167,13 +168,15 @@ export async function completeInspection(
     const endpoint = `/rental/inspections/${inspectionId}/complete`;
 
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'COMPLETE_INSPECTION',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -198,13 +201,15 @@ export async function failInspection(
     };
     const endpoint = `/rental/inspections/${inspectionId}/fail`;
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'FAIL_INSPECTION',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -249,13 +254,15 @@ export async function updateVisitStop(
     };
     const endpoint = `/rental/visit-batches/${batchId}/visits/${visitId}`;
     try {
-        const res = await api.put(endpoint, body);
+        const res = await api.put(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'UPDATE_VISIT_STOP',
-                endpoint,
+                url: endpoint,
                 method: 'PUT',
                 payload: body,
                 entityLabel,
@@ -323,13 +330,15 @@ export async function saveMoveInHandover(
     };
     const endpoint = '/rental/handovers/move-in';
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'MOVE_IN_HANDOVER',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -362,13 +371,15 @@ export async function recordMoveOutInspection(
     };
     const endpoint = `/rental/handovers/${handoverId}/move-out`;
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'MOVE_OUT_HANDOVER',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,

@@ -4,6 +4,7 @@ import {
     ActivityIndicator, RefreshControl, Linking, Alert, Animated, SafeAreaView, Dimensions
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { getProjectById, deleteProject, type Project } from "@/services/projects.service";
@@ -54,6 +55,12 @@ export default function ProjectDetailScreen() {
     const [project, setProject] = useState<Project | null>(null);
     const [activities, setActivities] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+
+    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+        entityType: "Project",
+        entityId: id as string,
+        legacyDocuments: project?.projectDocuments || []
+    });
     const [refreshing, setRefreshing] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
 
@@ -303,25 +310,30 @@ export default function ProjectDetailScreen() {
                                     <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
                                 </TouchableOpacity>
                             </View>
-                            {(!project.projectDocuments || project.projectDocuments.length === 0) ? (
+                            {(!phase11Docs || phase11Docs.length === 0) ? (
                                 <Text style={styles.emptyText}>No documents uploaded.</Text>
                             ) : (
-                                project.projectDocuments.map((doc: any, i: number) => (
-                                    <TouchableOpacity 
-                                        key={i} 
-                                        style={[styles.docRow, { borderBottomColor: theme.border }]}
-                                        onPress={() => doc.url && Linking.openURL(doc.url)}
-                                    >
-                                        <View style={[styles.docIcon, { backgroundColor: theme.primary + '10' }]}>
-                                            <Ionicons name="document-text" size={20} color={theme.primary} />
-                                        </View>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={[styles.docName, { color: theme.text }]}>{doc.documentType || doc.documentName || "Document"}</Text>
-                                            <Text style={[styles.docMeta, { color: theme.textLight }]}>{doc.documentNo ? `No: ${doc.documentNo}` : "No details"}</Text>
-                                        </View>
-                                        <Ionicons name="eye-outline" size={16} color={theme.primary} />
-                                    </TouchableOpacity>
-                                ))
+                                phase11Docs.map((doc: NormalizedDocument, i: number) => {
+                                    const docType = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type || doc.name) : (doc.originalData.documentType || doc.originalData.documentName || doc.name);
+                                    const docNo = doc.source === 'phase11' ? (doc.originalData.metadata?.documentNo || doc.originalData.metadata?.documentNumber) : doc.originalData.documentNo;
+                                    
+                                    return (
+                                        <TouchableOpacity 
+                                            key={i} 
+                                            style={[styles.docRow, { borderBottomColor: theme.border }]}
+                                            onPress={() => handleDocPreview(doc)}
+                                        >
+                                            <View style={[styles.docIcon, { backgroundColor: theme.primary + '10' }]}>
+                                                <Ionicons name="document-text" size={20} color={theme.primary} />
+                                            </View>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
+                                                <Text style={[styles.docMeta, { color: theme.textLight }]}>{docNo ? `No: ${docNo}` : "No details"}</Text>
+                                            </View>
+                                            <Ionicons name="eye-outline" size={16} color={theme.primary} />
+                                        </TouchableOpacity>
+                                    );
+                                })
                             )}
                         </View>
 

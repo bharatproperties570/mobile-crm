@@ -6,7 +6,7 @@ import {
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
-import { useAuth } from '@/context/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { RentalAccessGuard, RentalScreenHeader } from '@/components/RentalAccessGuard';
 import {
     getCurrentPositionBestEffort,
@@ -19,7 +19,7 @@ import {
 
 export default function RentalVisitToursScreen() {
     const { theme } = useTheme();
-    const { hasRentalFieldAccess } = useAuth();
+    const { hasRentalCapability } = usePermissions();
     const { id: paramBatchId } = useLocalSearchParams<{ id?: string }>();
 
     const [loading, setLoading] = useState(true);
@@ -55,7 +55,7 @@ export default function RentalVisitToursScreen() {
     }, [loadBatches]);
 
     const activeBatch = batches.find((b) => b._id === selectedBatchId) || batches[0] || null;
-    const canReveal = hasRentalFieldAccess('contactReveal');
+    const canReveal = hasRentalCapability('contactReveal');
 
     const handleRevealPhone = async (contactId: string, entityType: 'contact' | 'lead', label: string) => {
         if (!canReveal) {

@@ -153,9 +153,10 @@ export default function ManageOwnersScreen() {
             } else {
                 router.replace("/(tabs)/inventory");
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error("Save error:", error);
-            Alert.alert("Error", "Failed to save changes");
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            Alert.alert(isLock ? "Maintenance Mode" : "Error", isLock ? (error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.") : "Failed to save changes");
         } finally {
             setSaving(false);
         }
