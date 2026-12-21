@@ -45,29 +45,37 @@ export const marketingService = {
   },
 
   /**
-   * Fetch Automated Marketing Engine Status
+   * Fetch Automated Marketing Engine Configuration / Autopilot Status
    */
   getAutoPilotStatus: async () => {
     try {
-      const { data } = await api.get("/marketing/autopilot-status");
+      const { data } = await api.get("/marketing/autopilot-config");
       return data;
-    } catch (error) {
-      return { success: true, isActive: true, syncLabel: "Neural Sync: Connected" };
+    } catch (error: any) {
+      console.error("[MARKETING SERVICE]: Failed to fetch autopilot config", error?.message);
+      return { success: false, isActive: false, error: error?.response?.data?.error || error?.message || "Failed to fetch autopilot status" };
     }
   },
 
   /**
    * Trigger AI Visual Generation (Designer Studio)
    */
-  generateDesignerMedia: async (params: { format: string; location: string }) => {
+  generateDesignerMedia: async (params: {
+    dealId?: string;
+    format?: string;
+    location?: string;
+    type?: "image" | "video";
+    entityType?: "Deal" | "Project" | "Inventory";
+    customPrompt?: string;
+  }) => {
     try {
-      const { data } = await api.post("/marketing/designer-gen", params);
+      const { data } = await api.post("/marketing/generate-visual", params);
       return data;
-    } catch (error) {
+    } catch (error: any) {
+      console.error("[MARKETING SERVICE]: Failed to generate visual media", error?.message);
       return {
-        success: true,
-        previewUrl: "https://bharatproperties.co/assets/ai_preview_reel.jpg",
-        type: params.format.includes("Reel") ? "video" : "image"
+        success: false,
+        error: error?.response?.data?.message || error?.response?.data?.error || "Visual generation unavailable",
       };
     }
   },
@@ -91,9 +99,9 @@ export const marketingService = {
     try {
       const { data } = await api.get("/marketing/scheduled");
       return data;
-    } catch (error) {
+    } catch (error: any) {
       console.error("[MARKETING SERVICE]: Failed to fetch scheduled campaigns", error);
-      return { success: true, delayed: [], repeatable: [] };
+      return { success: false, delayed: [], repeatable: [], error: error?.response?.data?.error || "Failed to fetch scheduled campaigns" };
     }
   },
 
@@ -124,9 +132,9 @@ export const marketingService = {
     try {
       const { data } = await api.post("/marketing/audience-count", params);
       return data;
-    } catch (error) {
+    } catch (error: any) {
       console.error("[MARKETING SERVICE]: Failed to fetch audience count", error);
-      return { success: true, count: 0 };
+      return { success: false, count: 0, error: error?.response?.data?.error || "Audience count failed" };
     }
   },
 

@@ -64,18 +64,15 @@ export const updateDealStage = async (
     } = {}
 ) => {
     try {
-        const res = await api.put(`/stage-engine/deals/${dealId}/stage`, {
+        // Backend exposes PUT /api/deals/:id for stage updates and /api/stage-engine/deals/:id/sync for cascade sync
+        const res = await api.put(`/deals/${dealId}`, {
             stage,
-            triggeredBy: opts.triggeredBy || "manual",
-            activityType: opts.activityType,
-            outcome: opts.outcome,
-            activityId: opts.activityId,
-            reason: opts.reason,
+            remarks: opts.reason,
         });
         return res.data;
     } catch (e: any) {
         console.warn("[StageEngine] updateDealStage failed:", e?.message);
-        return { success: false, error: e?.message };
+        return { success: false, error: e?.response?.data?.error || e?.message };
     }
 };
 

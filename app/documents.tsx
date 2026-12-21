@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView, Linking } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
@@ -10,6 +10,9 @@ export default function DocumentsScreen() {
     const router = useRouter();
     const { id, dealId, type = "Deal" } = useLocalSearchParams<{ id: string; dealId: string; type: string }>();
     const { theme } = useTheme();
+    const targetId = id || dealId;
+    const targetType = dealId ? "Deal" : type;
+
     const [loading, setLoading] = useState(true);
     const [entityData, setEntityData] = useState<any>(null);
     const [documents, setDocuments] = useState<any[]>([]);
@@ -20,30 +23,32 @@ export default function DocumentsScreen() {
         legacyDocuments: documents
     });
 
-    const targetId = id || dealId;
-    const targetType = dealId ? "Deal" : type;
-
     const fetchDocuments = useCallback(async () => {
-        if (!targetId) return;
+        if (!targetId) {
+            setLoading(false);
+            return;
+        }
         setLoading(true);
         try {
             const endpoint = targetType === "Deal" ? `/deals/${targetId}` : 
                            targetType === "Lead" ? `/leads/${targetId}` :
-                           targetType === "Contact" ? `/contacts/${targetId}` : `/inventory/${targetId}`;
+                           targetType === "Contact" ? `/contacts/${targetId}` :
+                           targetType === "Project" ? `/projects/${targetId}` :
+                           `/inventory/${targetId}`;
             
             const res = await api.get(endpoint);
-            const data = res.data?.data || res.data;
+            const data = res.data?.data || res.data?.records?.[0] || res.data;
             setEntityData(data);
             
             // Map different document field names across models
-            let docs = [];
-            if (targetType === "Deal") docs = data.documents || [];
-            else if (targetType === "Inventory") docs = data.inventoryDocuments || [];
-            else docs = data.documents || [];
+            let docs: any[] = [];
+            if (targetType === "Inventory") docs = data?.inventoryDocuments || [];
+            else if (targetType === "Project") docs = data?.projectDocuments || [];
+            else docs = data?.documents || [];
             
             setDocuments(docs);
-        } catch (error) {
-            console.error("Fetch documents error:", error);
+        } catch (error: any) {
+            console.error("Fetch documents error:", error?.response?.status || error?.message);
             Alert.alert("Error", "Failed to load documents");
         } finally {
             setLoading(false);
@@ -56,14 +61,6 @@ export default function DocumentsScreen() {
 
     const handleAdd = () => {
         router.push(`/add-document?id=${targetId}&type=${targetType}`);
-    };
-
-    const openDocument = (url: string) => {
-        if (!url) return;
-        Linking.openURL(url).catch(err => {
-            console.error("Failed to open URL:", err);
-            Alert.alert("Error", "Could not open document");
-        });
     };
 
     const renderItem = ({ item: doc }: { item: NormalizedDocument }) => {

@@ -10,6 +10,7 @@ export interface DocumentMetadata {
     projectName?: string;
     block?: string;
     unitNumber?: string;
+    linkedContactId?: string | null;
     linkedContactMobile?: string;
     approvalAuthority?: string;
     registrationNo?: string;

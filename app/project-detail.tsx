@@ -4,6 +4,7 @@ import {
     ActivityIndicator, RefreshControl, Linking, Alert, Animated, SafeAreaView, Dimensions
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { getProjectById, deleteProject, type Project } from "@/services/projects.service";

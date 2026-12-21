@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { 
     listDocuments, 
     getDownloadUrl, 
@@ -32,89 +32,89 @@ interface UseDocumentManagerProps {
 }
 
 export function useDocumentManager({ entityType, entityId, legacyDocuments = [] }: UseDocumentManagerProps) {
-    const [documents, setDocuments] = useState<NormalizedDocument[]>([]);
+    const [phase11Docs, setPhase11Docs] = useState<Phase11Document[]>([]);
     const [loading, setLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
+    const fallbackTimestamp = useRef(new Date().toISOString()).current;
 
     // Feature Flag: Enable new document upload flow.
     const FEATURE_FLAG_NEW_DOCUMENTS = true;
 
-    const fetchAndMergeDocuments = useCallback(async () => {
-        if (!entityType || !entityId) return;
+    // Fetch Phase 11 documents ONLY when entityType or entityId changes (prevents infinite loops when callers pass inline legacy arrays)
+    const fetchPhase11Documents = useCallback(async () => {
+        if (!entityType || !entityId || entityId === 'undefined') return;
         
         setLoading(true);
         setError(null);
         
         try {
-            // 1. Fetch Phase 11
-            let phase11Docs: Phase11Document[] = [];
             if (FEATURE_FLAG_NEW_DOCUMENTS) {
                 const res = await listDocuments(entityType, entityId);
                 if (res.error) {
                     console.warn("[useDocumentManager] Error fetching Phase 11 docs:", res.error);
+                    setError(res.backendMessage || res.error);
                 } else if (res.data) {
-                    phase11Docs = res.data;
+                    setPhase11Docs(res.data);
                 }
             }
-
-            // 2. Map Phase 11
-            const mappedPhase11: NormalizedDocument[] = phase11Docs.map(doc => ({
-                id: doc.documentId,
-                name: doc.metadata?.documentName || doc.metadata?.name || doc.documentId,
-                mimeType: doc.mimeType,
-                size: doc.sizeBytes,
-                source: 'phase11',
-                entityType: doc.entityType,
-                entityId: doc.entityId,
-                createdAt: doc.createdAt,
-                versionId: doc.currentVersion,
-                legacyUrl: null,
-                originalData: doc
-            }));
-
-            // 3. Map Legacy
-            // Legacy docs are often arrays of URL strings.
-            const mappedLegacy: NormalizedDocument[] = legacyDocuments.map((item, index) => {
-                const isString = typeof item === 'string';
-                const url = isString ? item : item.url;
-                const name = isString ? url.split('/').pop() || `Legacy Document ${index + 1}` : item.name || `Legacy Document ${index + 1}`;
-                
-                return {
-                    id: `legacy-${index}-${url}`,
-                    name,
-                    mimeType: null,
-                    size: null,
-                    source: 'legacy',
-                    entityType,
-                    entityId,
-                    createdAt: new Date().toISOString(), // Fallback if unavailable
-                    versionId: null,
-                    legacyUrl: url,
-                    originalData: item
-                };
-            });
-
-            // 4. Merge & Deduplicate (simple identity)
-            const allDocs = [...mappedLegacy, ...mappedPhase11];
-            
-            // Sort by newest first (naive approach since legacy might lack timestamps)
-            allDocs.sort((a, b) => {
-                const dateA = new Date(a.createdAt).getTime();
-                const dateB = new Date(b.createdAt).getTime();
-                return dateB - dateA;
-            });
-
-            setDocuments(allDocs);
         } catch (err: any) {
             setError(err.message || "Failed to load documents");
         } finally {
             setLoading(false);
         }
-    }, [entityType, entityId, legacyDocuments]);
+    }, [entityType, entityId]);
 
     useEffect(() => {
-        fetchAndMergeDocuments();
-    }, [fetchAndMergeDocuments]);
+        fetchPhase11Documents();
+    }, [fetchPhase11Documents]);
+
+    const documents = useMemo<NormalizedDocument[]>(() => {
+        const mappedPhase11: NormalizedDocument[] = phase11Docs.map(doc => ({
+            id: doc.documentId,
+            name: doc.metadata?.documentName || doc.metadata?.name || doc.documentId,
+            mimeType: doc.mimeType,
+            size: doc.sizeBytes,
+            source: 'phase11',
+            entityType: doc.entityType,
+            entityId: doc.entityId,
+            createdAt: doc.createdAt,
+            versionId: doc.currentVersion,
+            legacyUrl: null,
+            originalData: doc
+        }));
+
+        const safeLegacy = Array.isArray(legacyDocuments) ? legacyDocuments.filter(Boolean) : [];
+        const mappedLegacy: NormalizedDocument[] = safeLegacy.map((item, index) => {
+            const isString = typeof item === 'string';
+            const url = isString ? item : (item?.url || item?.documentPicture || '');
+            const name = isString
+                ? (url ? url.split('/').pop() : null) || `Legacy Document ${index + 1}`
+                : item?.name || item?.documentName || item?.documentType || `Legacy Document ${index + 1}`;
+
+            return {
+                id: `legacy-${index}-${url}`,
+                name,
+                mimeType: null,
+                size: null,
+                source: 'legacy',
+                entityType,
+                entityId,
+                createdAt: (!isString && (item?.createdAt || item?.uploadedAt)) || fallbackTimestamp,
+                versionId: null,
+                legacyUrl: url || null,
+                originalData: item
+            };
+        });
+
+        const allDocs = [...mappedLegacy, ...mappedPhase11];
+        allDocs.sort((a, b) => {
+            const dateA = new Date(a.createdAt).getTime();
+            const dateB = new Date(b.createdAt).getTime();
+            return (isNaN(dateB) ? 0 : dateB) - (isNaN(dateA) ? 0 : dateA);
+        });
+
+        return allDocs;
+    }, [phase11Docs, legacyDocuments, entityType, entityId, fallbackTimestamp]);
 
     /**
      * Safely resolve download URL without pre-fetching in lists
@@ -133,14 +133,14 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [] 
      */
     const handlePreview = async (doc: NormalizedDocument) => {
         if (doc.source === 'legacy' && doc.legacyUrl) {
-            Linking.openURL(doc.legacyUrl).catch(e => Alert.alert("Error", "Cannot open link"));
+            Linking.openURL(doc.legacyUrl).catch(() => Alert.alert("Error", "Cannot open link"));
             return;
         }
 
         if (doc.source === 'phase11') {
             const url = await getDocumentDownloadUrl(doc.id, doc.versionId || undefined);
             if (url) {
-                Linking.openURL(url).catch(e => Alert.alert("Error", "Cannot open link"));
+                Linking.openURL(url).catch(() => Alert.alert("Error", "Cannot open link"));
             }
         }
     };
@@ -149,7 +149,7 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [] 
         documents,
         loading,
         error,
-        refreshDocuments: fetchAndMergeDocuments,
+        refreshDocuments: fetchPhase11Documents,
         getDocumentDownloadUrl,
         handlePreview,
         FEATURE_FLAG_NEW_DOCUMENTS

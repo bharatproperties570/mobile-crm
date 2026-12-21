@@ -16,7 +16,16 @@ export const getLookups = async (type?: string, parentId?: string) => {
     return res.data;
 };
 
-export const getHierarchicalDocs = async () => {
+export interface HierarchicalDocCategory {
+    _id: string;
+    lookup_type: string;
+    lookup_value: string;
+    description?: string;
+    parent_id?: string;
+    subCategories: Lookup[];
+}
+
+export const getHierarchicalDocs = async (): Promise<{ status: 'success' | 'error'; data: HierarchicalDocCategory[] }> => {
     try {
         const res = await api.get("/lookups", { params: { limit: 2000, lookup_type: 'DocumentCategory,Document-Category,DocumentType,Document-Type' } });
         const allLookups = res.data?.data || (Array.isArray(res.data) ? res.data : []);
@@ -25,7 +34,7 @@ export const getHierarchicalDocs = async () => {
             item.lookup_type === 'Document-Category' || item.lookup_type === 'DocumentCategory'
         );
 
-        const hierarchy: any = {};
+        const hierarchy: Record<string, HierarchicalDocCategory> = {};
 
         categories.forEach((cat: any) => {
             const types = allLookups.filter((item: any) =>

@@ -9,7 +9,7 @@ import { useRouter } from 'expo-router';
 import { useTheme } from '@/context/ThemeContext';
 import { getMessagingStream, sendReply } from '@/services/activities.service';
 import { getEmails, getAiConversations, updateAiConversationStatus, getOAuthUrl } from '@/services/communication.service';
-import { safeApiCall } from '@/services/api.helpers';
+import { safeApiCall, safeApiCallSingle } from '@/services/api.helpers';
 import * as Linking from 'expo-linking';
 import CallSyncService from '@/services/CallSyncService';
 
@@ -108,8 +108,8 @@ export default function CommunicationHub() {
 
             // Force fetch emails if manually refreshing or channel is selected or first load
             if (isRefresh || channel === 'Email' || emails.length === 0) {
-                const emailRes = await safeApiCall(() => getEmails({ limit: 20 }));
-                const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : ((emailRes.data as any)?.emails || []);
+                const emailRes = await safeApiCallSingle<any>(() => getEmails({ limit: 20 }));
+                const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : (emailRes.data?.emails || []);
 
                 if (Array.isArray(rawEmails)) {
                     const mappedEmails = rawEmails.map((e: any) => ({
@@ -278,8 +278,12 @@ export default function CommunicationHub() {
                             <Text style={{ color: theme.textSecondary, fontSize: 13, marginBottom: 15 }}>Please reconnect your Google account to sync your latest enterprise emails.</Text>
                             <TouchableOpacity 
                                 onPress={async () => {
-                                    const res = await safeApiCall(() => getOAuthUrl());
-                                    if (res.data) Linking.openURL(res.data as unknown as string);
+                                    const res = await safeApiCallSingle<string>(() => getOAuthUrl());
+                                    if (typeof res.data === 'string' && res.data) {
+                                        Linking.openURL(res.data);
+                                    } else if (res.error) {
+                                        Alert.alert('Email Connection Error', res.error);
+                                    }
                                 }}
                                 style={{ backgroundColor: '#0ea5e9', padding: 12, borderRadius: 10, alignItems: 'center' }}
                             >
