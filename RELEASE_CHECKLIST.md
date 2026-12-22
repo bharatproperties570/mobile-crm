@@ -15,7 +15,7 @@
 ## 2. Automated Verification Gates (Run Before Release)
 - [ ] `npm ci` (clean deterministic install from `package-lock.json` + `patch-package`)
 - [ ] `npx tsc --noEmit` (must exit `0` with `0` errors)
-- [ ] `npm test -- --no-cache --runInBand` (all 15 suites / 69 tests must pass)
+- [ ] `npm test -- --no-cache --runInBand` (all 15 suites / 80 tests must pass)
 - [ ] `git diff --check` (no trailing whitespace or merge conflict markers)
 - [ ] `npx expo-doctor` (verify zero duplicate native dependencies; only upstream Hermes V1 notice and SDK 56 minor package version advisory remain)
 - [ ] Verify `.quarantine/` contains only archived legacy scripts and is not imported anywhere

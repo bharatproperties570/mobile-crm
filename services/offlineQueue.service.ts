@@ -240,67 +240,163 @@ interface SecureChunkManifest {
   __chunked: true;
   chunks: number;
   totalLength: number;
+  checksum: string;
 }
 
-function parseChunkManifest(raw: string | null): SecureChunkManifest | null {
-  if (!raw || !raw.startsWith('{"__chunked":true')) return null;
+/**
+ * Deterministic 64-bit dual-hash integrity digest (FNV-1a + DJB2) for verifying
+ * chunked SecureStore reassembly without native crypto dependencies.
+ */
+export function computeIntegrityHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ code;
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function parseChunkManifestStrict(raw: string, baseKey: string): SecureChunkManifest | null {
+  if (!raw.includes('"__chunked"')) return null;
+
+  let parsed: any;
   try {
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      parsed.__chunked === true &&
-      typeof parsed.chunks === 'number' &&
-      parsed.chunks > 0 &&
-      Number.isInteger(parsed.chunks)
-    ) {
-      return parsed as SecureChunkManifest;
-    }
+    parsed = JSON.parse(raw);
   } catch {
+    throw new Error(`Protected offline queue entry "${baseKey}" has corrupt chunk manifest JSON`);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || parsed.__chunked === undefined) {
     return null;
   }
-  return null;
+
+  if (
+    parsed.__chunked !== true ||
+    typeof parsed.chunks !== 'number' ||
+    !Number.isInteger(parsed.chunks) ||
+    parsed.chunks <= 0 ||
+    typeof parsed.totalLength !== 'number' ||
+    !Number.isInteger(parsed.totalLength) ||
+    parsed.totalLength <= 0 ||
+    typeof parsed.checksum !== 'string' ||
+    !parsed.checksum
+  ) {
+    throw new Error(`Protected offline queue entry "${baseKey}" has invalid chunk manifest structure`);
+  }
+
+  return parsed as SecureChunkManifest;
 }
 
-async function readProtectedValue(baseKey: string): Promise<string | null> {
-  const raw = await storage.getItem(baseKey);
-  if (!raw) return null;
-  const manifest = parseChunkManifest(raw);
+async function readProtectedValueStrict(baseKey: string): Promise<string | null> {
+  const raw = await storage.getItemStrict(baseKey);
+  if (raw === null) return null;
+
+  const manifest = parseChunkManifestStrict(raw, baseKey);
   if (!manifest) return raw;
 
   const parts: string[] = [];
   for (let i = 0; i < manifest.chunks; i += 1) {
-    const part = await storage.getItem(`${baseKey}_c${i}`);
+    const part = await storage.getItemStrict(`${baseKey}_c${i}`);
     if (typeof part !== 'string') {
       throw new Error(`Protected offline queue entry "${baseKey}" is missing chunk ${i}`);
     }
     parts.push(part);
   }
-  return parts.join('');
+
+  const reconstructed = parts.join('');
+  if (
+    reconstructed.length !== manifest.totalLength ||
+    computeIntegrityHash(reconstructed) !== manifest.checksum
+  ) {
+    throw new Error(`Protected offline queue entry "${baseKey}" failed checksum/length verification`);
+  }
+
+  return reconstructed;
 }
 
-async function deleteProtectedValue(baseKey: string): Promise<void> {
-  const raw = await storage.getItem(baseKey).catch(() => null);
-  const manifest = parseChunkManifest(raw);
-  if (manifest) {
-    for (let i = 0; i < manifest.chunks; i += 1) {
-      await storage.deleteItem(`${baseKey}_c${i}`).catch(() => {});
+async function deleteProtectedValueStrict(baseKey: string): Promise<void> {
+  const raw = await storage.getItemStrict(baseKey);
+  let chunksToDelete = 0;
+  if (raw !== null) {
+    try {
+      const manifest = parseChunkManifestStrict(raw, baseKey);
+      if (manifest) {
+        chunksToDelete = manifest.chunks;
+      }
+    } catch {
+      // Corrupt manifest during explicit cleanup: sweep bounded chunk range safely
+      chunksToDelete = MAX_CHUNKS_PER_SECURE_ITEM;
     }
   }
-  await storage.deleteItem(baseKey);
+  for (let i = 0; i < chunksToDelete; i += 1) {
+    await storage.deleteItemStrict(`${baseKey}_c${i}`);
+  }
+  await storage.deleteItemStrict(baseKey);
 }
 
-async function writeProtectedValue(baseKey: string, value: string, maxChunks = MAX_CHUNKS_PER_SECURE_ITEM): Promise<void> {
-  const priorRaw = await storage.getItem(baseKey).catch(() => null);
-  const priorManifest = parseChunkManifest(priorRaw);
+interface ProtectedKeySnapshot {
+  baseRaw: string | null;
+  chunks: Array<{ key: string; value: string }>;
+}
+
+async function captureKeySnapshotBestEffort(baseKey: string): Promise<ProtectedKeySnapshot> {
+  const snapshot: ProtectedKeySnapshot = { baseRaw: null, chunks: [] };
+  const baseRaw = await storage.getItemStrict(baseKey);
+  snapshot.baseRaw = baseRaw;
+  if (baseRaw !== null) {
+    try {
+      const manifest = parseChunkManifestStrict(baseRaw, baseKey);
+      if (manifest) {
+        for (let i = 0; i < manifest.chunks; i += 1) {
+          const chunkKey = `${baseKey}_c${i}`;
+          const chunkVal = await storage.getItemStrict(chunkKey);
+          if (typeof chunkVal === 'string') {
+            snapshot.chunks.push({ key: chunkKey, value: chunkVal });
+          }
+        }
+      }
+    } catch {
+      // Cannot snapshot malformed prior manifest
+    }
+  }
+  return snapshot;
+}
+
+async function restoreKeySnapshotBestEffort(baseKey: string, snapshot: ProtectedKeySnapshot): Promise<void> {
+  for (const chunk of snapshot.chunks) {
+    await storage.setItemStrict(chunk.key, chunk.value).catch(() => {});
+  }
+  if (snapshot.baseRaw === null) {
+    await storage.deleteItemStrict(baseKey).catch(() => {});
+  } else {
+    await storage.setItemStrict(baseKey, snapshot.baseRaw).catch(() => {});
+  }
+}
+
+async function writeProtectedValueStrict(
+  baseKey: string,
+  value: string,
+  maxChunks = MAX_CHUNKS_PER_SECURE_ITEM
+): Promise<{ oldChunksToPrune: number; chunkKeysWritten: string[] }> {
+  const priorRaw = await storage.getItemStrict(baseKey).catch(() => null);
+  let priorChunkCount = 0;
+  if (priorRaw !== null) {
+    try {
+      const priorManifest = parseChunkManifestStrict(priorRaw, baseKey);
+      if (priorManifest) priorChunkCount = priorManifest.chunks;
+    } catch {
+      priorChunkCount = 0;
+    }
+  }
+
+  const chunkKeysWritten: string[] = [];
 
   if (value.length <= SECURE_ITEM_SOFT_LIMIT_BYTES) {
-    await storage.setItem(baseKey, value);
-    if (priorManifest) {
-      for (let i = 0; i < priorManifest.chunks; i += 1) {
-        await storage.deleteItem(`${baseKey}_c${i}`).catch(() => {});
-      }
-    }
-    return;
+    await storage.setItemStrict(baseKey, value);
+    return { oldChunksToPrune: priorChunkCount, chunkKeysWritten };
   }
 
   const chunkCount = Math.ceil(value.length / SECURE_ITEM_SOFT_LIMIT_BYTES);
@@ -311,33 +407,40 @@ async function writeProtectedValue(baseKey: string, value: string, maxChunks = M
   }
 
   for (let i = 0; i < chunkCount; i += 1) {
+    const chunkKey = `${baseKey}_c${i}`;
     const slice = value.slice(i * SECURE_ITEM_SOFT_LIMIT_BYTES, (i + 1) * SECURE_ITEM_SOFT_LIMIT_BYTES);
-    await storage.setItem(`${baseKey}_c${i}`, slice);
+    await storage.setItemStrict(chunkKey, slice);
+    chunkKeysWritten.push(chunkKey);
   }
 
   const manifest: SecureChunkManifest = {
     __chunked: true,
     chunks: chunkCount,
     totalLength: value.length,
+    checksum: computeIntegrityHash(value),
   };
-  await storage.setItem(baseKey, JSON.stringify(manifest));
+  await storage.setItemStrict(baseKey, JSON.stringify(manifest));
 
-  if (priorManifest && priorManifest.chunks > chunkCount) {
-    for (let i = chunkCount; i < priorManifest.chunks; i += 1) {
-      await storage.deleteItem(`${baseKey}_c${i}`).catch(() => {});
-    }
-  }
+  return {
+    oldChunksToPrune: priorChunkCount > chunkCount ? priorChunkCount - chunkCount : 0,
+    chunkKeysWritten,
+  };
 }
 
-async function readProtectedIndex(): Promise<string[]> {
+async function readProtectedIndexStrict(): Promise<string[]> {
+  const raw = await readProtectedValueStrict(SECURE_QUEUE_INDEX_KEY);
+  if (raw === null) return [];
+
+  let parsed: unknown;
   try {
-    const raw = await readProtectedValue(SECURE_QUEUE_INDEX_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
+    parsed = JSON.parse(raw);
   } catch {
-    return [];
+    throw new Error('Protected offline queue index contains corrupt JSON');
   }
+  if (!Array.isArray(parsed)) {
+    throw new Error('Protected offline queue index has unexpected non-array format');
+  }
+  return parsed.map(String);
 }
 
 function parseLegacyQueueRecords(
@@ -392,56 +495,45 @@ function parseLegacyQueueRecords(
   return { empty: false, records };
 }
 
-function mergeWithNonDestructiveCapacityPolicy(allItems: QueuedMutation[]): {
+function evaluateRetainedQueue(allItems: QueuedMutation[]): {
   retained: QueuedMutation[];
   capacityExceeded: boolean;
 } {
-  if (allItems.length <= MAX_OFFLINE_QUEUE_SIZE) {
-    return { retained: allItems, capacityExceeded: false };
-  }
-
-  const pendingItems = allItems.filter((q) => q.status === 'pending' || q.status === 'syncing');
-  const conflictItems = allItems.filter((q) => q.status === 'conflict');
-  const failedItems = allItems.filter((q) => q.status === 'failed');
-
-  if (pendingItems.length > MAX_OFFLINE_QUEUE_SIZE) {
-    // Never discard any pending mutation during migration; prune resolved items and retain all pending
-    return { retained: pendingItems, capacityExceeded: true };
-  }
-
-  const remainingSlots = MAX_OFFLINE_QUEUE_SIZE - pendingItems.length;
-  const keptConflicts = conflictItems.slice(-remainingSlots);
-  const slotsAfterConflicts = Math.max(0, remainingSlots - keptConflicts.length);
-  const keptFailed = failedItems.slice(-slotsAfterConflicts);
-  const keepKeys = new Set([
-    ...pendingItems.map((i) => i.idempotencyKey),
-    ...keptConflicts.map((i) => i.idempotencyKey),
-    ...keptFailed.map((i) => i.idempotencyKey),
-  ]);
-
+  // Zero-loss retention: never silently discard pending, syncing, failed, or conflict mutations.
   return {
-    retained: allItems.filter((i) => keepKeys.has(i.idempotencyKey)),
-    capacityExceeded: false,
+    retained: allItems,
+    capacityExceeded: allItems.length > MAX_OFFLINE_QUEUE_SIZE,
   };
 }
 
 async function readQueueUnsafe(): Promise<QueuedMutation[]> {
   const itemsByKey = new Map<string, QueuedMutation>();
+  const existingSerializedById = new Map<string, string>();
 
-  // 1. Read protected SecureStore entries
-  const indexIds = await readProtectedIndex();
+  // 1. Strictly read protected SecureStore index & entries (never convert read errors/corrupt chunks to empty queue)
+  const indexIds = await readProtectedIndexStrict();
   for (const rawId of indexIds) {
     const safeId = sanitizeMutationKeyId(rawId);
-    if (!safeId) continue;
+    if (!safeId) {
+      throw new Error(`Protected offline queue index contains invalid id "${rawId}"`);
+    }
+    const key = `${SECURE_MUTATION_KEY_PREFIX}${safeId}`;
+    const itemRaw = await readProtectedValueStrict(key);
+    if (itemRaw === null) {
+      throw new Error(`Missing protected offline mutation "${safeId}" referenced by queue index`);
+    }
+    let item: QueuedMutation;
     try {
-      const itemRaw = await readProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`);
-      if (!itemRaw) continue;
-      const item = JSON.parse(itemRaw) as QueuedMutation;
-      if (item && item.idempotencyKey && isWithinRetention(item)) {
-        itemsByKey.set(item.idempotencyKey, item);
-      }
+      item = JSON.parse(itemRaw) as QueuedMutation;
     } catch {
-      // Skip malformed entry cleanly
+      throw new Error(`Corrupted JSON in protected offline mutation "${safeId}"`);
+    }
+    if (!item || !item.idempotencyKey) {
+      throw new Error(`Invalid protected offline mutation "${safeId}"`);
+    }
+    if (isWithinRetention(item)) {
+      itemsByKey.set(item.idempotencyKey, item);
+      existingSerializedById.set(safeId, itemRaw);
     }
   }
 
@@ -489,21 +581,17 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
   }
 
   const allItems = Array.from(itemsByKey.values());
-  const { retained, capacityExceeded } = mergeWithNonDestructiveCapacityPolicy(allItems);
+  const { retained, capacityExceeded } = evaluateRetainedQueue(allItems);
 
   if (capacityExceeded) {
-    recordEvent('warn', 'offline', 'Migrated offline queue exceeds configured pending capacity limit', {
-      pendingCount: retained.length,
+    recordEvent('warn', 'offline', 'Migrated offline queue exceeds configured capacity limit', {
+      totalCount: retained.length,
       maxCapacity: MAX_OFFLINE_QUEUE_SIZE,
     });
   }
 
   try {
-    await writeProtectedQueueUnsafe(retained, indexIds);
-    const verifiedIndex = await readProtectedIndex();
-    if (retained.length > 0 && verifiedIndex.length !== retained.length) {
-      throw new Error('SecureStore readback verification failed after migration write');
-    }
+    await writeProtectedQueueUnsafe(retained, indexIds, existingSerializedById);
   } catch (err: any) {
     const msg = err?.message || 'SecureStore persistence failed during migration';
     lastMigrationStatus = {
@@ -518,7 +606,7 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
     throw new Error(`Offline queue migration failed: ${msg}`);
   }
 
-  // Only remove legacy AsyncStorage keys after every retained item is committed in SecureStore
+  // Only remove legacy AsyncStorage keys after every retained item & index passed strict readback verification
   for (const doneKey of [...legacyKeysWithData, ...emptyLegacyKeys]) {
     await AsyncStorage.removeItem(doneKey);
   }
@@ -535,11 +623,18 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
 
 async function writeProtectedQueueUnsafe(
   queue: QueuedMutation[],
-  previousIndexIds?: string[]
+  previousIndexIds?: string[],
+  unchangedSerializedById?: Map<string, string>
 ): Promise<void> {
-  const priorIds = previousIndexIds || (await readProtectedIndex());
+  const priorIds = previousIndexIds || (await readProtectedIndexStrict());
+  const priorSet = new Set(priorIds.map(sanitizeMutationKeyId));
   const nextIds: string[] = [];
-  const preparedEntries: Array<{ safeId: string; serialized: string }> = [];
+  const preparedEntries: Array<{
+    safeId: string;
+    serialized: string;
+    checksum: string;
+    changed: boolean;
+  }> = [];
 
   // Phase 1: Compact and validate EVERY item fits within bounded chunked SecureStore limits before writing
   for (const item of queue) {
@@ -572,7 +667,13 @@ async function writeProtectedQueueUnsafe(
       );
     }
 
-    preparedEntries.push({ safeId, serialized });
+    const unchanged = unchangedSerializedById?.get(safeId) === serialized;
+    preparedEntries.push({
+      safeId,
+      serialized,
+      checksum: computeIntegrityHash(serialized),
+      changed: !unchanged,
+    });
     nextIds.push(safeId);
   }
 
@@ -582,24 +683,100 @@ async function writeProtectedQueueUnsafe(
     throw new Error('Offline queue index exceeds protected SecureStore limit');
   }
 
-  // Phase 2: Commit entries & chunked SecureStore payloads; never write sensitive mutations to AsyncStorage
-  for (const entry of preparedEntries) {
-    await writeProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${entry.safeId}`, entry.serialized);
-  }
+  const newKeyBaseToCleanOnRollback = new Set<string>();
+  const modifiedSnapshots = new Map<string, ProtectedKeySnapshot>();
+  const excessChunksToPrune: Array<{ baseKey: string; fromIndex: number; count: number }> = [];
+  let indexSnapshot: ProtectedKeySnapshot | null = null;
+  let indexTouched = false;
 
-  if (nextIds.length === 0) {
-    await deleteProtectedValue(SECURE_QUEUE_INDEX_KEY);
-  } else {
-    await writeProtectedValue(SECURE_QUEUE_INDEX_KEY, indexSerialized, maxIndexChunks);
-  }
+  try {
+    // Phase 2: Commit new/changed entries strictly; leave unchanged protected records untouched
+    for (const entry of preparedEntries) {
+      if (!entry.changed) continue;
+      const baseKey = `${SECURE_MUTATION_KEY_PREFIX}${entry.safeId}`;
+      if (priorSet.has(entry.safeId)) {
+        const snap = await captureKeySnapshotBestEffort(baseKey).catch(() => ({ baseRaw: null, chunks: [] }));
+        modifiedSnapshots.set(baseKey, snap);
+      } else {
+        newKeyBaseToCleanOnRollback.add(baseKey);
+      }
 
-  // Phase 3: Delete orphaned SecureStore item keys only after new index succeeds
-  const nextSet = new Set(nextIds);
-  for (const oldId of priorIds) {
-    const safeOld = sanitizeMutationKeyId(oldId);
-    if (safeOld && !nextSet.has(safeOld)) {
-      await deleteProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${safeOld}`).catch(() => {});
+      const writeRes = await writeProtectedValueStrict(baseKey, entry.serialized);
+      if (writeRes.oldChunksToPrune > 0) {
+        const newChunkCount =
+          entry.serialized.length <= SECURE_ITEM_SOFT_LIMIT_BYTES
+            ? 0
+            : Math.ceil(entry.serialized.length / SECURE_ITEM_SOFT_LIMIT_BYTES);
+        excessChunksToPrune.push({
+          baseKey,
+          fromIndex: newChunkCount,
+          count: writeRes.oldChunksToPrune,
+        });
+      }
     }
+
+    indexSnapshot = await captureKeySnapshotBestEffort(SECURE_QUEUE_INDEX_KEY).catch(() => ({
+      baseRaw: null,
+      chunks: [],
+    }));
+    indexTouched = true;
+    if (nextIds.length === 0) {
+      await deleteProtectedValueStrict(SECURE_QUEUE_INDEX_KEY);
+    } else {
+      await writeProtectedValueStrict(SECURE_QUEUE_INDEX_KEY, indexSerialized, maxIndexChunks);
+    }
+
+    // Phase 3: Strict per-item, per-chunk, and per-index readback integrity verification
+    const verifiedIds = await readProtectedIndexStrict();
+    if (verifiedIds.length !== preparedEntries.length) {
+      throw new Error('SecureStore index readback count mismatch');
+    }
+    for (let i = 0; i < preparedEntries.length; i += 1) {
+      const expected = preparedEntries[i];
+      if (verifiedIds[i] !== expected.safeId) {
+        throw new Error(`SecureStore index order mismatch at position ${i}`);
+      }
+      const key = `${SECURE_MUTATION_KEY_PREFIX}${expected.safeId}`;
+      const reconstructed = await readProtectedValueStrict(key);
+      if (
+        reconstructed === null ||
+        reconstructed.length !== expected.serialized.length ||
+        computeIntegrityHash(reconstructed) !== expected.checksum ||
+        reconstructed !== expected.serialized
+      ) {
+        throw new Error(`SecureStore readback verification mismatch for "${expected.safeId}"`);
+      }
+    }
+
+    // Phase 4: Safe post-verification cleanup of replaced excess chunks and removed IDs
+    for (const excess of excessChunksToPrune) {
+      for (let idx = excess.fromIndex; idx < excess.fromIndex + excess.count; idx += 1) {
+        await storage.deleteItemStrict(`${excess.baseKey}_c${idx}`).catch(() => {});
+      }
+    }
+
+    const nextSet = new Set(nextIds);
+    for (const oldId of priorIds) {
+      const safeOld = sanitizeMutationKeyId(oldId);
+      if (safeOld && !nextSet.has(safeOld)) {
+        await deleteProtectedValueStrict(`${SECURE_MUTATION_KEY_PREFIX}${safeOld}`).catch(() => {});
+      }
+    }
+  } catch (err) {
+    // Rollback newly created keys & modified snapshots so existing protected records remain intact
+    if (indexTouched && indexSnapshot) {
+      await restoreKeySnapshotBestEffort(SECURE_QUEUE_INDEX_KEY, indexSnapshot);
+    }
+    for (const [baseKey, snap] of modifiedSnapshots.entries()) {
+      await restoreKeySnapshotBestEffort(baseKey, snap);
+    }
+    for (const newBase of newKeyBaseToCleanOnRollback) {
+      for (let i = 0; i < MAX_CHUNKS_PER_SECURE_ITEM; i += 1) {
+        await storage.deleteItemStrict(`${newBase}_c${i}`).catch(() => {});
+      }
+      await storage.deleteItemStrict(newBase).catch(() => {});
+    }
+    throw err;
   }
 }
 
@@ -628,13 +805,11 @@ export async function enqueueOfflineMutation(input: {
       return existing;
     }
 
-    // If at capacity, drop oldest resolved failed/conflict items first; never silently drop pending items
+    // Zero-loss retention: never silently discard pending, syncing, failed, or conflict items
     if (queue.length >= MAX_OFFLINE_QUEUE_SIZE) {
-      const pendingOnly = queue.filter((q) => q.status === 'pending');
-      if (pendingOnly.length >= MAX_OFFLINE_QUEUE_SIZE) {
-        throw new Error(`Offline queue limit (${MAX_OFFLINE_QUEUE_SIZE}) reached. Please reconnect to sync.`);
-      }
-      queue = pendingOnly;
+      throw new Error(
+        `Offline queue limit (${MAX_OFFLINE_QUEUE_SIZE}) reached. Please sync pending mutations or clear resolved conflicts before adding more.`
+      );
     }
 
     const item: QueuedMutation = {
@@ -679,14 +854,19 @@ export async function clearConflictOfflineMutations(): Promise<void> {
 
 export async function clearOfflineQueue(): Promise<void> {
   await withQueueLock(async () => {
-    const priorIds = await readProtectedIndex();
+    let priorIds: string[] = [];
+    try {
+      priorIds = await readProtectedIndexStrict();
+    } catch {
+      priorIds = [];
+    }
     for (const rawId of priorIds) {
       const safeId = sanitizeMutationKeyId(rawId);
       if (safeId) {
-        await deleteProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`).catch(() => {});
+        await deleteProtectedValueStrict(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`).catch(() => {});
       }
     }
-    await deleteProtectedValue(SECURE_QUEUE_INDEX_KEY).catch(() => {});
+    await deleteProtectedValueStrict(SECURE_QUEUE_INDEX_KEY).catch(() => {});
     await AsyncStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY).catch(() => {});
     await AsyncStorage.removeItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY).catch(() => {});
     lastMigrationStatus = {

@@ -13,6 +13,7 @@ import {
   minimizeOfflinePayload,
   OFFLINE_QUEUE_RETENTION_MS,
   OFFLINE_QUEUE_STORAGE_KEY,
+  removeQueuedMutation,
   SECURE_ITEM_SOFT_LIMIT_BYTES,
   SECURE_MUTATION_KEY_PREFIX,
   SECURE_QUEUE_INDEX_KEY,
@@ -445,7 +446,7 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
     });
   });
 
-  it('retains all pending records while pruning oldest resolved failed records when mixed legacy queue exceeds 25', async () => {
+  it('preserves all 20 pending and 10 failed records during migration without silent pruning', async () => {
     const nowIso = new Date().toISOString();
     const pending20 = Array.from({ length: 20 }, (_, idx) => ({
       id: `mix_p_${idx}`,
@@ -474,17 +475,375 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
     );
 
     const migrated = await getOfflineQueue();
-    expect(migrated).toHaveLength(MAX_OFFLINE_QUEUE_SIZE);
-    const pendingMigrated = migrated.filter((m) => m.status === 'pending');
-    const failedMigrated = migrated.filter((m) => m.status === 'failed');
-    expect(pendingMigrated).toHaveLength(20);
-    expect(failedMigrated).toHaveLength(5);
-    expect(failedMigrated.map((f) => f.idempotencyKey)).toEqual([
-      'mix-f-5',
-      'mix-f-6',
-      'mix-f-7',
-      'mix-f-8',
-      'mix-f-9',
+    expect(migrated).toHaveLength(30);
+    expect(migrated.filter((m) => m.status === 'pending')).toHaveLength(20);
+    expect(migrated.filter((m) => m.status === 'failed')).toHaveLength(10);
+    expect(migrated.slice(0, 10).map((f) => f.idempotencyKey)).toEqual(
+      failed10.map((f) => f.idempotencyKey)
+    );
+    expect(getLastOfflineMigrationStatus().capacityExceeded).toBe(true);
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('preserves all 20 pending and 10 conflict records during migration without silent pruning', async () => {
+    const nowIso = new Date().toISOString();
+    const pending20 = Array.from({ length: 20 }, (_, idx) => ({
+      id: `conf_p_${idx}`,
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: `Pending ${idx}` },
+      idempotencyKey: `conf-p-${idx}`,
+      createdAt: nowIso,
+      attempts: 0,
+      status: 'pending',
+    }));
+    const conflict10 = Array.from({ length: 10 }, (_, idx) => ({
+      id: `conf_c_${idx}`,
+      method: 'PUT',
+      url: '/activities/act-1',
+      payload: { status: 'Completed' },
+      idempotencyKey: `conf-c-${idx}`,
+      createdAt: nowIso,
+      attempts: 1,
+      status: 'conflict',
+      lastError: 'Server conflict 409',
+    }));
+
+    await AsyncStorage.setItem(
+      LEGACY_RENTAL_OUTBOX_STORAGE_KEY,
+      JSON.stringify([...pending20, ...conflict10])
+    );
+
+    const migrated = await getOfflineQueue();
+    expect(migrated).toHaveLength(30);
+    expect(migrated.filter((m) => m.status === 'pending')).toHaveLength(20);
+    expect(migrated.filter((m) => m.status === 'conflict')).toHaveLength(10);
+    expect(getLastOfflineMigrationStatus().capacityExceeded).toBe(true);
+    expect(await AsyncStorage.getItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY)).toBeNull();
+  });
+
+  it('blocks new enqueue on 25 mixed-status records without silently deleting failed or conflict records', async () => {
+    const nowIso = new Date().toISOString();
+    const mixed25 = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        id: `m25_p_${i}`,
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: `P ${i}` },
+        idempotencyKey: `m25-p-${i}`,
+        createdAt: nowIso,
+        attempts: 0,
+        status: 'pending',
+      })),
+      ...Array.from({ length: 8 }, (_, i) => ({
+        id: `m25_f_${i}`,
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: `F ${i}` },
+        idempotencyKey: `m25-f-${i}`,
+        createdAt: nowIso,
+        attempts: 5,
+        status: 'failed',
+      })),
+      ...Array.from({ length: 7 }, (_, i) => ({
+        id: `m25_c_${i}`,
+        method: 'PUT',
+        url: '/activities/1',
+        payload: { status: 'Completed' },
+        idempotencyKey: `m25-c-${i}`,
+        createdAt: nowIso,
+        attempts: 1,
+        status: 'conflict',
+      })),
+    ];
+
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(mixed25));
+    expect(await getOfflineQueue()).toHaveLength(25);
+
+    await expect(
+      enqueueOfflineMutation({
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: '26th item should reject' },
+        idempotencyKey: 'm25-overflow',
+      })
+    ).rejects.toThrow(/Offline queue limit/);
+
+    const after = await getOfflineQueue();
+    expect(after).toHaveLength(25);
+    expect(after.filter((q) => q.status === 'failed')).toHaveLength(8);
+    expect(after.filter((q) => q.status === 'conflict')).toHaveLength(7);
+    expect(after.filter((q) => q.status === 'pending')).toHaveLength(10);
+  });
+
+  it('preserves more than 25 pending and failed records in chronological order with idempotency keys intact', async () => {
+    const nowIso = new Date().toISOString();
+    const mixed32 = [
+      ...Array.from({ length: 26 }, (_, i) => ({
+        id: `pf_p_${i}`,
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: `Pending ${i}` },
+        idempotencyKey: `pf-p-${i}`,
+        createdAt: nowIso,
+        attempts: 0,
+        status: 'pending',
+      })),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `pf_f_${i}`,
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: `Failed ${i}` },
+        idempotencyKey: `pf-f-${i}`,
+        createdAt: nowIso,
+        attempts: 5,
+        status: 'failed',
+      })),
+    ];
+
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(mixed32));
+    const migrated = await getOfflineQueue();
+    expect(migrated).toHaveLength(32);
+    expect(migrated.map((q) => q.idempotencyKey)).toEqual(mixed32.map((q) => q.idempotencyKey));
+  });
+
+  it('retains failed/conflict records across flush and simulated restart, allowing only explicit user removal', async () => {
+    const nowIso = new Date().toISOString();
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'surv_p',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Pending' },
+          idempotencyKey: 'surv-p-key',
+          createdAt: nowIso,
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'surv_f',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Failed' },
+          idempotencyKey: 'surv-f-key',
+          createdAt: nowIso,
+          attempts: 5,
+          status: 'failed',
+        },
+        {
+          id: 'surv_c',
+          method: 'PUT',
+          url: '/activities/1',
+          payload: { status: 'Completed' },
+          idempotencyKey: 'surv-c-key',
+          createdAt: nowIso,
+          attempts: 1,
+          status: 'conflict',
+        },
+      ])
+    );
+
+    expect(await getOfflineQueue()).toHaveLength(3);
+
+    // Flush syncs pending item only; failed & conflict remain intact
+    (api.request as jest.Mock).mockResolvedValueOnce({ data: { success: true } });
+    await flushOfflineQueue();
+
+    // Simulated restart: verify records persist in SecureStore and survive subsequent reads
+    const afterRestart = await getOfflineQueue();
+    expect(afterRestart.map((q) => q.idempotencyKey)).toEqual(['surv-f-key', 'surv-c-key']);
+
+    // Explicit user action removes conflicts without discarding failed
+    await clearConflictOfflineMutations();
+    const afterConflictClear = await getOfflineQueue();
+    expect(afterConflictClear.map((q) => q.idempotencyKey)).toEqual(['surv-f-key']);
+
+    // Explicit item removal works cleanly
+    await removeQueuedMutation('surv_f');
+    expect(await getOfflineQueue()).toEqual([]);
+  });
+
+  it('rejects cleanly when SecureStore write hangs and triggers strict timeout without losing legacy source', async () => {
+    const legacyPayload = JSON.stringify([
+      {
+        id: 'timeout_w_1',
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Hung write' },
+        idempotencyKey: 'timeout-w-key-1',
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, legacyPayload);
+
+    jest.useFakeTimers();
+    (SecureStore.setItemAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    try {
+      const rejection = expect(getOfflineQueue()).rejects.toThrow(/timed out/i);
+      await jest.advanceTimersByTimeAsync(5500);
+      await rejection;
+
+      expect(getLastOfflineMigrationStatus().status).toBe('blocked');
+      expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBe(legacyPayload);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rejects cleanly when SecureStore read hangs and triggers timeout instead of returning an empty queue', async () => {
+    jest.useFakeTimers();
+    (SecureStore.getItemAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+
+    try {
+      const rejection = expect(getOfflineQueue()).rejects.toThrow(/timed out/i);
+      await jest.advanceTimersByTimeAsync(3500);
+      await rejection;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('protects existing records and cleans partial chunks on partial chunk write failure', async () => {
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Already stored item' },
+      idempotencyKey: 'existing-safe-key',
+    });
+
+    const rooms = Array.from({ length: 12 }, (_, idx) => ({
+      roomName: `Bedroom-${idx + 1}`,
+      wallsCondition: 'Minor repaint needed near window frame along south elevation',
+      flooringNotes: 'Verified marble polish intact across corner skirting',
+      fixturesStatus: 'All switches and sockets tested under load',
+    }));
+
+    // Existing item stays skipped/unchanged, so next setItemAsync calls are: chunk0 (ok), chunk1 (fail)
+    (SecureStore.setItemAsync as jest.Mock)
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(new Error('Chunk 1 write failure'));
+
+    await expect(
+      enqueueOfflineMutation({
+        method: 'POST',
+        url: '/rental/handovers/move-in',
+        idempotencyKey: 'partial-chunk-fail-key',
+        payload: { tenancyId: 'ten-partial', roomChecklist: rooms },
+      })
+    ).rejects.toThrow(/Chunk 1 write failure/);
+
+    // Pre-existing record remains completely intact
+    const queue = await getOfflineQueue();
+    expect(queue).toHaveLength(1);
+    expect(queue[0].idempotencyKey).toBe(existing.idempotencyKey);
+  });
+
+  it('throws on missing chunk during readback instead of returning empty queue', async () => {
+    const rooms = Array.from({ length: 12 }, (_, idx) => ({
+      roomName: `Bedroom-${idx + 1}`,
+      wallsCondition: 'Minor repaint needed near window frame along south elevation',
+      flooringNotes: 'Verified marble polish intact across corner skirting',
+      fixturesStatus: 'All switches and sockets tested under load',
+    }));
+
+    const item = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/rental/handovers/move-in',
+      idempotencyKey: 'missing-chunk-key',
+      payload: { tenancyId: 'ten-miss', roomChecklist: rooms },
+    });
+
+    await SecureStore.deleteItemAsync(`${SECURE_MUTATION_KEY_PREFIX}${item.id}_c1`);
+    await expect(getOfflineQueue()).rejects.toThrow(/missing chunk 1/i);
+  });
+
+  it('throws on corrupted chunk manifest or checksum mismatch instead of returning empty queue', async () => {
+    const item = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Manifest test' },
+      idempotencyKey: 'manifest-corrupt-key',
+    });
+
+    await SecureStore.setItemAsync(
+      `${SECURE_MUTATION_KEY_PREFIX}${item.id}`,
+      JSON.stringify({ __chunked: true, chunks: -1, totalLength: 100, checksum: 'bad' })
+    );
+    await expect(getOfflineQueue()).rejects.toThrow(/invalid chunk manifest/i);
+
+    // Mismatched checksum on reconstructed chunks
+    await SecureStore.setItemAsync(`${SECURE_MUTATION_KEY_PREFIX}${item.id}_c0`, '{"corrupt":true}');
+    await SecureStore.setItemAsync(
+      `${SECURE_MUTATION_KEY_PREFIX}${item.id}`,
+      JSON.stringify({ __chunked: true, chunks: 1, totalLength: 16, checksum: '00000000deadbeef' })
+    );
+    await expect(getOfflineQueue()).rejects.toThrow(/checksum\/length verification/i);
+  });
+
+  it('throws on SecureStore index read failure instead of converting failure to empty queue', async () => {
+    await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Index fail test' },
+      idempotencyKey: 'index-fail-key',
+    });
+
+    (SecureStore.getItemAsync as jest.Mock).mockRejectedValueOnce(new Error('Keychain locked on read'));
+    await expect(getOfflineQueue()).rejects.toThrow(/Keychain locked on read/);
+  });
+
+  it('rejects migration and retains legacy source on per-item readback verification mismatch', async () => {
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Pre-existing secure item' },
+      idempotencyKey: 'pre-existing-key',
+    });
+
+    const legacyPayload = JSON.stringify([
+      {
+        id: 'readback_mismatch_1',
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Legitimate payload' },
+        idempotencyKey: 'mismatch-key-1',
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, legacyPayload);
+
+    const origImpl = (SecureStore.getItemAsync as jest.Mock).getMockImplementation()!;
+    let tamperOnce = false;
+    (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (k: string) => {
+      const val = await origImpl(k);
+      // Corrupt only post-write Phase 3 verification readback of the migrated item
+      if (!tamperOnce && k === `${SECURE_MUTATION_KEY_PREFIX}readback_mismatch_1` && val !== null) {
+        tamperOnce = true;
+        return val.replace('Legitimate payload', 'Tampered payload!');
+      }
+      return val;
+    });
+
+    try {
+      await expect(getOfflineQueue()).rejects.toThrow(/readback verification mismatch/i);
+      expect(getLastOfflineMigrationStatus().status).toBe('blocked');
+      expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBe(legacyPayload);
+    } finally {
+      (SecureStore.getItemAsync as jest.Mock).mockImplementation(origImpl);
+    }
+
+    // Recovery after temporary error migrates cleanly while keeping pre-existing record intact
+    const recovered = await getOfflineQueue();
+    expect(recovered.map((q) => q.idempotencyKey)).toEqual([
+      existing.idempotencyKey,
+      'mismatch-key-1',
     ]);
     expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
   });
