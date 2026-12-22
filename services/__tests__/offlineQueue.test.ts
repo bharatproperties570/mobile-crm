@@ -847,4 +847,422 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
     ]);
     expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
   });
+
+  it('aborts overwrite cleanly before modifying data if pre-write existing item snapshot read fails', async () => {
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Snapshot guard item' },
+      idempotencyKey: 'snap-fail-key',
+    });
+
+    (api.request as jest.Mock).mockRejectedValueOnce({ response: { status: 503, data: {} } });
+
+    const origGet = (SecureStore.getItemAsync as jest.Mock).getMockImplementation()!;
+    let getCalls = 0;
+    (SecureStore.setItemAsync as jest.Mock).mockClear();
+
+    (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (k: string) => {
+      if (k === `${SECURE_MUTATION_KEY_PREFIX}${existing.id}`) {
+        getCalls += 1;
+        // Call 1 = readQueueWithSerializedUnsafe, Call 2 = captureKeySnapshotStrict in Phase 1.5
+        if (getCalls === 2) {
+          throw new Error('Snapshot read failure');
+        }
+      }
+      return origGet(k);
+    });
+
+    try {
+      await expect(flushOfflineQueue()).rejects.toThrow(/Snapshot read failure/);
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    } finally {
+      (SecureStore.getItemAsync as jest.Mock).mockImplementation(origGet);
+    }
+
+    const intact = await getOfflineQueue();
+    expect(intact).toHaveLength(1);
+    expect(intact[0].attempts).toBe(0);
+    expect(intact[0].idempotencyKey).toBe('snap-fail-key');
+  });
+
+  it('aborts overwrite before modifying data when existing chunk snapshot read fails', async () => {
+    const rooms = Array.from({ length: 12 }, (_, idx) => ({
+      roomName: `Room-${idx + 1}`,
+      wallsCondition: 'Minor repaint needed near window frame along south elevation',
+      flooringNotes: 'Verified marble polish intact across corner skirting',
+      fixturesStatus: 'All switches and sockets tested under load',
+    }));
+
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/rental/handovers/move-in',
+      idempotencyKey: 'chunk-snap-fail-key',
+      payload: { tenancyId: 'ten-chunk-snap', roomChecklist: rooms },
+    });
+
+    (api.request as jest.Mock).mockRejectedValueOnce({ response: { status: 503, data: {} } });
+
+    const origGet = (SecureStore.getItemAsync as jest.Mock).getMockImplementation()!;
+    let chunk1Calls = 0;
+    (SecureStore.setItemAsync as jest.Mock).mockClear();
+
+    (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (k: string) => {
+      if (k === `${SECURE_MUTATION_KEY_PREFIX}${existing.id}_c1`) {
+        chunk1Calls += 1;
+        // Call 1 = readQueueWithSerializedUnsafe, Call 2 = captureKeySnapshotStrict in Phase 1.5
+        if (chunk1Calls === 2) {
+          throw new Error('Chunk snapshot read failure');
+        }
+      }
+      return origGet(k);
+    });
+
+    try {
+      await expect(flushOfflineQueue()).rejects.toThrow(/Chunk snapshot read failure/);
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    } finally {
+      (SecureStore.getItemAsync as jest.Mock).mockImplementation(origGet);
+    }
+
+    const intact = await getOfflineQueue();
+    expect(intact).toHaveLength(1);
+    expect(intact[0].attempts).toBe(0);
+    expect(intact[0].idempotencyKey).toBe('chunk-snap-fail-key');
+  });
+
+  it('aborts migration and preserves existing and legacy data when corrupt prior manifest prevents snapshot', async () => {
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Valid pre-existing record' },
+      idempotencyKey: 'valid-pre-existing',
+    });
+
+    // Inject corrupt manifest at a target key matching incoming legacy record ID
+    await SecureStore.setItemAsync(
+      `${SECURE_MUTATION_KEY_PREFIX}corrupt_target_id`,
+      JSON.stringify({ __chunked: true, chunks: -3, totalLength: 50, checksum: 'bad' })
+    );
+
+    const legacyPayload = JSON.stringify([
+      {
+        id: 'corrupt_target_id',
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Incoming legacy item' },
+        idempotencyKey: 'incoming-legacy-key',
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, legacyPayload);
+    (SecureStore.setItemAsync as jest.Mock).mockClear();
+
+    await expect(getOfflineQueue()).rejects.toThrow(/invalid chunk manifest/i);
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    expect(getLastOfflineMigrationStatus().status).toBe('blocked');
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBe(legacyPayload);
+
+    // Clear corrupt key so existing & legacy records recover cleanly
+    await SecureStore.deleteItemAsync(`${SECURE_MUTATION_KEY_PREFIX}corrupt_target_id`);
+    const recovered = await getOfflineQueue();
+    expect(recovered.map((q) => q.idempotencyKey)).toEqual([
+      existing.idempotencyKey,
+      'incoming-legacy-key',
+    ]);
+  });
+
+  it('exposes corrupted recovery status and keeps legacy source intact when rollback write fails', async () => {
+    const legacyPayload = JSON.stringify([
+      {
+        id: 'rb_write_leg_1',
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Legacy migrated' },
+        idempotencyKey: 'rb-write-key-1',
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, legacyPayload);
+
+    // 1. Item write succeeds (call 1), 2. Index write fails (call 2), 3. Rollback delete/set fails (call 3)
+    const origSet = (SecureStore.setItemAsync as jest.Mock).getMockImplementation()!;
+    const origDel = (SecureStore.deleteItemAsync as jest.Mock).getMockImplementation()!;
+    (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (k: string, v: string) => {
+      if (k === SECURE_QUEUE_INDEX_KEY) {
+        throw new Error('Index write failed');
+      }
+      return origSet(k, v);
+    });
+    (SecureStore.deleteItemAsync as jest.Mock).mockRejectedValueOnce(new Error('Rollback delete failed'));
+
+    try {
+      await expect(getOfflineQueue()).rejects.toThrow(/rollback verification failed/i);
+      const status = getLastOfflineMigrationStatus();
+      expect(status.status).toBe('corrupted');
+      expect(status.rollbackFailed).toBe(true);
+      expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBe(legacyPayload);
+    } finally {
+      (SecureStore.setItemAsync as jest.Mock).mockImplementation(origSet);
+      (SecureStore.deleteItemAsync as jest.Mock).mockImplementation(origDel);
+    }
+
+    // Recovery still works from preserved legacy AsyncStorage source
+    const recovered = await getOfflineQueue();
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0].idempotencyKey).toBe('rb-write-key-1');
+    expect(getLastOfflineMigrationStatus().status).toBe('ok');
+    expect(getLastOfflineMigrationStatus().rollbackFailed).toBe(false);
+  });
+
+  it('exposes corrupted recovery status and keeps pre-existing/legacy data alert on rollback readback mismatch', async () => {
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Original item before flush' },
+      idempotencyKey: 'rb-mismatch-existing',
+    });
+
+    (api.request as jest.Mock).mockRejectedValueOnce({ response: { status: 503, data: {} } });
+
+    const origSet = (SecureStore.setItemAsync as jest.Mock).getMockImplementation()!;
+    const origGet = (SecureStore.getItemAsync as jest.Mock).getMockImplementation()!;
+
+    // Trigger failure during index write after modifying existing item attempts 0 -> 1
+    (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (k: string, v: string) => {
+      if (k === SECURE_QUEUE_INDEX_KEY) {
+        throw new Error('Index write failed');
+      }
+      return origSet(k, v);
+    });
+
+    let sawItemWriteDuringFlush = 0;
+    (SecureStore.getItemAsync as jest.Mock).mockImplementation(async (k: string) => {
+      const val = await origGet(k);
+      if (k === `${SECURE_MUTATION_KEY_PREFIX}${existing.id}`) {
+        sawItemWriteDuringFlush += 1;
+        // Return tampered content on rollback verification readback (after restore setItem)
+        if (sawItemWriteDuringFlush >= 4 && typeof val === 'string') {
+          return val.replace('Original item before flush', 'Corrupted rollback value');
+        }
+      }
+      return val;
+    });
+
+    try {
+      await expect(flushOfflineQueue()).rejects.toThrow(/Rollback verification failed/i);
+      expect(getLastOfflineMigrationStatus().status).toBe('corrupted');
+      expect(getLastOfflineMigrationStatus().rollbackFailed).toBe(true);
+    } finally {
+      (SecureStore.setItemAsync as jest.Mock).mockImplementation(origSet);
+      (SecureStore.getItemAsync as jest.Mock).mockImplementation(origGet);
+    }
+  });
+
+  it('supports full 16-chunk index rollback cleanly and flags corrupted status if 16-chunk index rollback fails', async () => {
+    const nowIso = new Date().toISOString();
+    // 340 items with 80-char IDs yields >27,000 byte index -> 16 SecureStore chunks (_c0.._c15)
+    const records340 = Array.from({ length: 340 }, (_, i) => ({
+      id: `${String(i).padStart(4, '0')}_${'x'.repeat(75)}`,
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: `Large queue item ${i}` },
+      idempotencyKey: `chunk16-key-${i}`,
+      createdAt: nowIso,
+      attempts: 0,
+      status: 'pending',
+    }));
+
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(records340));
+    const initialMigrated = await getOfflineQueue();
+    expect(initialMigrated).toHaveLength(340);
+    // Verify index spans 16 chunks (_c0.._c15)
+    const manifestRaw = await SecureStore.getItemAsync(SECURE_QUEUE_INDEX_KEY);
+    const manifest = JSON.parse(manifestRaw!);
+    expect(manifest.chunks).toBe(16);
+    expect(await SecureStore.getItemAsync(`${SECURE_QUEUE_INDEX_KEY}_c15`)).not.toBeNull();
+
+    // Case A: Adding 1 more legacy item fails on _c15 index chunk write -> rollback cleanly restores all 16 chunks
+    const extraLegacy = JSON.stringify([
+      {
+        id: `9999_${'y'.repeat(75)}`,
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Extra item causing index update failure' },
+        idempotencyKey: 'chunk16-extra-key',
+        createdAt: nowIso,
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY, extraLegacy);
+
+    const origSet = (SecureStore.setItemAsync as jest.Mock).getMockImplementation()!;
+    let failC15Once = true;
+    (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (k: string, v: string) => {
+      if (failC15Once && k === `${SECURE_QUEUE_INDEX_KEY}_c15`) {
+        failC15Once = false;
+        throw new Error('Transient _c15 write failure');
+      }
+      return origSet(k, v);
+    });
+
+    try {
+      await expect(getOfflineQueue()).rejects.toThrow(/Transient _c15 write failure/);
+      expect(getLastOfflineMigrationStatus().status).toBe('blocked');
+      expect(getLastOfflineMigrationStatus().rollbackFailed).toBe(false);
+      expect(await AsyncStorage.getItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY)).toBe(extraLegacy);
+    } finally {
+      (SecureStore.setItemAsync as jest.Mock).mockImplementation(origSet);
+    }
+
+    // All 340 items + 16-chunk index remained intact; now simulate rollback write failure on _c14 too
+    let failCount = 0;
+    (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (k: string, v: string) => {
+      if (k === `${SECURE_QUEUE_INDEX_KEY}_c15` && failCount === 0) {
+        failCount += 1;
+        throw new Error('Index write failure on _c15');
+      }
+      if (k === `${SECURE_QUEUE_INDEX_KEY}_c14` && failCount === 1) {
+        failCount += 1;
+        throw new Error('Rollback write failure on _c14');
+      }
+      return origSet(k, v);
+    });
+
+    try {
+      await expect(getOfflineQueue()).rejects.toThrow(/Rollback write failure on _c14/);
+      expect(getLastOfflineMigrationStatus().status).toBe('corrupted');
+      expect(getLastOfflineMigrationStatus().rollbackFailed).toBe(true);
+      expect(await AsyncStorage.getItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY)).toBe(extraLegacy);
+    } finally {
+      (SecureStore.setItemAsync as jest.Mock).mockImplementation(origSet);
+    }
+
+    // Recovery read completes migration of all 341 items cleanly
+    const finalQueue = await getOfflineQueue();
+    expect(finalQueue).toHaveLength(341);
+    expect(getLastOfflineMigrationStatus().status).toBe('ok');
+    expect(await AsyncStorage.getItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY)).toBeNull();
+  });
+
+  it('merges SecureStore and both legacy sources in deterministic chronological order with stable equal-timestamp ties', async () => {
+    // Seed SecureStore with T2 and T4 (SecureStore) first
+    const origNow = Date.now;
+    const t2 = '2026-12-22T09:02:00.000Z';
+    const t4 = '2026-12-22T09:04:00.000Z';
+
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'ss_t2',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'SS T2' },
+          idempotencyKey: 'key-t2-ss',
+          createdAt: t2,
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'ss_t4',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'SS T4' },
+          idempotencyKey: 'key-t4-ss',
+          createdAt: t4,
+          attempts: 0,
+          status: 'pending',
+        },
+      ])
+    );
+    expect(await getOfflineQueue()).toHaveLength(2);
+
+    // Seed both legacy queues with interleaved timestamps T1, T3, T4 (tie), and T5
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'leg1_t4_tie',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Leg1 T4 tie' },
+          idempotencyKey: 'key-t4-leg1',
+          createdAt: t4,
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'leg1_t1',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Leg1 T1' },
+          idempotencyKey: 'key-t1-leg1',
+          createdAt: '2026-12-22T09:01:00.000Z',
+          attempts: 0,
+          status: 'pending',
+        },
+      ])
+    );
+
+    await AsyncStorage.setItem(
+      LEGACY_RENTAL_OUTBOX_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'leg2_t5',
+          actionType: 'COMPLETE_INSPECTION',
+          endpoint: '/rental/inspections/5/complete',
+          method: 'POST',
+          payload: { idempotencyKey: 'key-t5-leg2', overallRating: 5 },
+          idempotencyKey: 'key-t5-leg2',
+          createdAt: '2026-12-22T09:05:00.000Z',
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'leg2_t3',
+          actionType: 'MOVE_IN_HANDOVER',
+          endpoint: '/rental/handovers/move-in',
+          method: 'POST',
+          payload: { idempotencyKey: 'key-t3-leg2', tenancyId: 'ten-3' },
+          idempotencyKey: 'key-t3-leg2',
+          createdAt: '2026-12-22T09:03:00.000Z',
+          attempts: 0,
+          status: 'pending',
+        },
+      ])
+    );
+
+    const merged = await getOfflineQueue();
+    expect(merged.map((m) => m.idempotencyKey)).toEqual([
+      'key-t1-leg1',
+      'key-t2-ss',
+      'key-t3-leg2',
+      'key-t4-ss', // Equal timestamp T4 preserves earlier SecureStore arrival before leg1
+      'key-t4-leg1',
+      'key-t5-leg2',
+    ]);
+
+    const sentKeys: string[] = [];
+    (api.request as jest.Mock).mockImplementation(async (cfg: any) => {
+      sentKeys.push(cfg.headers['X-Idempotency-Key']);
+      return { data: { success: true } };
+    });
+
+    await flushOfflineQueue();
+    expect(sentKeys).toEqual([
+      'key-t1-leg1',
+      'key-t2-ss',
+      'key-t3-leg2',
+      'key-t4-ss',
+      'key-t4-leg1',
+      'key-t5-leg2',
+    ]);
+    void origNow;
+  });
 });

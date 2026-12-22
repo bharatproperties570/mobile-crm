@@ -14,13 +14,22 @@ export const MAX_OFFLINE_ATTEMPTS = 5;
 export const OFFLINE_QUEUE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const SECURE_ITEM_SOFT_LIMIT_BYTES = 1800;
 export const MAX_CHUNKS_PER_SECURE_ITEM = 8;
+export const MAX_INDEX_CHUNKS = Math.max(MAX_CHUNKS_PER_SECURE_ITEM, 16);
 export const MAX_PROTECTED_ITEM_BYTES = SECURE_ITEM_SOFT_LIMIT_BYTES * MAX_CHUNKS_PER_SECURE_ITEM;
 
+export class RollbackVerificationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RollbackVerificationError';
+  }
+}
+
 export interface OfflineMigrationStatus {
-  status: 'idle' | 'ok' | 'blocked';
+  status: 'idle' | 'ok' | 'blocked' | 'corrupted';
   migratedCount: number;
   capacityExceeded: boolean;
   unmigratedKeys: string[];
+  rollbackFailed?: boolean;
   error?: string;
 }
 
@@ -29,6 +38,7 @@ let lastMigrationStatus: OfflineMigrationStatus = {
   migratedCount: 0,
   capacityExceeded: false,
   unmigratedKeys: [],
+  rollbackFailed: false,
 };
 
 export function getLastOfflineMigrationStatus(): OfflineMigrationStatus {
@@ -317,7 +327,7 @@ async function readProtectedValueStrict(baseKey: string): Promise<string | null>
   return reconstructed;
 }
 
-async function deleteProtectedValueStrict(baseKey: string): Promise<void> {
+async function deleteProtectedValueStrict(baseKey: string, maxSweepChunks = MAX_CHUNKS_PER_SECURE_ITEM): Promise<void> {
   const raw = await storage.getItemStrict(baseKey);
   let chunksToDelete = 0;
   if (raw !== null) {
@@ -328,7 +338,7 @@ async function deleteProtectedValueStrict(baseKey: string): Promise<void> {
       }
     } catch {
       // Corrupt manifest during explicit cleanup: sweep bounded chunk range safely
-      chunksToDelete = MAX_CHUNKS_PER_SECURE_ITEM;
+      chunksToDelete = maxSweepChunks;
     }
   }
   for (let i = 0; i < chunksToDelete; i += 1) {
@@ -338,57 +348,143 @@ async function deleteProtectedValueStrict(baseKey: string): Promise<void> {
 }
 
 interface ProtectedKeySnapshot {
+  exists: boolean;
   baseRaw: string | null;
+  reconstructed: string | null;
+  checksum: string | null;
   chunks: Array<{ key: string; value: string }>;
 }
 
-async function captureKeySnapshotBestEffort(baseKey: string): Promise<ProtectedKeySnapshot> {
-  const snapshot: ProtectedKeySnapshot = { baseRaw: null, chunks: [] };
+/**
+ * Strictly capture and validate the complete existing state of a SecureStore key
+ * (including manifest & every chunk) before allowing any overwrite.
+ * Aborts immediately on storage read errors, timeouts, missing chunks, or corrupt manifests.
+ */
+async function captureKeySnapshotStrict(baseKey: string): Promise<ProtectedKeySnapshot> {
   const baseRaw = await storage.getItemStrict(baseKey);
-  snapshot.baseRaw = baseRaw;
-  if (baseRaw !== null) {
-    try {
-      const manifest = parseChunkManifestStrict(baseRaw, baseKey);
-      if (manifest) {
-        for (let i = 0; i < manifest.chunks; i += 1) {
-          const chunkKey = `${baseKey}_c${i}`;
-          const chunkVal = await storage.getItemStrict(chunkKey);
-          if (typeof chunkVal === 'string') {
-            snapshot.chunks.push({ key: chunkKey, value: chunkVal });
-          }
-        }
-      }
-    } catch {
-      // Cannot snapshot malformed prior manifest
-    }
+  if (baseRaw === null) {
+    return {
+      exists: false,
+      baseRaw: null,
+      reconstructed: null,
+      checksum: null,
+      chunks: [],
+    };
   }
-  return snapshot;
+
+  const manifest = parseChunkManifestStrict(baseRaw, baseKey);
+  if (!manifest) {
+    return {
+      exists: true,
+      baseRaw,
+      reconstructed: baseRaw,
+      checksum: computeIntegrityHash(baseRaw),
+      chunks: [],
+    };
+  }
+
+  const chunks: Array<{ key: string; value: string }> = [];
+  const parts: string[] = [];
+  for (let i = 0; i < manifest.chunks; i += 1) {
+    const chunkKey = `${baseKey}_c${i}`;
+    const chunkVal = await storage.getItemStrict(chunkKey);
+    if (typeof chunkVal !== 'string') {
+      throw new Error(`Cannot snapshot protected key "${baseKey}": missing chunk ${i}`);
+    }
+    chunks.push({ key: chunkKey, value: chunkVal });
+    parts.push(chunkVal);
+  }
+
+  const reconstructed = parts.join('');
+  if (
+    reconstructed.length !== manifest.totalLength ||
+    computeIntegrityHash(reconstructed) !== manifest.checksum
+  ) {
+    throw new Error(`Cannot snapshot protected key "${baseKey}": existing chunks failed integrity verification`);
+  }
+
+  return {
+    exists: true,
+    baseRaw,
+    reconstructed,
+    checksum: manifest.checksum,
+    chunks,
+  };
 }
 
-async function restoreKeySnapshotBestEffort(baseKey: string, snapshot: ProtectedKeySnapshot): Promise<void> {
-  for (const chunk of snapshot.chunks) {
-    await storage.setItemStrict(chunk.key, chunk.value).catch(() => {});
+/**
+ * Restore a pre-write snapshot and verify exact readback equality of chunks,
+ * manifest/base value, and checksum/length. Never swallows rollback failures.
+ */
+async function restoreKeySnapshotStrict(
+  baseKey: string,
+  snapshot: ProtectedKeySnapshot,
+  maxCleanChunks = MAX_CHUNKS_PER_SECURE_ITEM
+): Promise<void> {
+  if (!snapshot.exists || snapshot.baseRaw === null) {
+    await storage.deleteItemStrict(baseKey);
+    for (let i = 0; i < maxCleanChunks; i += 1) {
+      await storage.deleteItemStrict(`${baseKey}_c${i}`);
+    }
+    const checkBase = await storage.getItemStrict(baseKey);
+    if (checkBase !== null) {
+      throw new Error(`Rollback verification failed: "${baseKey}" still exists after deletion`);
+    }
+    for (let i = 0; i < maxCleanChunks; i += 1) {
+      const checkChunk = await storage.getItemStrict(`${baseKey}_c${i}`);
+      if (checkChunk !== null) {
+        throw new Error(`Rollback verification failed: chunk "${baseKey}_c${i}" still exists after deletion`);
+      }
+    }
+    return;
   }
-  if (snapshot.baseRaw === null) {
-    await storage.deleteItemStrict(baseKey).catch(() => {});
-  } else {
-    await storage.setItemStrict(baseKey, snapshot.baseRaw).catch(() => {});
+
+  for (const chunk of snapshot.chunks) {
+    await storage.setItemStrict(chunk.key, chunk.value);
+  }
+  await storage.setItemStrict(baseKey, snapshot.baseRaw);
+
+  // Verify exact restored base/manifest and every restored chunk via strict readback
+  const restoredBase = await storage.getItemStrict(baseKey);
+  if (restoredBase !== snapshot.baseRaw) {
+    throw new Error(`Rollback verification failed: "${baseKey}" base/manifest readback mismatch`);
+  }
+
+  for (const chunk of snapshot.chunks) {
+    const restoredChunk = await storage.getItemStrict(chunk.key);
+    if (restoredChunk !== chunk.value) {
+      throw new Error(`Rollback verification failed: chunk "${chunk.key}" readback mismatch`);
+    }
+  }
+
+  const reconstructed = await readProtectedValueStrict(baseKey);
+  if (
+    reconstructed !== snapshot.reconstructed ||
+    (reconstructed !== null && computeIntegrityHash(reconstructed) !== snapshot.checksum)
+  ) {
+    throw new Error(`Rollback verification failed: reconstructed content mismatch for "${baseKey}"`);
+  }
+
+  // Clean any extra newly written chunks beyond restored snapshot chunk count
+  for (let i = snapshot.chunks.length; i < maxCleanChunks; i += 1) {
+    await storage.deleteItemStrict(`${baseKey}_c${i}`);
   }
 }
 
 async function writeProtectedValueStrict(
   baseKey: string,
   value: string,
-  maxChunks = MAX_CHUNKS_PER_SECURE_ITEM
+  maxChunks = MAX_CHUNKS_PER_SECURE_ITEM,
+  preCapturedSnapshot?: ProtectedKeySnapshot
 ): Promise<{ oldChunksToPrune: number; chunkKeysWritten: string[] }> {
-  const priorRaw = await storage.getItemStrict(baseKey).catch(() => null);
   let priorChunkCount = 0;
-  if (priorRaw !== null) {
-    try {
+  if (preCapturedSnapshot) {
+    priorChunkCount = preCapturedSnapshot.chunks.length;
+  } else {
+    const priorRaw = await storage.getItemStrict(baseKey);
+    if (priorRaw !== null) {
       const priorManifest = parseChunkManifestStrict(priorRaw, baseKey);
       if (priorManifest) priorChunkCount = priorManifest.chunks;
-    } catch {
-      priorChunkCount = 0;
     }
   }
 
@@ -506,9 +602,32 @@ function evaluateRetainedQueue(allItems: QueuedMutation[]): {
   };
 }
 
-async function readQueueUnsafe(): Promise<QueuedMutation[]> {
-  const itemsByKey = new Map<string, QueuedMutation>();
+function mergeAndSortChronologically(
+  entries: Array<{ item: QueuedMutation; seq: number }>
+): QueuedMutation[] {
+  return [...entries]
+    .sort((a, b) => {
+      const aMs = Date.parse(a.item.createdAt || '');
+      const bMs = Date.parse(b.item.createdAt || '');
+      const aValid = Number.isFinite(aMs);
+      const bValid = Number.isFinite(bMs);
+      if (aValid && bValid && aMs !== bMs) {
+        return aMs - bMs;
+      }
+      if (aValid && !bValid) return -1;
+      if (!aValid && bValid) return 1;
+      return a.seq - b.seq;
+    })
+    .map((e) => e.item);
+}
+
+async function readQueueWithSerializedUnsafe(): Promise<{
+  queue: QueuedMutation[];
+  unchangedSerializedById: Map<string, string>;
+}> {
+  const itemsByKey = new Map<string, { item: QueuedMutation; seq: number }>();
   const existingSerializedById = new Map<string, string>();
+  let seqCounter = 0;
 
   // 1. Strictly read protected SecureStore index & entries (never convert read errors/corrupt chunks to empty queue)
   const indexIds = await readProtectedIndexStrict();
@@ -532,7 +651,10 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
       throw new Error(`Invalid protected offline mutation "${safeId}"`);
     }
     if (isWithinRetention(item)) {
-      itemsByKey.set(item.idempotencyKey, item);
+      if (!itemsByKey.has(item.idempotencyKey)) {
+        itemsByKey.set(item.idempotencyKey, { item, seq: seqCounter });
+        seqCounter += 1;
+      }
       existingSerializedById.set(safeId, itemRaw);
     }
   }
@@ -555,7 +677,8 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
       legacyKeysWithData.push(legacyKey);
       for (const normalized of parsed.records) {
         if (!itemsByKey.has(normalized.idempotencyKey)) {
-          itemsByKey.set(normalized.idempotencyKey, normalized);
+          itemsByKey.set(normalized.idempotencyKey, { item: normalized, seq: seqCounter });
+          seqCounter += 1;
           newlyAddedLegacy += 1;
         }
       }
@@ -566,6 +689,7 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
         migratedCount: 0,
         capacityExceeded: false,
         unmigratedKeys: [legacyKey],
+        rollbackFailed: false,
         error: msg,
       };
       reportError('offline', err, { action: 'migrate_legacy_queue', legacyKey });
@@ -573,15 +697,16 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
     }
   }
 
+  const orderedItems = mergeAndSortChronologically(Array.from(itemsByKey.values()));
+
   if (legacyKeysWithData.length === 0) {
     for (const emptyKey of emptyLegacyKeys) {
       await AsyncStorage.removeItem(emptyKey).catch(() => {});
     }
-    return Array.from(itemsByKey.values());
+    return { queue: orderedItems, unchangedSerializedById: existingSerializedById };
   }
 
-  const allItems = Array.from(itemsByKey.values());
-  const { retained, capacityExceeded } = evaluateRetainedQueue(allItems);
+  const { retained, capacityExceeded } = evaluateRetainedQueue(orderedItems);
 
   if (capacityExceeded) {
     recordEvent('warn', 'offline', 'Migrated offline queue exceeds configured capacity limit', {
@@ -594,16 +719,22 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
     await writeProtectedQueueUnsafe(retained, indexIds, existingSerializedById);
   } catch (err: any) {
     const msg = err?.message || 'SecureStore persistence failed during migration';
+    const isCorruptedRollback = err instanceof RollbackVerificationError;
     lastMigrationStatus = {
-      status: 'blocked',
+      status: isCorruptedRollback ? 'corrupted' : 'blocked',
       migratedCount: 0,
       capacityExceeded,
       unmigratedKeys: [...legacyKeysWithData],
+      rollbackFailed: isCorruptedRollback,
       error: msg,
     };
-    reportError('offline', err, { action: 'persist_migrated_queue' });
-    // Legacy AsyncStorage sources remain untouched when persistence fails
-    throw new Error(`Offline queue migration failed: ${msg}`);
+    reportError('offline', err, { action: 'persist_migrated_queue', rollbackFailed: isCorruptedRollback });
+    // Legacy AsyncStorage sources remain untouched when persistence or rollback fails
+    throw new Error(
+      isCorruptedRollback
+        ? `Offline queue migration and rollback verification failed: ${msg}`
+        : `Offline queue migration failed: ${msg}`
+    );
   }
 
   // Only remove legacy AsyncStorage keys after every retained item & index passed strict readback verification
@@ -611,14 +742,28 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
     await AsyncStorage.removeItem(doneKey);
   }
 
+  const updatedSerializedById = new Map<string, string>();
+  for (const item of retained) {
+    const safeId = sanitizeMutationKeyId(item.id);
+    if (existingSerializedById.has(safeId)) {
+      updatedSerializedById.set(safeId, existingSerializedById.get(safeId)!);
+    }
+  }
+
   lastMigrationStatus = {
     status: 'ok',
     migratedCount: newlyAddedLegacy,
     capacityExceeded,
     unmigratedKeys: [],
+    rollbackFailed: false,
   };
 
-  return retained;
+  return { queue: retained, unchangedSerializedById: updatedSerializedById };
+}
+
+async function readQueueUnsafe(): Promise<QueuedMutation[]> {
+  const { queue } = await readQueueWithSerializedUnsafe();
+  return queue;
 }
 
 async function writeProtectedQueueUnsafe(
@@ -636,7 +781,7 @@ async function writeProtectedQueueUnsafe(
     changed: boolean;
   }> = [];
 
-  // Phase 1: Compact and validate EVERY item fits within bounded chunked SecureStore limits before writing
+  // Phase 1: Compact and validate EVERY item fits within bounded chunked SecureStore limits before reading/writing
   for (const item of queue) {
     const safeId = sanitizeMutationKeyId(item.id);
     const compactItem: QueuedMutation = {
@@ -678,15 +823,28 @@ async function writeProtectedQueueUnsafe(
   }
 
   const indexSerialized = JSON.stringify(nextIds);
-  const maxIndexChunks = Math.max(MAX_CHUNKS_PER_SECURE_ITEM, 16);
-  if (nextIds.length > 0 && indexSerialized.length > maxIndexChunks * SECURE_ITEM_SOFT_LIMIT_BYTES) {
+  if (nextIds.length > 0 && indexSerialized.length > MAX_INDEX_CHUNKS * SECURE_ITEM_SOFT_LIMIT_BYTES) {
     throw new Error('Offline queue index exceeds protected SecureStore limit');
   }
 
-  const newKeyBaseToCleanOnRollback = new Set<string>();
+  // Phase 1.5: Fail-closed strict snapshots for ALL modified items, new keys, and the queue index BEFORE any write
+  const indexSnapshot = await captureKeySnapshotStrict(SECURE_QUEUE_INDEX_KEY);
   const modifiedSnapshots = new Map<string, ProtectedKeySnapshot>();
+  const newKeyBaseSet = new Set<string>();
+  for (const entry of preparedEntries) {
+    if (!entry.changed) continue;
+    const baseKey = `${SECURE_MUTATION_KEY_PREFIX}${entry.safeId}`;
+    const snap = await captureKeySnapshotStrict(baseKey);
+    if (priorSet.has(entry.safeId) || snap.exists) {
+      modifiedSnapshots.set(baseKey, snap);
+    } else {
+      newKeyBaseSet.add(baseKey);
+    }
+  }
+
+  const writtenNewKeyBases = new Set<string>();
+  const touchedModifiedKeyBases = new Set<string>();
   const excessChunksToPrune: Array<{ baseKey: string; fromIndex: number; count: number }> = [];
-  let indexSnapshot: ProtectedKeySnapshot | null = null;
   let indexTouched = false;
 
   try {
@@ -694,14 +852,19 @@ async function writeProtectedQueueUnsafe(
     for (const entry of preparedEntries) {
       if (!entry.changed) continue;
       const baseKey = `${SECURE_MUTATION_KEY_PREFIX}${entry.safeId}`;
-      if (priorSet.has(entry.safeId)) {
-        const snap = await captureKeySnapshotBestEffort(baseKey).catch(() => ({ baseRaw: null, chunks: [] }));
-        modifiedSnapshots.set(baseKey, snap);
+      const existingSnap = modifiedSnapshots.get(baseKey);
+      if (existingSnap) {
+        touchedModifiedKeyBases.add(baseKey);
       } else {
-        newKeyBaseToCleanOnRollback.add(baseKey);
+        writtenNewKeyBases.add(baseKey);
       }
 
-      const writeRes = await writeProtectedValueStrict(baseKey, entry.serialized);
+      const writeRes = await writeProtectedValueStrict(
+        baseKey,
+        entry.serialized,
+        MAX_CHUNKS_PER_SECURE_ITEM,
+        existingSnap
+      );
       if (writeRes.oldChunksToPrune > 0) {
         const newChunkCount =
           entry.serialized.length <= SECURE_ITEM_SOFT_LIMIT_BYTES
@@ -715,15 +878,11 @@ async function writeProtectedQueueUnsafe(
       }
     }
 
-    indexSnapshot = await captureKeySnapshotBestEffort(SECURE_QUEUE_INDEX_KEY).catch(() => ({
-      baseRaw: null,
-      chunks: [],
-    }));
     indexTouched = true;
     if (nextIds.length === 0) {
-      await deleteProtectedValueStrict(SECURE_QUEUE_INDEX_KEY);
+      await deleteProtectedValueStrict(SECURE_QUEUE_INDEX_KEY, MAX_INDEX_CHUNKS);
     } else {
-      await writeProtectedValueStrict(SECURE_QUEUE_INDEX_KEY, indexSerialized, maxIndexChunks);
+      await writeProtectedValueStrict(SECURE_QUEUE_INDEX_KEY, indexSerialized, MAX_INDEX_CHUNKS, indexSnapshot);
     }
 
     // Phase 3: Strict per-item, per-chunk, and per-index readback integrity verification
@@ -763,19 +922,51 @@ async function writeProtectedQueueUnsafe(
       }
     }
   } catch (err) {
-    // Rollback newly created keys & modified snapshots so existing protected records remain intact
-    if (indexTouched && indexSnapshot) {
-      await restoreKeySnapshotBestEffort(SECURE_QUEUE_INDEX_KEY, indexSnapshot);
-    }
-    for (const [baseKey, snap] of modifiedSnapshots.entries()) {
-      await restoreKeySnapshotBestEffort(baseKey, snap);
-    }
-    for (const newBase of newKeyBaseToCleanOnRollback) {
-      for (let i = 0; i < MAX_CHUNKS_PER_SECURE_ITEM; i += 1) {
-        await storage.deleteItemStrict(`${newBase}_c${i}`).catch(() => {});
+    // Verifiable strict rollback: restore all modified entries + index (up to 16 chunks) and remove newly created keys
+    const rollbackErrors: string[] = [];
+
+    if (indexTouched) {
+      try {
+        await restoreKeySnapshotStrict(SECURE_QUEUE_INDEX_KEY, indexSnapshot, MAX_INDEX_CHUNKS);
+      } catch (rbErr: any) {
+        rollbackErrors.push(rbErr?.message || 'Index rollback failed');
       }
-      await storage.deleteItemStrict(newBase).catch(() => {});
     }
+
+    for (const baseKey of touchedModifiedKeyBases) {
+      const snap = modifiedSnapshots.get(baseKey);
+      if (!snap) continue;
+      try {
+        await restoreKeySnapshotStrict(baseKey, snap, MAX_CHUNKS_PER_SECURE_ITEM);
+      } catch (rbErr: any) {
+        rollbackErrors.push(rbErr?.message || `Snapshot rollback failed for ${baseKey}`);
+      }
+    }
+
+    for (const newBase of writtenNewKeyBases) {
+      try {
+        await restoreKeySnapshotStrict(
+          newBase,
+          { exists: false, baseRaw: null, reconstructed: null, checksum: null, chunks: [] },
+          MAX_CHUNKS_PER_SECURE_ITEM
+        );
+      } catch (rbErr: any) {
+        rollbackErrors.push(rbErr?.message || `New key rollback cleanup failed for ${newBase}`);
+      }
+    }
+
+    if (rollbackErrors.length > 0) {
+      const combined = rollbackErrors.join('; ');
+      lastMigrationStatus = {
+        ...lastMigrationStatus,
+        status: 'corrupted',
+        rollbackFailed: true,
+        error: combined,
+      };
+      reportError('offline', new Error(combined), { action: 'rollback_verification_failed' });
+      throw new RollbackVerificationError(combined);
+    }
+
     throw err;
   }
 }
@@ -799,7 +990,7 @@ export async function enqueueOfflineMutation(input: {
 
   return withQueueLock(async () => {
     const key = input.idempotencyKey || createIdempotencyKey('offline');
-    let queue = await readQueueUnsafe();
+    const { queue, unchangedSerializedById } = await readQueueWithSerializedUnsafe();
     const existing = queue.find((q) => q.idempotencyKey === key);
     if (existing) {
       return existing;
@@ -825,8 +1016,10 @@ export async function enqueueOfflineMutation(input: {
       status: 'pending',
     };
 
-    const nextQueue = [...queue, item];
-    await writeProtectedQueueUnsafe(nextQueue);
+    const nextQueue = mergeAndSortChronologically(
+      [...queue, item].map((q, seq) => ({ item: q, seq }))
+    );
+    await writeProtectedQueueUnsafe(nextQueue, queue.map((q) => q.id), unchangedSerializedById);
 
     recordEvent('info', 'offline', 'Enqueued offline CRM mutation', {
       method: item.method,
@@ -838,17 +1031,17 @@ export async function enqueueOfflineMutation(input: {
 
 export async function removeQueuedMutation(id: string): Promise<void> {
   await withQueueLock(async () => {
-    const queue = await readQueueUnsafe();
+    const { queue, unchangedSerializedById } = await readQueueWithSerializedUnsafe();
     const next = queue.filter((q) => q.id !== id);
-    await writeProtectedQueueUnsafe(next);
+    await writeProtectedQueueUnsafe(next, queue.map((q) => q.id), unchangedSerializedById);
   });
 }
 
 export async function clearConflictOfflineMutations(): Promise<void> {
   await withQueueLock(async () => {
-    const queue = await readQueueUnsafe();
+    const { queue, unchangedSerializedById } = await readQueueWithSerializedUnsafe();
     const next = queue.filter((q) => q.status !== 'conflict');
-    await writeProtectedQueueUnsafe(next);
+    await writeProtectedQueueUnsafe(next, queue.map((q) => q.id), unchangedSerializedById);
   });
 }
 
@@ -863,10 +1056,10 @@ export async function clearOfflineQueue(): Promise<void> {
     for (const rawId of priorIds) {
       const safeId = sanitizeMutationKeyId(rawId);
       if (safeId) {
-        await deleteProtectedValueStrict(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`).catch(() => {});
+        await deleteProtectedValueStrict(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`, MAX_CHUNKS_PER_SECURE_ITEM).catch(() => {});
       }
     }
-    await deleteProtectedValueStrict(SECURE_QUEUE_INDEX_KEY).catch(() => {});
+    await deleteProtectedValueStrict(SECURE_QUEUE_INDEX_KEY, MAX_INDEX_CHUNKS).catch(() => {});
     await AsyncStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY).catch(() => {});
     await AsyncStorage.removeItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY).catch(() => {});
     lastMigrationStatus = {
@@ -874,6 +1067,7 @@ export async function clearOfflineQueue(): Promise<void> {
       migratedCount: 0,
       capacityExceeded: false,
       unmigratedKeys: [],
+      rollbackFailed: false,
     };
   });
 }
@@ -884,7 +1078,7 @@ export async function flushOfflineQueue(): Promise<OfflineFlushSummary> {
   }
 
   inFlightFlush = withQueueLock(async (): Promise<OfflineFlushSummary> => {
-    const queue = await readQueueUnsafe();
+    const { queue, unchangedSerializedById } = await readQueueWithSerializedUnsafe();
     if (queue.length === 0) {
       return { synced: 0, conflicts: 0, failed: 0, remaining: 0, abortedForAuth: false };
     }
@@ -975,7 +1169,7 @@ export async function flushOfflineQueue(): Promise<OfflineFlushSummary> {
       }
     }
 
-    await writeProtectedQueueUnsafe(retained);
+    await writeProtectedQueueUnsafe(retained, queue.map((q) => q.id), unchangedSerializedById);
     return {
       synced,
       conflicts,
