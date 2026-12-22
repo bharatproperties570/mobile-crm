@@ -236,17 +236,57 @@ export function minimizeOfflinePayload(raw: Record<string, any>, url?: string): 
   return safe;
 }
 
-export function normalizeTimestampSafe(rawTs: unknown): string {
-  if (typeof rawTs === 'string') {
-    const trimmed = rawTs.trim();
-    if (trimmed && Number.isFinite(Date.parse(trimmed))) {
-      return trimmed;
+export const MAX_JS_DATE_MS = 8_640_000_000_000_000;
+
+function resolveSafeFallbackIso(fallbackIso?: string): string {
+  if (typeof fallbackIso === 'string') {
+    const trimmed = fallbackIso.trim();
+    if (trimmed) {
+      const parsedMs = Date.parse(trimmed);
+      if (Number.isFinite(parsedMs) && Math.abs(parsedMs) <= MAX_JS_DATE_MS) {
+        try {
+          new Date(parsedMs).toISOString();
+          return trimmed;
+        } catch {
+          // Fall through to current time
+        }
+      }
     }
   }
-  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
-    return new Date(rawTs).toISOString();
-  }
   return new Date().toISOString();
+}
+
+export function normalizeTimestampSafe(rawTs: unknown, fallbackIso?: string): string {
+  const safeFallback = resolveSafeFallbackIso(fallbackIso);
+
+  if (typeof rawTs === 'string') {
+    const trimmed = rawTs.trim();
+    if (trimmed) {
+      const parsedMs = Date.parse(trimmed);
+      if (Number.isFinite(parsedMs) && Math.abs(parsedMs) <= MAX_JS_DATE_MS) {
+        try {
+          new Date(parsedMs).toISOString();
+          return trimmed;
+        } catch {
+          return safeFallback;
+        }
+      }
+    }
+    return safeFallback;
+  }
+
+  if (typeof rawTs === 'number') {
+    if (Number.isFinite(rawTs) && Math.abs(rawTs) <= MAX_JS_DATE_MS) {
+      try {
+        return new Date(rawTs).toISOString();
+      } catch {
+        return safeFallback;
+      }
+    }
+    return safeFallback;
+  }
+
+  return safeFallback;
 }
 
 /**
@@ -557,8 +597,10 @@ async function readProtectedIndexStrict(): Promise<string[]> {
 
 function parseLegacyQueueRecords(
   legacyRaw: string,
-  legacyKey: string
+  legacyKey: string,
+  batchFallbackIso?: string
 ): { empty: boolean; records: QueuedMutation[] } {
+  const fallbackIso = resolveSafeFallbackIso(batchFallbackIso);
   let legacyParsed: unknown;
   try {
     legacyParsed = JSON.parse(legacyRaw);
@@ -595,7 +637,7 @@ function parseLegacyQueueRecords(
       payload: minimizeOfflinePayload(rawItem.payload || {}, resolvedUrl),
       actionType: rawItem.actionType ? String(rawItem.actionType).slice(0, 60) : undefined,
       entityLabel: rawItem.entityLabel ? String(rawItem.entityLabel).slice(0, 120) : undefined,
-      createdAt: normalizeTimestampSafe(rawItem.createdAt ?? rawItem.capturedAt),
+      createdAt: normalizeTimestampSafe(rawItem.createdAt ?? rawItem.capturedAt, fallbackIso),
       attempts: Number(rawItem.attempts ?? rawItem.retryCount ?? 0) || 0,
       status: normalizedStatus,
     };
@@ -641,6 +683,7 @@ async function readQueueWithSerializedUnsafe(): Promise<{
 }> {
   const itemsByKey = new Map<string, { item: QueuedMutation; seq: number }>();
   const existingSerializedById = new Map<string, string>();
+  const batchFallbackIso = new Date().toISOString();
   let seqCounter = 0;
 
   // 1. Strictly read protected SecureStore index & entries (never convert read errors/corrupt chunks to empty queue)
@@ -666,7 +709,7 @@ async function readQueueWithSerializedUnsafe(): Promise<{
     }
     const normalizedItem: QueuedMutation = {
       ...item,
-      createdAt: normalizeTimestampSafe(item.createdAt),
+      createdAt: normalizeTimestampSafe(item.createdAt, batchFallbackIso),
     };
     if (!itemsByKey.has(normalizedItem.idempotencyKey)) {
       itemsByKey.set(normalizedItem.idempotencyKey, { item: normalizedItem, seq: seqCounter });
@@ -685,7 +728,7 @@ async function readQueueWithSerializedUnsafe(): Promise<{
     if (!legacyRaw) continue;
 
     try {
-      const parsed = parseLegacyQueueRecords(legacyRaw, legacyKey);
+      const parsed = parseLegacyQueueRecords(legacyRaw, legacyKey, batchFallbackIso);
       if (parsed.empty) {
         emptyLegacyKeys.push(legacyKey);
         continue;

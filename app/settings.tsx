@@ -1,11 +1,11 @@
-import React from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch } from 'react-native';
-import { useRouter, useNavigation } from 'expo-router';
+import React, { memo, useCallback, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator } from 'react-native';
+import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { memo, useState } from 'react';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
+import { useOfflineSync } from "@/hooks/useOfflineSync";
 
 const SettingsItem = memo(({ icon, label, sublabel, onPress, rightElement, color = "#64748B" }: any) => {
     const { theme } = useTheme();
@@ -32,10 +32,74 @@ export default function SettingsScreen() {
     const navigation = useNavigation();
     const router = useRouter();
     const { isDarkMode, toggleTheme, theme } = useTheme();
-    const { logout } = useAuth();
+    const { user, logout, refreshSessionUser } = useAuth();
     const { simulateIncomingCall } = useCallTracking();
+    const {
+        isConnected,
+        pendingCount,
+        failedCount,
+        conflictCount,
+        isSyncing,
+        migrationStatus,
+        migrationError,
+        capacityExceeded,
+        syncNow,
+        refreshQueueStats,
+        clearConflicts,
+    } = useOfflineSync();
     const [notifications, setNotifications] = useState(true);
     const [biometrics, setBiometrics] = useState(true);
+    const [refreshingPerms, setRefreshingPerms] = useState(false);
+
+    useFocusEffect(
+        useCallback(() => {
+            refreshQueueStats();
+        }, [refreshQueueStats])
+    );
+
+    const handleSyncOfflineQueue = async () => {
+        const result = await syncNow();
+        if (!result) {
+            Alert.alert(
+                "Offline Queue",
+                migrationError || "Unable to complete queue sync right now. Stored records remain preserved."
+            );
+            return;
+        }
+        Alert.alert(
+            "Offline Queue Sync",
+            `Synced: ${result.synced}\nConflicts: ${result.conflicts}\nFailed: ${result.failed}\nRemaining: ${result.remaining}`
+        );
+    };
+
+    const handleClearConflicts = () => {
+        Alert.alert(
+            "Clear Conflict Records?",
+            `This removes ${conflictCount} conflict record(s) resolved on server. Pending and failed items remain preserved.`,
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Clear Conflicts",
+                    style: "destructive",
+                    onPress: () => {
+                        clearConflicts().catch((err: any) => {
+                            Alert.alert("Error", err?.message || "Unable to clear conflict records.");
+                        });
+                    },
+                },
+            ]
+        );
+    };
+
+    const handleRefreshPermissions = async () => {
+        setRefreshingPerms(true);
+        try {
+            await refreshSessionUser();
+            Alert.alert("Permissions Refreshed", "Role capabilities synced from server.");
+        } finally {
+            setRefreshingPerms(false);
+        }
+    };
 
     const handleBack = () => {
         if (navigation.canGoBack()) {
@@ -61,8 +125,8 @@ export default function SettingsScreen() {
                         <Text style={styles.avatarText}>BP</Text>
                     </View>
                     <View style={styles.profileInfo}>
-                        <Text style={[styles.profileName, { color: theme.text }]}>Bharat Properties</Text>
-                        <Text style={[styles.profileRole, { color: theme.textMuted }]}>Administrator • Sales Command</Text>
+                        <Text style={[styles.profileName, { color: theme.text }]}>{user?.fullName || "Bharat Properties"}</Text>
+                        <Text style={[styles.profileRole, { color: theme.textMuted }]}>{user?.role?.name || "CRM Member"}</Text>
                     </View>
                     <TouchableOpacity style={[styles.editBtn, { backgroundColor: theme.border }]}>
                         <Text style={styles.editBtnText}>Edit</Text>
@@ -117,15 +181,63 @@ export default function SettingsScreen() {
                         color="#F59E0B"
                         onPress={() => alert("Password reset initiated via email")}
                     />
+                    <SettingsItem
+                        icon="shield-half-outline"
+                        label="Refresh Role Permissions"
+                        sublabel={refreshingPerms ? "Syncing role capabilities..." : "Reload access rights from server"}
+                        color="#0F766E"
+                        onPress={handleRefreshPermissions}
+                        rightElement={refreshingPerms ? <ActivityIndicator size="small" color="#0F766E" /> : undefined}
+                    />
                 </View>
+
+                <SectionHeader title="Offline Queue & Sync" />
+                <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                    {(migrationError || migrationStatus === 'blocked' || migrationStatus === 'corrupted') && (
+                        <View style={styles.queueAlertBanner}>
+                            <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                            <Text style={styles.queueAlertText}>
+                                {migrationStatus === 'corrupted'
+                                    ? 'Offline queue recovery requires attention. Stored legacy/queued records remain preserved.'
+                                    : migrationError || 'Offline queue migration blocked; queued records remain preserved.'}
+                            </Text>
+                        </View>
+                    )}
+                    {capacityExceeded && (
+                        <View style={[styles.queueAlertBanner, { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }]}>
+                            <Ionicons name="warning-outline" size={18} color="#B45309" />
+                            <Text style={[styles.queueAlertText, { color: '#92400E' }]}>
+                                Queue capacity reached (25+). Sync pending items or clear resolved conflicts before adding new offline updates.
+                            </Text>
+                        </View>
+                    )}
+                    <SettingsItem
+                        icon="cloud-upload-outline"
+                        label="Sync Offline Queue"
+                        sublabel={`${isConnected === false ? 'Offline' : 'Online'} · ${pendingCount} pending · ${failedCount} failed · ${conflictCount} conflicts`}
+                        color="#3B82F6"
+                        onPress={handleSyncOfflineQueue}
+                        rightElement={isSyncing ? <ActivityIndicator size="small" color="#3B82F6" /> : undefined}
+                    />
+                    {conflictCount > 0 && (
+                        <SettingsItem
+                            icon="trash-outline"
+                            label="Clear Conflict Records"
+                            sublabel={`Remove ${conflictCount} server-conflict entry(s) explicitly`}
+                            color="#EF4444"
+                            onPress={handleClearConflicts}
+                        />
+                    )}
+                </View>
+
                 <SectionHeader title="System & Debug" />
                 <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
                     <SettingsItem
-                        icon="cloud-download-outline"
-                        label="Sync Data"
-                        sublabel="Last synced 2m ago"
-                        color="#3B82F6"
-                        onPress={() => alert("Data synchronization synchronized!")}
+                        icon="refresh-circle-outline"
+                        label="Refresh Queue Counts"
+                        sublabel="Verify protected SecureStore queue state"
+                        color="#64748B"
+                        onPress={() => refreshQueueStats()}
                     />
                     <SettingsItem
                         icon="call-outline"
@@ -194,5 +306,7 @@ const styles = StyleSheet.create({
     logoutText: { color: "#EF4444", fontSize: 15, fontWeight: "700" },
     footer: { alignItems: 'center', marginBottom: 50 },
     footerText: { fontSize: 13, fontWeight: "700" },
-    footerVersion: { fontSize: 11, fontWeight: "600", marginTop: 4 }
+    footerVersion: { fontSize: 11, fontWeight: "600", marginTop: 4 },
+    queueAlertBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 10, marginBottom: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' },
+    queueAlertText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#991B1B' }
 });

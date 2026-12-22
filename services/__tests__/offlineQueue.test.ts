@@ -11,6 +11,7 @@ import {
   LEGACY_RENTAL_OUTBOX_STORAGE_KEY,
   MAX_OFFLINE_QUEUE_SIZE,
   minimizeOfflinePayload,
+  normalizeTimestampSafe,
   OFFLINE_QUEUE_RETENTION_MS,
   OFFLINE_QUEUE_STORAGE_KEY,
   removeQueuedMutation,
@@ -1427,5 +1428,111 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
       'key-t5-leg2',
     ]);
     void origNow;
+  });
+
+  it('normalizes valid ISO/numeric timestamps and never throws on out-of-range, NaN, Infinity, invalid, or missing inputs', () => {
+    const fallback = '2026-12-22T00:00:00.000Z';
+
+    // Valid ISO strings preserved exactly; valid numeric epoch converted safely
+    expect(normalizeTimestampSafe('2024-03-15T08:30:00.000Z', fallback)).toBe('2024-03-15T08:30:00.000Z');
+    expect(normalizeTimestampSafe(' 2024-03-15T08:30:00.000Z ', fallback)).toBe('2024-03-15T08:30:00.000Z');
+    expect(normalizeTimestampSafe(1700000000000, fallback)).toBe('2023-11-14T22:13:20.000Z');
+
+    const malformedInputs: unknown[] = [
+      1e20, // Extremely large positive finite number (> 8.64e15)
+      Number.MAX_VALUE,
+      -1e20, // Extremely large negative finite number (< -8.64e15)
+      -Number.MAX_VALUE,
+      NaN,
+      Infinity,
+      -Infinity,
+      'not-a-valid-date',
+      '+999999-01-01T00:00:00.000Z',
+      '   ',
+      '',
+      undefined,
+      null,
+      {},
+    ];
+
+    for (const bad of malformedInputs) {
+      const normalized = normalizeTimestampSafe(bad, fallback);
+      expect(normalized).toBe(fallback);
+      expect(() => new Date(normalized).toISOString()).not.toThrow();
+    }
+  });
+
+  it('migrates legacy queue records with malformed numeric/string/missing timestamps deterministically without losing any record', async () => {
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'mal_ts_large_pos',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Huge positive ts' },
+          idempotencyKey: 'mal-ts-pos',
+          createdAt: 1e20,
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'mal_ts_valid_old',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Valid historical ts' },
+          idempotencyKey: 'mal-ts-valid',
+          createdAt: '2026-01-01T10:00:00.000Z',
+          attempts: 0,
+          status: 'failed',
+        },
+        {
+          id: 'mal_ts_large_neg',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Huge negative ts' },
+          idempotencyKey: 'mal-ts-neg',
+          createdAt: -1e20,
+          attempts: 0,
+          status: 'conflict',
+        },
+        {
+          id: 'mal_ts_invalid_str',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Invalid string ts' },
+          idempotencyKey: 'mal-ts-str',
+          createdAt: 'invalid-date-value',
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'mal_ts_missing',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Missing ts' },
+          idempotencyKey: 'mal-ts-missing',
+          attempts: 0,
+          status: 'syncing',
+        },
+      ])
+    );
+
+    const queue = await getOfflineQueue();
+    expect(queue).toHaveLength(5);
+    // Valid historical timestamp precedes fallback-normalized records; malformed items share deterministic batch fallback & keep relative order
+    expect(queue.map((q) => q.idempotencyKey)).toEqual([
+      'mal-ts-valid',
+      'mal-ts-pos',
+      'mal-ts-neg',
+      'mal-ts-str',
+      'mal-ts-missing',
+    ]);
+    for (const item of queue) {
+      expect(() => new Date(item.createdAt).toISOString()).not.toThrow();
+    }
+    expect(queue[1].createdAt).toBe(queue[2].createdAt);
+    expect(queue[2].createdAt).toBe(queue[3].createdAt);
+    expect(queue[3].createdAt).toBe(queue[4].createdAt);
   });
 });

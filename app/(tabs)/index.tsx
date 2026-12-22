@@ -22,7 +22,7 @@ import { useNotifications } from "@/context/NotificationContext";
 import { NotificationListModal } from "@/components/NotificationListModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getFieldCommandSummary, MobileFieldSummaryPayload } from "@/services/rentalField.service";
-import { getOfflineQueue } from "@/services/offlineQueue.service";
+import { useOfflineSync } from "@/hooks/useOfflineSync";
 
 const CACHE_KEY_DASHBOARD = "@cache_dashboard_stats";
 
@@ -440,8 +440,13 @@ export default function MissionControlScreen() {
     const [stats, setStats] = useState<any>({});
     const [activities, setActivities] = useState<any[]>([]);
     const [fieldSummary, setFieldSummary] = useState<MobileFieldSummaryPayload | null>(null);
-    const [outboxPending, setOutboxPending] = useState(0);
-    const [outboxConflicts, setOutboxConflicts] = useState(0);
+    const {
+        pendingCount,
+        failedCount,
+        conflictCount,
+        migrationError,
+        refreshQueueStats,
+    } = useOfflineSync();
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const { notifications, unreadCount: nc, loading: nl, markAsRead: mr, markAllAsRead: mar, fetchNotifications: fn } = useNotifications();
@@ -494,19 +499,16 @@ export default function MissionControlScreen() {
             const wantField = hasRentalCapability('view');
 
             // 2. Parallel Fetching for Fresh Data
-            const [actvRes, dsRes, rfRes, outboxItems] = await Promise.all([
+            const [actvRes, dsRes, rfRes] = await Promise.all([
                 wantClassic ? getActivities({ status: 'Pending', limit: 5 }).catch(() => null) : Promise.resolve(null),
                 wantClassic ? getDashboardStats(params).catch(() => null) : Promise.resolve(null),
                 wantField ? getFieldCommandSummary().catch(() => null) : Promise.resolve(null),
-                wantField ? getOfflineQueue().catch(() => []) : Promise.resolve([]),
             ]);
 
-            if (wantField) {
-                if (rfRes) setFieldSummary(rfRes);
-                const list = Array.isArray(outboxItems) ? outboxItems : [];
-                setOutboxPending(list.filter((i: any) => i.status !== 'conflict').length);
-                setOutboxConflicts(list.filter((i: any) => i.status === 'conflict').length);
+            if (wantField && rfRes) {
+                setFieldSummary(rfRes);
             }
+            refreshQueueStats().catch(() => {});
 
             if (actvRes) {
                 const actData = actvRes?.data ?? actvRes?.records ?? [];
@@ -543,7 +545,7 @@ export default function MissionControlScreen() {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [fadeAnim, selectedFilter, isAuthenticated, canView, hasRentalCapability]);
+    }, [fadeAnim, selectedFilter, isAuthenticated, canView, hasRentalCapability, refreshQueueStats]);
 
     useFocusEffect(
         useCallback(() => {
@@ -1021,7 +1023,7 @@ export default function MissionControlScreen() {
                     </TouchableOpacity>
                 </View>
 
-                {(outboxPending > 0 || outboxConflicts > 0) && (
+                {(pendingCount > 0 || failedCount > 0 || conflictCount > 0 || Boolean(migrationError)) && (
                     <TouchableOpacity
                         style={{
                             flexDirection: 'row',
@@ -1030,19 +1032,21 @@ export default function MissionControlScreen() {
                             padding: 10,
                             borderRadius: 12,
                             marginBottom: 12,
-                            backgroundColor: outboxConflicts > 0 ? '#FEF2F2' : '#FFFBEB',
+                            backgroundColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FEF2F2' : '#FFFBEB',
                             borderWidth: 1,
-                            borderColor: outboxConflicts > 0 ? '#FCA5A5' : '#FCD34D',
+                            borderColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FCA5A5' : '#FCD34D',
                         }}
                         onPress={() => router.push('/(tabs)/rental-field' as any)}
                     >
                         <Ionicons
-                            name={outboxConflicts > 0 ? 'alert-circle' : 'cloud-upload-outline'}
+                            name={(conflictCount > 0 || failedCount > 0 || migrationError) ? 'alert-circle' : 'cloud-upload-outline'}
                             size={16}
-                            color={outboxConflicts > 0 ? '#DC2626' : '#D97706'}
+                            color={(conflictCount > 0 || failedCount > 0 || migrationError) ? '#DC2626' : '#D97706'}
                         />
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: outboxConflicts > 0 ? '#991B1B' : '#92400E', flex: 1 }}>
-                            Offline Queue: {outboxPending} pending • {outboxConflicts} conflicts
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#991B1B' : '#92400E', flex: 1 }}>
+                            {migrationError
+                                ? 'Offline Queue issue detected · Tap to inspect & sync'
+                                : `Offline Queue: ${pendingCount} pending · ${failedCount} failed · ${conflictCount} conflicts`}
                         </Text>
                         <Text style={{ fontSize: 11, fontWeight: '800', color: '#2563EB' }}>Sync</Text>
                     </TouchableOpacity>
@@ -1263,6 +1267,34 @@ export default function MissionControlScreen() {
                 )}
 
                 <View style={styles.content}>
+                    {!hasRentalCapability('view') && (pendingCount > 0 || failedCount > 0 || conflictCount > 0 || Boolean(migrationError)) && (
+                        <TouchableOpacity
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: 12,
+                                borderRadius: 14,
+                                marginBottom: 14,
+                                backgroundColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FEF2F2' : '#FFFBEB',
+                                borderWidth: 1,
+                                borderColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FCA5A5' : '#FCD34D',
+                            }}
+                            onPress={() => router.push('/settings' as any)}
+                        >
+                            <Ionicons
+                                name={(conflictCount > 0 || failedCount > 0 || migrationError) ? 'alert-circle' : 'cloud-upload-outline'}
+                                size={18}
+                                color={(conflictCount > 0 || failedCount > 0 || migrationError) ? '#DC2626' : '#D97706'}
+                            />
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#991B1B' : '#92400E', flex: 1 }}>
+                                {migrationError
+                                    ? 'Offline Queue issue detected · Tap to inspect & sync'
+                                    : `Offline Queue: ${pendingCount} pending · ${failedCount} failed · ${conflictCount} conflicts`}
+                            </Text>
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#2563EB' }}>Manage</Text>
+                        </TouchableOpacity>
+                    )}
                     {renderRentalFieldSection()}
 
                     {loading ? (
