@@ -208,8 +208,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // NOTE: Intentionally NOT including `segments` in deps — it causes loop
     // when navigating. token+loading is the correct minimal dependency set.
 
+    const clearUserAsyncCaches = async (includeOfflineQueues = false) => {
+        try {
+            if (includeOfflineQueues) {
+                await Promise.all([
+                    clearOfflineQueue(),
+                    jarvisService.clearOfflineQueue(),
+                ]);
+            }
+            const keys = await AsyncStorage.getAllKeys();
+            const cacheKeys = keys.filter(
+                (k) =>
+                    k.startsWith("@cache_") ||
+                    k.startsWith("@offline_cache_") ||
+                    (includeOfflineQueues &&
+                        (k === "@offline_mutation_queue" || k === "@jarvis_offline_queue"))
+            );
+            if (cacheKeys.length > 0) {
+                await AsyncStorage.multiRemove(cacheKeys);
+            }
+        } catch {}
+    };
+
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
+        let switchedAccount = false;
+        try {
+            const priorRaw = await storage.getItem("userData");
+            if (priorRaw) {
+                const priorUser = JSON.parse(priorRaw);
+                const priorId = priorUser?._id || priorUser?.id;
+                const nextId = userData?._id || userData?.id;
+                if (priorId && nextId && String(priorId) !== String(nextId)) {
+                    switchedAccount = true;
+                }
+            }
+        } catch {}
+
+        // Purge prior AsyncStorage API/UI caches on login (and offline queues when switching accounts)
+        await clearUserAsyncCaches(switchedAccount);
+
         setToken(newToken);
         setRefreshToken(newRefreshToken);
         setUser(userData);
@@ -245,21 +283,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             storage.deleteItem("userData"),
         ]);
         // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
-        try {
-            await Promise.all([
-                clearOfflineQueue(),
-                jarvisService.clearOfflineQueue(),
-            ]);
-            const keys = await AsyncStorage.getAllKeys();
-            const cacheKeys = keys.filter(
-                (k) =>
-                    k.startsWith("@cache_") ||
-                    k.startsWith("@offline_cache_") ||
-                    k === "@offline_mutation_queue" ||
-                    k === "@jarvis_offline_queue"
-            );
-            if (cacheKeys.length > 0) await AsyncStorage.multiRemove(cacheKeys);
-        } catch {}
+        await clearUserAsyncCaches(true);
     };
 
     return (

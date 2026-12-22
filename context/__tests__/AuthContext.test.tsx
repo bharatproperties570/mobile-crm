@@ -192,4 +192,35 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     expect(api.post).not.toHaveBeenCalled();
     expect(result.current.isAuthenticated).toBe(true);
   });
+
+  it('purges prior user caches and offline queues when switching accounts on login', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-u1', 'ref-u1', { _id: 'user-1', name: 'Agent One' });
+      await AsyncStorage.setItem('@offline_cache_v2_u_user-1_/lookups', '[{"user":"1"}]');
+      await AsyncStorage.setItem('@cache_leads', '[{"user":"1"}]');
+      await enqueueOfflineMutation({
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'User 1 mutation' },
+        idempotencyKey: 'acct-switch-u1',
+      });
+    });
+
+    expect(await getOfflineQueue()).toHaveLength(1);
+
+    // Switch account to User 2 directly via login without prior logout
+    await act(async () => {
+      await result.current.login('jwt-u2', 'ref-u2', { _id: 'user-2', name: 'Agent Two' });
+    });
+
+    expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-1_/lookups')).toBeNull();
+    expect(await AsyncStorage.getItem('@cache_leads')).toBeNull();
+    expect(await getOfflineQueue()).toHaveLength(0);
+    expect(result.current.user).toEqual({ _id: 'user-2', name: 'Agent Two' });
+  });
 });

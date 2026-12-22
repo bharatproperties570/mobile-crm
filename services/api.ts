@@ -22,6 +22,255 @@ const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
 const PROD_ORIGIN = "https://api.bharatproperties.co";
 const PROD_BASE_PATH = "/api";
 
+export const OFFLINE_CACHE_LEGACY_PREFIX = "@offline_cache_";
+export const OFFLINE_CACHE_PREFIX = "@offline_cache_v2_";
+const MAX_OFFLINE_CACHE_BYTES = 512 * 1024;
+
+const SENSITIVE_SYSTEM_SETTING_PATTERN = /(secret|token|password|credential|oauth|google|whatsapp|smtp|sms|webhook|api[_-]?key|signing|private)/i;
+const SENSITIVE_QUERY_PARAM_PATTERN = /(?:^|[?&])(token|refreshToken|accessToken|authToken|signature|X-Amz-[^=]+|AWSAccessKeyId|secret|password|mobile|phone|email)=/i;
+const SENSITIVE_PAYLOAD_MARKER_PATTERN = /(X-Amz-Signature|SignedHeaders|AWSAccessKeyId|"refreshToken"|"accessToken"|"authToken"|"password"|"clientSecret"|"privateKey"|"signedUrl"|"downloadUrl")/;
+
+function buildRequestCacheTarget(config: any): string {
+  const rawUrl = String(config?.url || "");
+  if (!config?.params || typeof config.params !== "object") {
+    return rawUrl;
+  }
+  const entries = Object.entries(config.params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) return rawUrl;
+  const qs = entries
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    .join("&");
+  return rawUrl.includes("?") ? `${rawUrl}&${qs}` : `${rawUrl}?${qs}`;
+}
+
+export function normalizeOfflineCachePath(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  const trimmed = rawUrl.trim();
+  if (/[\u0000-\u001F\s\\]/.test(trimmed) || trimmed.includes("..")) {
+    return null;
+  }
+  let pathPart = trimmed;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      pathPart = new URL(trimmed).pathname;
+    } else if (trimmed.startsWith("//")) {
+      return null;
+    } else {
+      pathPart = trimmed.split(/[?#]/)[0];
+    }
+  } catch {
+    return null;
+  }
+  let normalized = pathPart.replace(/\/+/g, "/");
+  if (!normalized.startsWith("/")) {
+    normalized = `/${normalized}`;
+  }
+  if (normalized === "/api" || normalized.startsWith("/api/")) {
+    normalized = normalized.slice(4) || "/";
+  }
+  if (normalized.length > 1 && normalized.endsWith("/")) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized.toLowerCase();
+}
+
+/**
+ * Centralized, fail-closed GET offline cache eligibility policy.
+ * Only explicitly allowlisted non-PII configuration/lookup endpoints may be cached in AsyncStorage.
+ * Auth, signed URLs, documents, credentials, and CRM PII/entity records are strictly excluded.
+ */
+export function isEligibleOfflineGetCacheUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  if (SENSITIVE_QUERY_PARAM_PATTERN.test(rawUrl)) return false;
+
+  const pathname = normalizeOfflineCachePath(rawUrl);
+  if (!pathname) return false;
+
+  if (pathname === "/lookups" || pathname.startsWith("/lookups/")) {
+    return true;
+  }
+
+  if (pathname === "/public/parsing-rules") {
+    return true;
+  }
+
+  if (/^\/field-rules\/module\/[a-z0-9_-]+$/.test(pathname)) {
+    return true;
+  }
+
+  if (pathname === "/system-settings") {
+    return true;
+  }
+
+  const settingMatch = pathname.match(/^\/system-settings\/([a-z0-9_-]+)$/);
+  if (settingMatch) {
+    return !SENSITIVE_SYSTEM_SETTING_PATTERN.test(settingMatch[1]);
+  }
+
+  return false;
+}
+
+export function isSafeOfflineCachePayload(data: unknown): boolean {
+  if (data === null || data === undefined) return false;
+  let serialized = "";
+  try {
+    serialized = JSON.stringify(data);
+  } catch {
+    return false;
+  }
+  if (!serialized || serialized.length > MAX_OFFLINE_CACHE_BYTES) {
+    return false;
+  }
+  if (SENSITIVE_PAYLOAD_MARKER_PATTERN.test(serialized)) {
+    return false;
+  }
+  return true;
+}
+
+function decodeBase64UrlToJson(segment: string): Record<string, any> | null {
+  try {
+    const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = normalized.length % 4;
+    const padded = pad ? normalized + "=".repeat(4 - pad) : normalized;
+    const decoded =
+      typeof globalThis.atob === "function"
+        ? globalThis.atob(padded)
+        : Buffer.from(padded, "base64").toString("utf8");
+    const parsed = JSON.parse(decoded);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveOfflineCacheUserScope(config?: any): string {
+  const headers = config?.headers;
+  const rawAuth =
+    typeof headers?.get === "function"
+      ? headers.get("Authorization") || headers.get("authorization")
+      : headers?.Authorization || headers?.authorization;
+
+  if (typeof rawAuth === "string" && rawAuth.startsWith("Bearer ")) {
+    const jwtToken = rawAuth.slice(7).trim();
+    const parts = jwtToken.split(".");
+    if (parts.length >= 2) {
+      const payload = decodeBase64UrlToJson(parts[1]);
+      const rawId = payload?.id || payload?._id || payload?.sub;
+      if (rawId !== undefined && rawId !== null) {
+        const clean = String(rawId).replace(/[^a-zA-Z0-9_-]/g, "");
+        if (clean) return `u_${clean.slice(0, 48)}`;
+      }
+    }
+    return "auth";
+  }
+  return "anon";
+}
+
+export function buildOfflineCacheKey(targetUrl: string, config?: any): string {
+  const scope = resolveOfflineCacheUserScope(config);
+  return `${OFFLINE_CACHE_PREFIX}${scope}_${targetUrl}`;
+}
+
+export type RefreshFailureKind = "explicit_invalid_session" | "transient_failure";
+
+export interface RefreshFailureClassification {
+  kind: RefreshFailureKind;
+  clearSession: boolean;
+  reason: string;
+}
+
+const CONFIRMED_AUTH_ERROR_CODES = new Set([
+  "SESSION_EXPIRED",
+  "TOKEN_EXPIRED",
+  "TOKEN_INVALID",
+  "INVALID_TOKEN",
+  "INVALID_REFRESH_TOKEN",
+  "TOKEN_REVOKED",
+  "REFRESH_TOKEN_EXPIRED",
+  "REFRESH_TOKEN_INVALID",
+  "ACCOUNT_INACTIVE",
+  "USER_SUSPENDED",
+]);
+
+function isConfirmedBackendInvalidCredential403(data: any): boolean {
+  if (!data || typeof data !== "object" || data.success !== false) {
+    return false;
+  }
+  const rawCode = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+  const rawErrCode = typeof data.error === "string" ? data.error.trim().toUpperCase() : "";
+  if (CONFIRMED_AUTH_ERROR_CODES.has(rawCode) || CONFIRMED_AUTH_ERROR_CODES.has(rawErrCode)) {
+    return true;
+  }
+  const msg = typeof data.message === "string" ? data.message.trim().toLowerCase() : "";
+  return (
+    msg === "refresh token expired or invalid" ||
+    msg.startsWith("invalid token payload") ||
+    msg === "invalidated token" ||
+    msg === "token has been revoked" ||
+    msg === "user account is suspended"
+  );
+}
+
+/**
+ * Distinguishes confirmed invalid/expired refresh credentials from transient
+ * network/5xx/local-storage failures. Arbitrary error messages are never treated as expiration.
+ */
+export function classifyRefreshFailure(refreshErr: any): RefreshFailureClassification {
+  const code = typeof refreshErr?.code === "string" ? refreshErr.code.trim().toUpperCase() : "";
+  if (code === "SECURESTORE_WRITE_FAILED" || code === "SECURESTORE_READ_FAILED") {
+    return { kind: "transient_failure", clearSession: false, reason: code };
+  }
+  if (code === "SESSION_EXPIRED" || refreshErr?.message === "SESSION_EXPIRED") {
+    return { kind: "explicit_invalid_session", clearSession: true, reason: "SESSION_EXPIRED" };
+  }
+
+  const status = refreshErr?.response?.status;
+  if (!refreshErr?.response || typeof status !== "number") {
+    return {
+      kind: "transient_failure",
+      clearSession: false,
+      reason: code || "NETWORK_OR_TIMEOUT",
+    };
+  }
+
+  if (status === 401) {
+    return { kind: "explicit_invalid_session", clearSession: true, reason: "HTTP_401" };
+  }
+
+  if (status === 403) {
+    if (isConfirmedBackendInvalidCredential403(refreshErr.response?.data)) {
+      return {
+        kind: "explicit_invalid_session",
+        clearSession: true,
+        reason: "CONFIRMED_BACKEND_403",
+      };
+    }
+    return {
+      kind: "transient_failure",
+      clearSession: false,
+      reason: "UNCONFIRMED_403",
+    };
+  }
+
+  if (status >= 500 || status === 429 || status === 408) {
+    return { kind: "transient_failure", clearSession: false, reason: `HTTP_${status}` };
+  }
+
+  return { kind: "transient_failure", clearSession: false, reason: code || `HTTP_${status}` };
+}
+
+function setHeaderValue(config: any, headerName: string, value: string): void {
+  if (!config) return;
+  config.headers = config.headers || {};
+  if (typeof config.headers.set === "function") {
+    config.headers.set(headerName, value);
+  } else {
+    config.headers[headerName] = value;
+  }
+}
+
 /**
  * Exact allowlist check for production API base URL.
  * Rejects non-HTTPS, alternate hosts/subdomains, credentials, ports, paths, queries, and fragments.
@@ -196,16 +445,23 @@ api.interceptors.request.use(
 );
 
 // --- Silent Token Refresh Implementation ---
+type RefreshSubscriber = (token: string | null, error?: any) => void;
 let isRefreshing = false;
-let refreshSubscribers: ((token: string | null, error?: any) => void)[] = [];
+let refreshSubscribers: RefreshSubscriber[] = [];
 
-const subscribeTokenRefresh = (cb: (token: string | null, error?: any) => void) => {
+const subscribeTokenRefresh = (cb: RefreshSubscriber) => {
   refreshSubscribers.push(cb);
 };
 
-const onRefreshed = (token: string) => {
-  refreshSubscribers.map((cb) => cb(token));
-  refreshSubscribers = [];
+const settleRefreshSubscribers = (token: string | null, error?: any) => {
+  const pending = refreshSubscribers.splice(0, refreshSubscribers.length);
+  for (const cb of pending) {
+    try {
+      cb(token, error);
+    } catch {
+      // Subscriber errors must not prevent remaining subscribers from settling
+    }
+  }
 };
 
 let on401Callback: (() => void) | null = null;
@@ -214,8 +470,14 @@ export const set401Callback = (callback: () => void) => {
   on401Callback = callback;
 };
 
+// Expose reset strictly for isolated Jest test cases
+export const __resetAuthRefreshStateForTests = () => {
+  isRefreshing = false;
+  refreshSubscribers = [];
+};
 
-// --- Response Interceptor: Offline Caching & Handle 401 ---
+
+// --- Response Interceptor: Offline Caching (Allowlisted Non-PII Only) & Handle 401 ---
 api.interceptors.response.use(
   async (response) => {
     const reqStartMs = (response.config as any)?._reqStartMs;
@@ -231,13 +493,23 @@ api.interceptors.response.use(
       console.log(`[API] ✅ ${response.status} ${sanitizeUrlPath(response.config.url)}`);
     }
 
-    // Cache successful GET requests for offline fallback
-    if (response.config.method?.toUpperCase() === 'GET' && response.data) {
-      try {
-        const cacheKey = `@offline_cache_${response.config.url}`;
-        await AsyncStorage.setItem(cacheKey, JSON.stringify(response.data));
-      } catch (err) {
-        console.warn(`[API] Failed to cache data for ${sanitizeUrlPath(response.config.url)}`);
+    // Strict GET-cache eligibility check: never cache auth, signed URLs, documents, or CRM PII
+    if (response.config.method?.toUpperCase() === 'GET' && response.data !== undefined) {
+      const targetUrl = buildRequestCacheTarget(response.config);
+      const rawUrl = String(response.config.url || '');
+      const legacyKey = `${OFFLINE_CACHE_LEGACY_PREFIX}${rawUrl}`;
+      const scopedKey = buildOfflineCacheKey(targetUrl, response.config);
+
+      if (isEligibleOfflineGetCacheUrl(targetUrl) && isSafeOfflineCachePayload(response.data)) {
+        try {
+          await AsyncStorage.setItem(scopedKey, JSON.stringify(response.data));
+        } catch {
+          console.warn(`[API] Failed to cache eligible endpoint ${sanitizeUrlPath(response.config.url)}`);
+        }
+      } else {
+        // Opportunistically clear any forbidden stale cache keys if present
+        await AsyncStorage.removeItem(legacyKey).catch(() => {});
+        await AsyncStorage.removeItem(scopedKey).catch(() => {});
       }
     }
 
@@ -261,35 +533,48 @@ api.interceptors.response.use(
     const isNetworkError = !error.response && error.request;
     const isTimeout = error.code === 'ECONNABORTED';
 
-    // Offline Fallback for GET Requests
+    // Offline Fallback for Eligible Non-Sensitive GET Requests Only
     if ((isNetworkError || isTimeout) && error.config?.method?.toUpperCase() === 'GET') {
-      try {
-        const cacheKey = `@offline_cache_${error.config.url}`;
-        const cachedPayload = await AsyncStorage.getItem(cacheKey);
-        if (cachedPayload) {
-          console.log(`[API] 📴 Network failure. Attempting to serve offline cache for ${sanitizeUrlPath(error.config.url)}`);
-          
-          let parsedData = null;
-          try {
-            parsedData = JSON.parse(cachedPayload);
-          } catch (e) {
-            console.error(`[API] Corrupted cache detected for ${sanitizeUrlPath(error.config.url)}. Clearing entry.`);
-            await AsyncStorage.removeItem(cacheKey);
-          }
+      const targetUrl = buildRequestCacheTarget(error.config);
+      const rawUrl = String(error.config.url || '');
+      const legacyKey = `${OFFLINE_CACHE_LEGACY_PREFIX}${rawUrl}`;
+      const scopedKey = buildOfflineCacheKey(targetUrl, error.config);
 
-          if (parsedData) {
-            return Promise.resolve({
-              data: parsedData,
-              status: 200,
-              statusText: 'OK (Offline Cache)',
-              headers: {},
-              config: error.config,
-              isOfflineVal: true
-            });
+      if (!isEligibleOfflineGetCacheUrl(targetUrl)) {
+        // Never serve previously cached forbidden entries; remove stale keys safely
+        await AsyncStorage.removeItem(legacyKey).catch(() => {});
+        await AsyncStorage.removeItem(scopedKey).catch(() => {});
+      } else {
+        try {
+          const cachedPayload = await AsyncStorage.getItem(scopedKey);
+          if (cachedPayload) {
+            let parsedData: any = null;
+            try {
+              parsedData = JSON.parse(cachedPayload);
+            } catch {
+              console.error(`[API] Corrupted cache detected for ${sanitizeUrlPath(error.config.url)}. Clearing entry.`);
+              await AsyncStorage.removeItem(scopedKey).catch(() => {});
+            }
+
+            if (parsedData && isSafeOfflineCachePayload(parsedData)) {
+              return Promise.resolve({
+                data: parsedData,
+                status: 200,
+                statusText: 'OK (Offline Cache)',
+                headers: {},
+                config: error.config,
+                isOfflineVal: true
+              });
+            }
+            if (parsedData) {
+              await AsyncStorage.removeItem(scopedKey).catch(() => {});
+            }
           }
+          // Scrub any stale unscoped legacy entry so cross-user leakage cannot persist
+          await AsyncStorage.removeItem(legacyKey).catch(() => {});
+        } catch {
+          console.warn(`[API] Cache retrieval failed for ${sanitizeUrlPath(error.config.url)}`);
         }
-      } catch (err) {
-        console.warn(`[API] Cache retrieval failed for ${sanitizeUrlPath(error.config.url)}`);
       }
     }
 
@@ -318,36 +603,52 @@ api.interceptors.response.use(
         return Promise.reject(error);
       }
 
-      // 1. If the refresh or logout call itself returns 401, force logout cleanly
+      // If /auth/refresh or /auth/logout directly returned 401, clear session cleanly
       if (url.includes('/auth/refresh') || url.includes('/auth/logout')) {
         recordEvent('warn', 'auth', 'Refresh or logout returned 401; clearing session');
         await storage.deleteItem("authToken");
         await storage.deleteItem("refreshToken");
-        if (on401Callback) on401Callback();
+        if (on401Callback) await Promise.resolve(on401Callback()).catch(() => {});
         return Promise.reject(error);
       }
 
-      // 2. Queue simultaneous requests while refreshing
+      // Coalesce simultaneous 401 requests onto a single refresh flight
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
-          subscribeTokenRefresh((newToken, err) => {
-            if (err) return reject(err);
-            error.config.headers.Authorization = `Bearer ${newToken}`;
-            resolve(api(error.config));
+          let settled = false;
+          subscribeTokenRefresh((newToken, refreshErr) => {
+            if (settled) return;
+            settled = true;
+            if (refreshErr || typeof newToken !== 'string' || !newToken.trim()) {
+              return reject(refreshErr || new Error('SESSION_REFRESH_FAILED'));
+            }
+            const retryConfig = {
+              ...error.config,
+              _retry: true,
+            };
+            setHeaderValue(retryConfig, 'Authorization', `Bearer ${newToken}`);
+            resolve(api(retryConfig));
           });
         });
       }
 
-      // 3. Start refresh process
       error.config._retry = true;
       isRefreshing = true;
 
       try {
-        const savedRefreshToken = await storage.getItem('refreshToken');
+        let savedRefreshToken: string | null = null;
+        try {
+          savedRefreshToken = await storage.getItemStrict('refreshToken');
+        } catch (readErr: any) {
+          const storageReadErr = new Error(readErr?.message || 'SecureStore read failed');
+          (storageReadErr as any).code = 'SECURESTORE_READ_FAILED';
+          throw storageReadErr;
+        }
+
         if (!savedRefreshToken) {
-          // Explicitly handle standard session expiry without a scary error
-          console.warn('[API] Session expired (No refresh token). Redirecting to login.');
-          throw new Error('SESSION_EXPIRED');
+          const sessionErr = new Error('SESSION_EXPIRED');
+          (sessionErr as any).code = 'SESSION_EXPIRED';
+          throw sessionErr;
         }
 
         if (!__DEV__ && !isApprovedProductionApiUrl(BASE_URL)) {
@@ -366,46 +667,77 @@ api.interceptors.response.use(
           }
         });
 
-        if (res.data?.success && res.data?.token) {
-          const newToken = res.data.token;
-          const newRefreshToken = res.data.refreshToken;
-          
-          await storage.setItem('authToken', newToken);
-          if (newRefreshToken) await storage.setItem('refreshToken', newRefreshToken);
-          
-          isRefreshing = false;
-          onRefreshed(newToken);
+        const newToken = res?.data?.token;
+        const newRefreshToken = res?.data?.refreshToken;
+        const hasValidNewToken =
+          res?.data?.success === true &&
+          typeof newToken === 'string' &&
+          newToken.trim().length > 0 &&
+          !/\s/.test(newToken.trim());
 
-          error.config.headers.Authorization = `Bearer ${newToken}`;
-          return api(error.config);
-        } else {
-          throw new Error('INVALID_REFRESH_RESPONSE');
+        if (!hasValidNewToken) {
+          const invalidRespErr = new Error('INVALID_REFRESH_RESPONSE');
+          (invalidRespErr as any).code = 'INVALID_REFRESH_RESPONSE';
+          throw invalidRespErr;
         }
+
+        const cleanAccess = newToken.trim();
+        const cleanRefresh =
+          typeof newRefreshToken === 'string' && newRefreshToken.trim().length > 0
+            ? newRefreshToken.trim()
+            : null;
+
+        let priorAccessToken: string | null = null;
+        try {
+          priorAccessToken = await storage.getItem('authToken');
+          await storage.setItemStrict('authToken', cleanAccess);
+          if (cleanRefresh) {
+            try {
+              await storage.setItemStrict('refreshToken', cleanRefresh);
+            } catch (rotErr: any) {
+              if (priorAccessToken) {
+                await storage.setItemStrict('authToken', priorAccessToken).catch(() => {});
+              }
+              throw rotErr;
+            }
+          }
+        } catch (persistErr: any) {
+          const writeErr = new Error(persistErr?.message || 'Failed to persist refreshed credentials');
+          (writeErr as any).code = 'SECURESTORE_WRITE_FAILED';
+          throw writeErr;
+        }
+
+        isRefreshing = false;
+        settleRefreshSubscribers(cleanAccess);
+
+        setHeaderValue(error.config, 'Authorization', `Bearer ${cleanAccess}`);
+        return api(error.config);
       } catch (refreshErr: any) {
         isRefreshing = false;
-        
-        // Reject all queued promises so they don't hang forever
-        refreshSubscribers.map((cb) => cb(null, refreshErr));
-        refreshSubscribers = [];
-        
-        const status = refreshErr.response?.status;
-        const isExpired = refreshErr.message === 'SESSION_EXPIRED' || 
-                         refreshErr.message.includes('expired') || 
-                         status === 403 || 
-                         status === 401;
+        settleRefreshSubscribers(null, refreshErr);
 
-        if (isExpired) {
-            console.warn('[API] Silent refresh skipped: Session is invalid or expired.');
-        } else {
-            console.warn(`[API] Refresh request failed (${status || 'NET_ERROR'}):`, refreshErr.message);
-        }
-        
-        // Final fallback: real logout
+        const classification = classifyRefreshFailure(refreshErr);
+        recordEvent(
+          classification.clearSession ? 'warn' : 'info',
+          'auth',
+          `Token refresh failed (${classification.reason})`,
+          { clearSession: classification.clearSession }
+        );
+
         const isPublicRoute = url.includes('/public/') || url.includes('/health') || url.includes('/sms-gateway/status');
-        if (!isPublicRoute) {
-          await storage.deleteItem("authToken");
-          await storage.deleteItem("refreshToken");
-          if (on401Callback) on401Callback();
+        if (classification.clearSession && !isPublicRoute) {
+          await storage.deleteItem("authToken").catch(() => {});
+          await storage.deleteItem("refreshToken").catch(() => {});
+          if (on401Callback) {
+            await Promise.resolve(on401Callback()).catch(() => {});
+          }
+        }
+
+        return Promise.reject(refreshErr);
+      } finally {
+        if (isRefreshing) {
+          isRefreshing = false;
+          settleRefreshSubscribers(null, new Error('REFRESH_ABORTED'));
         }
       }
     }
