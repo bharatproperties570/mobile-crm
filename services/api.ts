@@ -26,9 +26,19 @@ export const OFFLINE_CACHE_LEGACY_PREFIX = "@offline_cache_";
 export const OFFLINE_CACHE_PREFIX = "@offline_cache_v2_";
 const MAX_OFFLINE_CACHE_BYTES = 512 * 1024;
 
-const SENSITIVE_SYSTEM_SETTING_PATTERN = /(secret|token|password|credential|oauth|google|whatsapp|smtp|sms|webhook|api[_-]?key|signing|private)/i;
+export const SAFE_OFFLINE_SYSTEM_SETTING_KEYS = new Set([
+  "propertyconfig",
+  "masterfields",
+  "leadmasterfields",
+  "dealmasterfields",
+  "activity_master_fields",
+  "company_master_fields",
+]);
+
 const SENSITIVE_QUERY_PARAM_PATTERN = /(?:^|[?&])(token|refreshToken|accessToken|authToken|signature|X-Amz-[^=]+|AWSAccessKeyId|secret|password|mobile|phone|email)=/i;
-const SENSITIVE_PAYLOAD_MARKER_PATTERN = /(X-Amz-Signature|SignedHeaders|AWSAccessKeyId|"refreshToken"|"accessToken"|"authToken"|"password"|"clientSecret"|"privateKey"|"signedUrl"|"downloadUrl")/;
+const SENSITIVE_PAYLOAD_MARKER_PATTERN = /(X-Amz-Signature|SignedHeaders|AWSAccessKeyId|"X-Amz-Algorithm"|"X-Amz-Credential")/;
+const SENSITIVE_OBJECT_KEY_PATTERN = /^(?:password|pass|passphrase|api[_-]?key|secret|secret[_-]?key|app[_-]?secret|client[_-]?secret|webhook[_-]?secret|private[_-]?key|signing[_-]?key|encryption[_-]?key|verify[_-]?token|page[_-]?access[_-]?token|auth[_-]?token|access[_-]?token|refresh[_-]?token|bearer[_-]?token|token|signed[_-]?url|download[_-]?url|openai[_-]?key|eleven[_-]?labs[_-]?key|whatsapp[_-]?token|account[_-]?sid|merchant[_-]?key|salt|encrypted[a-z0-9_]*)$/i;
+const ENCRYPTED_VALUE_PREFIX_PATTERN = /^enc:v\d+:/i;
 
 function buildRequestCacheTarget(config: any): string {
   const rawUrl = String(config?.url || "");
@@ -60,7 +70,11 @@ export function normalizeOfflineCachePath(rawUrl: unknown): string | null {
     } else {
       pathPart = trimmed.split(/[?#]/)[0];
     }
+    pathPart = decodeURIComponent(pathPart);
   } catch {
+    return null;
+  }
+  if (/[\u0000-\u001F\s\\]/.test(pathPart) || pathPart.includes("..")) {
     return null;
   }
   let normalized = pathPart.replace(/\/+/g, "/");
@@ -79,7 +93,7 @@ export function normalizeOfflineCachePath(rawUrl: unknown): string | null {
 /**
  * Centralized, fail-closed GET offline cache eligibility policy.
  * Only explicitly allowlisted non-PII configuration/lookup endpoints may be cached in AsyncStorage.
- * Auth, signed URLs, documents, credentials, and CRM PII/entity records are strictly excluded.
+ * Auth, signed URLs, documents, credentials, general system settings, unknown keys, and CRM PII/entity records are strictly excluded.
  */
 export function isEligibleOfflineGetCacheUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
@@ -88,7 +102,7 @@ export function isEligibleOfflineGetCacheUrl(rawUrl: unknown): boolean {
   const pathname = normalizeOfflineCachePath(rawUrl);
   if (!pathname) return false;
 
-  if (pathname === "/lookups" || pathname.startsWith("/lookups/")) {
+  if (pathname === "/lookups") {
     return true;
   }
 
@@ -100,15 +114,46 @@ export function isEligibleOfflineGetCacheUrl(rawUrl: unknown): boolean {
     return true;
   }
 
-  if (pathname === "/system-settings") {
-    return true;
-  }
-
+  // Strictly disallow general /system-settings list endpoint and allow only verified non-sensitive keys
   const settingMatch = pathname.match(/^\/system-settings\/([a-z0-9_-]+)$/);
   if (settingMatch) {
-    return !SENSITIVE_SYSTEM_SETTING_PATTERN.test(settingMatch[1]);
+    return SAFE_OFFLINE_SYSTEM_SETTING_KEYS.has(settingMatch[1]);
   }
 
+  return false;
+}
+
+function hasSensitiveOrEncryptedPayload(node: unknown, depth = 0): boolean {
+  if (depth > 25 || node === null || node === undefined) return false;
+  if (typeof node === "string") {
+    return ENCRYPTED_VALUE_PREFIX_PATTERN.test(node) || SENSITIVE_PAYLOAD_MARKER_PATTERN.test(node);
+  }
+  if (typeof node !== "object") return false;
+  if (Array.isArray(node)) {
+    return node.some((item) => hasSensitiveOrEncryptedPayload(item, depth + 1));
+  }
+  const obj = node as Record<string, unknown>;
+  if (obj.isEncrypted === true) {
+    return true;
+  }
+  if (
+    typeof obj.iv === "string" &&
+    obj.iv.length > 0 &&
+    typeof obj.content === "string" &&
+    obj.content.length > 0
+  ) {
+    return true;
+  }
+  for (const [key, val] of Object.entries(obj)) {
+    if (SENSITIVE_OBJECT_KEY_PATTERN.test(key)) {
+      if (val !== null && val !== undefined && val !== "" && val !== false) {
+        return true;
+      }
+    }
+    if (hasSensitiveOrEncryptedPayload(val, depth + 1)) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -126,7 +171,47 @@ export function isSafeOfflineCachePayload(data: unknown): boolean {
   if (SENSITIVE_PAYLOAD_MARKER_PATTERN.test(serialized)) {
     return false;
   }
+  if (hasSensitiveOrEncryptedPayload(data)) {
+    return false;
+  }
   return true;
+}
+
+function extractTargetFromCacheStorageKey(cacheKey: string): string | null {
+  if (cacheKey.startsWith(OFFLINE_CACHE_PREFIX)) {
+    const rest = cacheKey.slice(OFFLINE_CACHE_PREFIX.length);
+    if (rest.startsWith("anon_")) return rest.slice(5);
+    if (rest.startsWith("auth_")) return rest.slice(5);
+    if (rest.startsWith("u_")) {
+      const httpIdx = rest.search(/_https?:\/\//i);
+      if (httpIdx !== -1) return rest.slice(httpIdx + 1);
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx !== -1) return rest.slice(slashIdx);
+    }
+    return null;
+  }
+  if (cacheKey.startsWith(OFFLINE_CACHE_LEGACY_PREFIX)) {
+    return cacheKey.slice(OFFLINE_CACHE_LEGACY_PREFIX.length);
+  }
+  return null;
+}
+
+async function scrubForbiddenCacheEntries(legacyKey: string, scopedKey: string): Promise<void> {
+  await AsyncStorage.removeItem(legacyKey).catch(() => {});
+  await AsyncStorage.removeItem(scopedKey).catch(() => {});
+  try {
+    const allKeys = await AsyncStorage.getAllKeys();
+    const staleForbiddenKeys = allKeys.filter((k) => {
+      if (!k.startsWith(OFFLINE_CACHE_LEGACY_PREFIX)) return false;
+      const target = extractTargetFromCacheStorageKey(k);
+      return !target || !isEligibleOfflineGetCacheUrl(target);
+    });
+    if (staleForbiddenKeys.length > 0) {
+      await AsyncStorage.multiRemove(staleForbiddenKeys);
+    }
+  } catch {
+    // Non-fatal cache cleanup best effort
+  }
 }
 
 function decodeBase64UrlToJson(segment: string): Record<string, any> | null {
@@ -507,9 +592,8 @@ api.interceptors.response.use(
           console.warn(`[API] Failed to cache eligible endpoint ${sanitizeUrlPath(response.config.url)}`);
         }
       } else {
-        // Opportunistically clear any forbidden stale cache keys if present
-        await AsyncStorage.removeItem(legacyKey).catch(() => {});
-        await AsyncStorage.removeItem(scopedKey).catch(() => {});
+        // Clear forbidden or unsafe legacy/v2 stale cache entries
+        await scrubForbiddenCacheEntries(legacyKey, scopedKey);
       }
     }
 
@@ -541,9 +625,8 @@ api.interceptors.response.use(
       const scopedKey = buildOfflineCacheKey(targetUrl, error.config);
 
       if (!isEligibleOfflineGetCacheUrl(targetUrl)) {
-        // Never serve previously cached forbidden entries; remove stale keys safely
-        await AsyncStorage.removeItem(legacyKey).catch(() => {});
-        await AsyncStorage.removeItem(scopedKey).catch(() => {});
+        // Never serve previously cached forbidden entries; remove stale legacy and v2 keys safely
+        await scrubForbiddenCacheEntries(legacyKey, scopedKey);
       } else {
         try {
           const cachedPayload = await AsyncStorage.getItem(scopedKey);

@@ -41,18 +41,35 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
   });
 
   describe('WP1 — Offline GET Cache Eligibility & Privacy', () => {
-    it('classifies allowlisted non-PII config endpoints vs auth, signed URLs, and PII endpoints', () => {
-      const { isEligibleOfflineGetCacheUrl } = require('../api');
+    it('classifies allowlisted non-PII config endpoints vs system-settings list, unknown/sensitive keys, auth, signed URLs, and PII', () => {
+      const { isEligibleOfflineGetCacheUrl, isSafeOfflineCachePayload } = require('../api');
 
       // Allowed non-PII reference/config GETs
       expect(isEligibleOfflineGetCacheUrl('/lookups')).toBe(true);
       expect(isEligibleOfflineGetCacheUrl('/lookups?lookup_type=Source')).toBe(true);
-      expect(isEligibleOfflineGetCacheUrl('/system-settings')).toBe(true);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/propertyConfig')).toBe(true);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/masterFields')).toBe(true);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/leadMasterFields')).toBe(true);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/dealMasterFields')).toBe(true);
       expect(isEligibleOfflineGetCacheUrl('/system-settings/activity_master_fields')).toBe(true);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/company_master_fields')).toBe(true);
       expect(isEligibleOfflineGetCacheUrl('/field-rules/module/leads')).toBe(true);
       expect(isEligibleOfflineGetCacheUrl('/public/parsing-rules')).toBe(true);
 
-      // Strictly forbidden endpoints
+      // M16-R2.17 tightened exclusions: /system-settings list, unknown/sensitive keys, /lookups/* wildcard, traversal
+      expect(isEligibleOfflineGetCacheUrl('/system-settings')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings?category=govt_charges_config')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/rcs_integration')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/smtp_config')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/whatsapp_api_secret')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/google_oauth_config')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/unknown_custom_key')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/billing_config')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/system-settings/whatsapp%5Fapi%5Fsecret')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/lookups/extra')).toBe(false);
+      expect(isEligibleOfflineGetCacheUrl('/lookups%2f..%2fauth%2fme')).toBe(false);
+
+      // Auth, signed URLs, documents, and CRM PII/entity routes remain excluded
       expect(isEligibleOfflineGetCacheUrl('/auth/me')).toBe(false);
       expect(isEligibleOfflineGetCacheUrl('/auth/refresh')).toBe(false);
       expect(isEligibleOfflineGetCacheUrl('/documents/doc-1/download-url')).toBe(false);
@@ -66,12 +83,17 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
       expect(isEligibleOfflineGetCacheUrl('/bookings')).toBe(false);
       expect(isEligibleOfflineGetCacheUrl('/activities')).toBe(false);
       expect(isEligibleOfflineGetCacheUrl('/users')).toBe(false);
-      expect(isEligibleOfflineGetCacheUrl('/system-settings/whatsapp_api_secret')).toBe(false);
-      expect(isEligibleOfflineGetCacheUrl('/system-settings/google_oauth_config')).toBe(false);
       expect(isEligibleOfflineGetCacheUrl('/lookups?token=abc')).toBe(false);
+
+      // Encrypted / secret payloads must NEVER be considered safe to cache
+      expect(isSafeOfflineCachePayload({ data: { isEncrypted: true, value: 'opaque' } })).toBe(false);
+      expect(isSafeOfflineCachePayload({ data: { value: { iv: 'abc', content: 'def' } } })).toBe(false);
+      expect(isSafeOfflineCachePayload({ data: { value: { apiKey: 'sk-123' } } })).toBe(false);
+      expect(isSafeOfflineCachePayload({ data: { value: { token: 'enc:v1:abc' } } })).toBe(false);
+      expect(isSafeOfflineCachePayload({ success: true, data: { value: { callPurposes: ['Follow-up'] } } })).toBe(true);
     });
 
-    it('never caches /auth/me, signed download URLs, or CRM PII GET responses in AsyncStorage', async () => {
+    it('never caches /auth/me, signed download URLs, /system-settings list, sensitive/unknown setting keys, encrypted payloads, or CRM PII', async () => {
       const api = require('../api').default;
       const { storage } = require('../storage');
       await storage.setItem('authToken', makeUnsignedJwt('user-a'));
@@ -96,18 +118,39 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
             config,
           };
         }
+        if (config.url?.startsWith('/system-settings')) {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: {
+                key: config.url,
+                isEncrypted: config.url === '/system-settings/propertyConfig',
+                value: { host: 'smtp.example.com', password: { iv: '11', content: '22' } },
+              },
+            },
+            headers: {},
+            config,
+          };
+        }
         return { status: 200, data: { success: true }, headers: {}, config };
       });
 
       await api.get('/auth/me');
       await api.get('/documents/d1/download-url');
       await api.get('/leads');
+      await api.get('/system-settings');
+      await api.get('/system-settings?category=govt_charges_config');
+      await api.get('/system-settings/rcs_integration');
+      await api.get('/system-settings/unknown_custom_key');
+      // Even an allowlisted key with encrypted/secret payload must NOT be cached
+      await api.get('/system-settings/propertyConfig');
 
       const allKeys = await AsyncStorage.getAllKeys();
       expect(allKeys.filter((k) => k.startsWith('@offline_cache_'))).toEqual([]);
     });
 
-    it('caches approved non-sensitive GET endpoints with user scope and serves offline fallback', async () => {
+    it('caches approved non-sensitive GET endpoints with user scope after payload validation and serves offline fallback', async () => {
       const api = require('../api').default;
       const { storage } = require('../storage');
       const tokenA = makeUnsignedJwt('user-a');
@@ -117,6 +160,14 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
       api.defaults.adapter = jest.fn(async (config: any) => {
         if (offline) {
           throw { message: 'Network Error', code: 'ERR_NETWORK', request: {}, config };
+        }
+        if (config.url === '/system-settings/activity_master_fields') {
+          return {
+            status: 200,
+            data: { success: true, data: { key: 'activity_master_fields', value: { activities: [{ name: 'Call' }] } } },
+            headers: {},
+            config,
+          };
         }
         return {
           status: 200,
@@ -128,9 +179,12 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
 
       const onlineRes = await api.get('/lookups', { params: { lookup_type: 'Source' } });
       expect(onlineRes.status).toBe(200);
+      const settingRes = await api.get('/system-settings/activity_master_fields');
+      expect(settingRes.status).toBe(200);
 
       const allKeys = await AsyncStorage.getAllKeys();
       expect(allKeys.some((k) => k.startsWith('@offline_cache_v2_u_user-a_/lookups'))).toBe(true);
+      expect(allKeys.some((k) => k === '@offline_cache_v2_u_user-a_/system-settings/activity_master_fields')).toBe(true);
 
       offline = true;
       const offlineRes = await api.get('/lookups', { params: { lookup_type: 'Source' } });
@@ -138,12 +192,18 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
       expect((offlineRes as any).isOfflineVal).toBe(true);
       expect(offlineRes.data.data[0].lookup_value).toBe('Website');
 
-      // Different user B must NOT read user A's cached lookups
+      const offlineSettingRes = await api.get('/system-settings/activity_master_fields');
+      expect(offlineSettingRes.status).toBe(200);
+      expect((offlineSettingRes as any).isOfflineVal).toBe(true);
+      expect(offlineSettingRes.data.data.key).toBe('activity_master_fields');
+
+      // Different user B must NOT read user A's cached lookups or settings
       await storage.setItem('authToken', makeUnsignedJwt('user-b'));
       await expect(api.get('/lookups', { params: { lookup_type: 'Source' } })).rejects.toBeTruthy();
+      await expect(api.get('/system-settings/activity_master_fields')).rejects.toBeTruthy();
     });
 
-    it('refuses offline fallback and deletes stale forbidden cache entries previously written to AsyncStorage', async () => {
+    it('refuses offline fallback and deletes stale legacy and v2 forbidden cache entries including newly excluded /system-settings keys', async () => {
       const api = require('../api').default;
       const { storage } = require('../storage');
       await storage.setItem('authToken', makeUnsignedJwt('user-a'));
@@ -154,6 +214,22 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
         '@offline_cache_/documents/doc-9/download-url',
         JSON.stringify({ url: 'https://signed.example.com?X-Amz-Signature=old' })
       );
+      await AsyncStorage.setItem(
+        '@offline_cache_v2_u_user-a_/system-settings',
+        JSON.stringify({ data: [{ key: 'smtp_config', value: { pass: 'old-secret' } }] })
+      );
+      await AsyncStorage.setItem(
+        '@offline_cache_v2_u_user-a_/system-settings?category=govt_charges_config',
+        JSON.stringify({ data: [] })
+      );
+      await AsyncStorage.setItem(
+        '@offline_cache_v2_u_user-a_/system-settings/unknown_custom_key',
+        JSON.stringify({ data: { foo: 'bar' } })
+      );
+      await AsyncStorage.setItem(
+        '@offline_cache_v2_u_user-a_/lookups/extra',
+        JSON.stringify({ data: [] })
+      );
 
       api.defaults.adapter = jest.fn(async (config: any) => {
         throw { message: 'Network Error', code: 'ERR_NETWORK', request: {}, config };
@@ -162,10 +238,17 @@ describe('M16-R2.15 — Offline GET Cache Privacy & Token Refresh Resilience', (
       await expect(api.get('/auth/me')).rejects.toBeTruthy();
       await expect(api.get('/leads')).rejects.toBeTruthy();
       await expect(api.get('/documents/doc-9/download-url')).rejects.toBeTruthy();
+      await expect(api.get('/system-settings')).rejects.toBeTruthy();
+      await expect(api.get('/system-settings/unknown_custom_key')).rejects.toBeTruthy();
+      await expect(api.get('/lookups/extra')).rejects.toBeTruthy();
 
       expect(await AsyncStorage.getItem('@offline_cache_/auth/me')).toBeNull();
       expect(await AsyncStorage.getItem('@offline_cache_/leads')).toBeNull();
       expect(await AsyncStorage.getItem('@offline_cache_/documents/doc-9/download-url')).toBeNull();
+      expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-a_/system-settings')).toBeNull();
+      expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-a_/system-settings?category=govt_charges_config')).toBeNull();
+      expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-a_/system-settings/unknown_custom_key')).toBeNull();
+      expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-a_/lookups/extra')).toBeNull();
     });
   });
 
