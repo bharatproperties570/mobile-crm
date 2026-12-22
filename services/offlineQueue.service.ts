@@ -1058,7 +1058,7 @@ export async function enqueueOfflineMutation(input: {
     // Zero-loss retention: never silently discard pending, syncing, failed, or conflict items
     if (queue.length >= MAX_OFFLINE_QUEUE_SIZE) {
       throw new Error(
-        `Offline queue limit (${MAX_OFFLINE_QUEUE_SIZE}) reached. Please sync pending mutations or clear resolved conflicts before adding more.`
+        `Offline queue limit (${MAX_OFFLINE_QUEUE_SIZE}) reached. Please sync pending mutations or clear conflict records before adding more.`
       );
     }
 

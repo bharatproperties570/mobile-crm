@@ -29,6 +29,8 @@ jest.mock('@/services/api', () => ({
 describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    (api.get as jest.Mock).mockReset();
+    (api.post as jest.Mock).mockReset();
     await AsyncStorage.clear();
     await storage.deleteItem('authToken');
     await storage.deleteItem('refreshToken');
@@ -99,5 +101,95 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
 
     expect(api.post).not.toHaveBeenCalled();
     expect(result.current.isAuthenticated).toBe(false);
+  });
+
+  it('refreshSessionUser succeeds only on valid /auth/me user response and updates user & cache', async () => {
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-1', 'ref-1', { _id: 'u1', role: { name: 'Caller' } });
+    });
+
+    const freshUser = { _id: 'u1', fullName: 'Updated Name', role: { name: 'Manager' } };
+    (api.get as jest.Mock).mockResolvedValueOnce({ status: 200, data: { success: true, user: freshUser } });
+
+    let res: any;
+    await act(async () => {
+      res = await result.current.refreshSessionUser();
+    });
+
+    expect(res).toEqual({ success: true, status: 200 });
+    expect(result.current.user).toEqual(freshUser);
+    expect(JSON.parse((await storage.getItem('userData')) || 'null')).toEqual(freshUser);
+  });
+
+  it('refreshSessionUser reports failure on network error, HTTP 5xx, and malformed/missing user without overwriting cache', async () => {
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    const initialUser = { _id: 'u1', role: { name: 'Caller' } };
+    await act(async () => {
+      await result.current.login('jwt-1', 'ref-1', initialUser);
+    });
+
+    // Network failure
+    (api.get as jest.Mock).mockRejectedValueOnce(new Error('Network Error'));
+    let netRes: any;
+    await act(async () => {
+      netRes = await result.current.refreshSessionUser();
+    });
+    expect(netRes.success).toBe(false);
+    expect(netRes.error).toBeTruthy();
+    expect(result.current.user).toEqual(initialUser);
+    expect(JSON.parse((await storage.getItem('userData')) || 'null')).toEqual(initialUser);
+
+    // HTTP 5xx failure
+    (api.get as jest.Mock).mockRejectedValueOnce({ response: { status: 503, data: { message: 'Down' } } });
+    let serverRes: any;
+    await act(async () => {
+      serverRes = await result.current.refreshSessionUser();
+    });
+    expect(serverRes).toEqual(expect.objectContaining({ success: false, status: 503 }));
+
+    // Missing / malformed user responses
+    const badResponses = [
+      { status: 200, data: {} },
+      { status: 200, data: { success: false, user: { _id: 'u1' } } },
+      { status: 200, data: { success: true, user: 'not-an-object' } },
+      { status: 200, data: { success: true, user: [] } },
+      { status: 200, data: { success: true, user: {} } },
+      { status: 500, data: { success: true, user: { _id: 'u1' } } },
+    ];
+    for (const bad of badResponses) {
+      (api.get as jest.Mock).mockResolvedValueOnce(bad);
+      let badRes: any;
+      await act(async () => {
+        badRes = await result.current.refreshSessionUser();
+      });
+      expect(badRes.success).toBe(false);
+      expect(result.current.user).toEqual(initialUser);
+      expect(JSON.parse((await storage.getItem('userData')) || 'null')).toEqual(initialUser);
+    }
+  });
+
+  it('refreshSessionUser returns 401 failure without triggering duplicate logout', async () => {
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-1', 'ref-1', { _id: 'u1', role: { name: 'Caller' } });
+    });
+
+    (api.get as jest.Mock).mockRejectedValueOnce({ response: { status: 401 } });
+    let authRes: any;
+    await act(async () => {
+      authRes = await result.current.refreshSessionUser();
+    });
+
+    expect(authRes).toEqual(expect.objectContaining({ success: false, status: 401 }));
+    // Global api interceptor owns 401 logout; AuthContext must not duplicate /auth/logout
+    expect(api.post).not.toHaveBeenCalled();
+    expect(result.current.isAuthenticated).toBe(true);
   });
 });

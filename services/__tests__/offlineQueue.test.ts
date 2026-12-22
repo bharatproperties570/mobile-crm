@@ -1535,4 +1535,117 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
     expect(queue[2].createdAt).toBe(queue[3].createdAt);
     expect(queue[3].createdAt).toBe(queue[4].createdAt);
   });
+
+  it('clearConflictOfflineMutations removes only conflict records and preserves pending, syncing, and failed', async () => {
+    const nowIso = new Date().toISOString();
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'cc_pending',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Pending' },
+          idempotencyKey: 'cc-p',
+          createdAt: nowIso,
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'cc_syncing',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Syncing' },
+          idempotencyKey: 'cc-s',
+          createdAt: nowIso,
+          attempts: 0,
+          status: 'syncing',
+        },
+        {
+          id: 'cc_failed',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Failed' },
+          idempotencyKey: 'cc-f',
+          createdAt: nowIso,
+          attempts: 5,
+          status: 'failed',
+        },
+        {
+          id: 'cc_conflict_1',
+          method: 'PUT',
+          url: '/activities/1',
+          payload: { status: 'Completed' },
+          idempotencyKey: 'cc-c1',
+          createdAt: nowIso,
+          attempts: 1,
+          status: 'conflict',
+        },
+        {
+          id: 'cc_conflict_2',
+          method: 'PUT',
+          url: '/activities/2',
+          payload: { status: 'Completed' },
+          idempotencyKey: 'cc-c2',
+          createdAt: nowIso,
+          attempts: 1,
+          status: 'conflict',
+        },
+      ])
+    );
+
+    expect(await getOfflineQueue()).toHaveLength(5);
+
+    await clearConflictOfflineMutations();
+    const after = await getOfflineQueue();
+    expect(after.map((q) => q.idempotencyKey)).toEqual(['cc-p', 'cc-s', 'cc-f']);
+  });
+
+  it('clearConflictOfflineMutations surfaces SecureStore persistence failure and leaves records intact', async () => {
+    const nowIso = new Date().toISOString();
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'ccf_pending',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Pending' },
+          idempotencyKey: 'ccf-p',
+          createdAt: nowIso,
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'ccf_conflict',
+          method: 'PUT',
+          url: '/activities/1',
+          payload: { status: 'Completed' },
+          idempotencyKey: 'ccf-c',
+          createdAt: nowIso,
+          attempts: 1,
+          status: 'conflict',
+        },
+      ])
+    );
+
+    expect(await getOfflineQueue()).toHaveLength(2);
+
+    const origSet = (SecureStore.setItemAsync as jest.Mock).getMockImplementation()!;
+    (SecureStore.setItemAsync as jest.Mock).mockImplementation(async (k: string, v: string) => {
+      if (k === SECURE_QUEUE_INDEX_KEY) {
+        throw new Error('SecureStore write failed');
+      }
+      return origSet(k, v);
+    });
+
+    try {
+      await expect(clearConflictOfflineMutations()).rejects.toThrow(/SecureStore write failed/);
+    } finally {
+      (SecureStore.setItemAsync as jest.Mock).mockImplementation(origSet);
+    }
+
+    const intact = await getOfflineQueue();
+    expect(intact.map((q) => q.idempotencyKey)).toEqual(['ccf-p', 'ccf-c']);
+  });
 });

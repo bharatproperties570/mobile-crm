@@ -1,0 +1,180 @@
+import React from 'react';
+import { Alert } from 'react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import SettingsScreen from '../settings';
+
+const mockRefreshSessionUser = jest.fn();
+const mockLogout = jest.fn();
+const mockSyncNow = jest.fn();
+const mockRefreshQueueStats = jest.fn();
+const mockClearConflicts = jest.fn();
+
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ back: jest.fn(), replace: jest.fn(), push: jest.fn() }),
+  useNavigation: () => ({ canGoBack: () => true }),
+  useFocusEffect: (cb: () => void) => {
+    const ReactLib = require('react');
+    ReactLib.useEffect(() => {
+      cb();
+    }, [cb]);
+  },
+}));
+
+jest.mock('@expo/vector-icons', () => ({
+  Ionicons: 'Ionicons',
+}));
+
+jest.mock('@/context/ThemeContext', () => ({
+  useTheme: () => ({
+    isDarkMode: false,
+    toggleTheme: jest.fn(),
+    theme: {
+      background: '#FFFFFF',
+      card: '#F8FAFC',
+      border: '#E2E8F0',
+      borderStrong: '#CBD5E1',
+      text: '#0F172A',
+      textMuted: '#475569',
+      textLight: '#64748B',
+    },
+  }),
+}));
+
+jest.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({
+    user: { _id: 'u1', fullName: 'Test Agent', role: { name: 'Caller' } },
+    logout: mockLogout,
+    refreshSessionUser: mockRefreshSessionUser,
+  }),
+}));
+
+jest.mock('@/context/CallTrackingContext', () => ({
+  useCallTracking: () => ({
+    simulateIncomingCall: jest.fn(),
+  }),
+}));
+
+jest.mock('@/hooks/useOfflineSync', () => ({
+  useOfflineSync: () => ({
+    isConnected: true,
+    pendingCount: 2,
+    failedCount: 1,
+    conflictCount: 3,
+    isSyncing: false,
+    migrationStatus: 'ok',
+    migrationError: null,
+    capacityExceeded: false,
+    syncNow: mockSyncNow,
+    refreshQueueStats: mockRefreshQueueStats,
+    clearConflicts: mockClearConflicts,
+  }),
+}));
+
+describe('SettingsScreen — Permission Refresh & Conflict Clearing (M16-R2.6)', () => {
+  let alertSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+  });
+
+  afterEach(() => {
+    alertSpy.mockRestore();
+  });
+
+  it('shows Permissions Refreshed only after confirmed success and resets loading state', async () => {
+    let resolveRefresh!: (val: any) => void;
+    mockRefreshSessionUser.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+
+    const { getByText, queryByText } = render(<SettingsScreen />);
+    fireEvent.press(getByText('Refresh Role Permissions'));
+
+    await waitFor(() => {
+      expect(getByText('Syncing role capabilities...')).toBeTruthy();
+    });
+
+    await act(async () => {
+      resolveRefresh({ success: true, status: 200 });
+    });
+
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Permissions Refreshed',
+        'Role capabilities synced from server.'
+      );
+      expect(queryByText('Syncing role capabilities...')).toBeNull();
+      expect(getByText('Reload access rights from server')).toBeTruthy();
+    });
+  });
+
+  it('shows Refresh Failed on unsuccessful or thrown permission refresh and resets loading state', async () => {
+    mockRefreshSessionUser.mockResolvedValueOnce({
+      success: false,
+      status: 503,
+      error: 'Unable to refresh role permissions. Please check your connection and try again.',
+    });
+
+    const { getByText, queryByText } = render(<SettingsScreen />);
+    fireEvent.press(getByText('Refresh Role Permissions'));
+
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Refresh Failed',
+        'Unable to refresh role permissions. Please check your connection and try again.'
+      );
+      expect(queryByText('Syncing role capabilities...')).toBeNull();
+    });
+    expect(alertSpy).not.toHaveBeenCalledWith('Permissions Refreshed', expect.anything());
+
+    alertSpy.mockClear();
+    mockRefreshSessionUser.mockRejectedValueOnce(new Error('Unexpected crash'));
+    fireEvent.press(getByText('Refresh Role Permissions'));
+
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Refresh Failed',
+        'Unable to refresh role permissions. Please try again.'
+      );
+      expect(queryByText('Syncing role capabilities...')).toBeNull();
+    });
+  });
+
+  it('shows honest local-only conflict confirmation copy, respects cancel, and surfaces persistence failure', async () => {
+    const { getByText } = render(<SettingsScreen />);
+    expect(getByText('Remove 3 locally stored conflict record(s)')).toBeTruthy();
+
+    fireEvent.press(getByText('Clear Conflict Records'));
+
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    const [title, message, buttons] = alertSpy.mock.calls[0];
+    expect(title).toBe('Clear Conflict Records?');
+    expect(message).toBe(
+      'This permanently removes locally stored conflict records from this device. Server-side resolution is not verified by this action.'
+    );
+    expect(message).not.toMatch(/resolved on server/i);
+
+    // User cancellation must not invoke clearConflicts
+    const cancelBtn = buttons.find((b: any) => b.text === 'Cancel');
+    expect(cancelBtn).toBeTruthy();
+    cancelBtn.onPress?.();
+    expect(mockClearConflicts).not.toHaveBeenCalled();
+
+    // Persistence failure surfaces Error alert without claiming success
+    alertSpy.mockClear();
+    mockClearConflicts.mockRejectedValueOnce(new Error('SecureStore write failed'));
+    const confirmBtn = buttons.find((b: any) => b.text === 'Clear Conflicts');
+    await act(async () => {
+      confirmBtn.onPress();
+    });
+
+    await waitFor(() => {
+      expect(mockClearConflicts).toHaveBeenCalledTimes(1);
+      expect(alertSpy).toHaveBeenCalledWith('Error', 'SecureStore write failed');
+    });
+  });
+});

@@ -75,7 +75,7 @@ export default function SettingsScreen() {
     const handleClearConflicts = () => {
         Alert.alert(
             "Clear Conflict Records?",
-            `This removes ${conflictCount} conflict record(s) resolved on server. Pending and failed items remain preserved.`,
+            "This permanently removes locally stored conflict records from this device. Server-side resolution is not verified by this action.",
             [
                 { text: "Cancel", style: "cancel" },
                 {
@@ -94,8 +94,20 @@ export default function SettingsScreen() {
     const handleRefreshPermissions = async () => {
         setRefreshingPerms(true);
         try {
-            await refreshSessionUser();
-            Alert.alert("Permissions Refreshed", "Role capabilities synced from server.");
+            const result = await refreshSessionUser();
+            if (result?.success) {
+                Alert.alert("Permissions Refreshed", "Role capabilities synced from server.");
+            } else {
+                Alert.alert(
+                    "Refresh Failed",
+                    result?.error || "Unable to refresh role permissions. Please try again."
+                );
+            }
+        } catch {
+            Alert.alert(
+                "Refresh Failed",
+                "Unable to refresh role permissions. Please try again."
+            );
         } finally {
             setRefreshingPerms(false);
         }
@@ -186,7 +198,7 @@ export default function SettingsScreen() {
                         label="Refresh Role Permissions"
                         sublabel={refreshingPerms ? "Syncing role capabilities..." : "Reload access rights from server"}
                         color="#0F766E"
-                        onPress={handleRefreshPermissions}
+                        onPress={refreshingPerms ? undefined : handleRefreshPermissions}
                         rightElement={refreshingPerms ? <ActivityIndicator size="small" color="#0F766E" /> : undefined}
                     />
                 </View>
@@ -207,7 +219,7 @@ export default function SettingsScreen() {
                         <View style={[styles.queueAlertBanner, { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }]}>
                             <Ionicons name="warning-outline" size={18} color="#B45309" />
                             <Text style={[styles.queueAlertText, { color: '#92400E' }]}>
-                                Queue capacity reached (25+). Sync pending items or clear resolved conflicts before adding new offline updates.
+                                Queue capacity reached (25+). Sync pending items or clear locally stored conflict records before adding new offline updates.
                             </Text>
                         </View>
                     )}
@@ -223,7 +235,7 @@ export default function SettingsScreen() {
                         <SettingsItem
                             icon="trash-outline"
                             label="Clear Conflict Records"
-                            sublabel={`Remove ${conflictCount} server-conflict entry(s) explicitly`}
+                            sublabel={`Remove ${conflictCount} locally stored conflict record(s)`}
                             color="#EF4444"
                             onPress={handleClearConflicts}
                         />

@@ -7,6 +7,12 @@ import { clearOfflineQueue } from "@/services/offlineQueue.service";
 import jarvisService from "@/services/jarvis.service";
 import * as SplashScreen from "expo-splash-screen";
 
+export interface RefreshSessionUserResult {
+    success: boolean;
+    error?: string;
+    status?: number;
+}
+
 interface AuthContextType {
     token: string | null;
     refreshToken: string | null;
@@ -16,7 +22,7 @@ interface AuthContextType {
     login: (token: string, refreshToken: string, user: any) => Promise<void>;
     logout: (skipServerRevoke?: boolean) => Promise<void>;
     checkAuth: () => Promise<void>;
-    refreshSessionUser: () => Promise<void>;
+    refreshSessionUser: () => Promise<RefreshSessionUserResult>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -45,19 +51,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // block. This guarantees the splash ONLY hides after auth state is resolved,
     // meaning the correct destination screen is rendered BEFORE the splash goes away.
     // This eliminates the white flash window entirely.
-    const refreshSessionUser = async () => {
+    const refreshSessionUser = async (): Promise<RefreshSessionUserResult> => {
         try {
             const res = await api.get("/auth/me", { timeout: 10000 });
-            const freshUser = res.data?.user;
-            if (freshUser) {
-                setUser(freshUser);
-                await storage.setItem("userData", JSON.stringify(freshUser));
+            const httpStatus = res?.status;
+            if (typeof httpStatus === "number" && (httpStatus < 200 || httpStatus >= 300)) {
+                return {
+                    success: false,
+                    status: httpStatus,
+                    error: "Unable to refresh role permissions from server.",
+                };
             }
+            if (!res?.data || typeof res.data !== "object" || res.data.success === false) {
+                return {
+                    success: false,
+                    status: httpStatus,
+                    error: "Server returned an invalid permissions response.",
+                };
+            }
+            const freshUser = res.data.user;
+            const hasValidUserObject =
+                Boolean(freshUser) &&
+                typeof freshUser === "object" &&
+                !Array.isArray(freshUser) &&
+                Boolean(freshUser._id || freshUser.id);
+            if (!hasValidUserObject) {
+                return {
+                    success: false,
+                    status: httpStatus,
+                    error: "Server response did not include a valid user profile.",
+                };
+            }
+            setUser(freshUser);
+            await storage.setItem("userData", JSON.stringify(freshUser));
+            return { success: true, status: httpStatus };
         } catch (err: any) {
-            // 401 is handled globally by api interceptor
-            if (err?.response?.status !== 401) {
+            // 401 is handled globally by api interceptor (do not duplicate logout here)
+            const status = err?.response?.status;
+            if (status !== 401) {
                 console.warn("[AuthContext] Background /auth/me refresh skipped");
+                return {
+                    success: false,
+                    status,
+                    error: "Unable to refresh role permissions. Please check your connection and try again.",
+                };
             }
+            return {
+                success: false,
+                status: 401,
+                error: "Session expired. Please sign in again.",
+            };
         }
     };
 

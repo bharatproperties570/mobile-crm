@@ -69,9 +69,25 @@ export default function RentalFieldWorkspaceScreen() {
         }
     };
 
-    const handleClearConflicts = async () => {
-        await clearConflictOfflineMutations();
-        await loadData();
+    const handleClearConflicts = () => {
+        Alert.alert(
+            'Clear Conflict Records?',
+            'This permanently removes locally stored conflict records from this device. Server-side resolution is not verified by this action.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Clear Conflicts',
+                    style: 'destructive',
+                    onPress: () => {
+                        clearConflictOfflineMutations()
+                            .then(() => loadData())
+                            .catch((err: any) => {
+                                Alert.alert('Error', err?.message || 'Unable to clear conflict records.');
+                            });
+                    },
+                },
+            ]
+        );
     };
 
     const inspections = summary?.pendingInspections || [];
