@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     TextInput, ActivityIndicator, Alert, SafeAreaView, Switch, Platform, KeyboardAvoidingView
@@ -9,6 +9,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { addActivity } from "@/services/activities.service";
+import { createIdempotencyKey } from "@/services/offlineQueue.service";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const CACHE_KEY_PREFIX = "@cache_inv_feedback_";
@@ -22,6 +23,7 @@ export default function InventoryFeedbackScreen() {
     const [saving, setSaving] = useState(false);
     const [inventory, setInventory] = useState<any>(null);
     const [masterFields, setMasterFields] = useState<any>(null);
+    const activityKeyMapRef = useRef<Record<string, string>>({});
 
     const [formData, setFormData] = useState({
         selectedOwner: '',
@@ -320,6 +322,10 @@ export default function InventoryFeedbackScreen() {
                         dispatchSuccess = true; 
                     }
 
+                    const channelKeySlot = `ch_${channel}`;
+                    if (!activityKeyMapRef.current[channelKeySlot]) {
+                        activityKeyMapRef.current[channelKeySlot] = createIdempotencyKey(`inv_fb_${channel}`);
+                    }
                     await addActivity({
                         type: activityType,
                         subject: `${dispatchSuccess ? '✅' : '❌'} ${activityType} ${dispatchSuccess ? 'Sent' : 'Failed'}: ${formData.result}`,
@@ -334,11 +340,17 @@ export default function InventoryFeedbackScreen() {
                             ? `Auto ${activityType} dispatched to ${formData.selectedOwner}: ${messageContent}` 
                             : `${activityType} dispatch failed: ${errorMsg}`,
                         details: { feedback: formData.result, message: messageContent, formSource: 'InventoryFeedbackForm', dispatchSuccess }
-                    }).catch(e => console.warn("Failed to log activity", e));
+                    }, { idempotencyKey: activityKeyMapRef.current[channelKeySlot] })
+                        .then(() => { delete activityKeyMapRef.current[channelKeySlot]; })
+                        .catch(e => console.warn("Failed to log activity", e));
                 }
 
                 // Log Follow-up activity
                 if (scheduleFollowUp) {
+                    const followupSlot = 'followup';
+                    if (!activityKeyMapRef.current[followupSlot]) {
+                        activityKeyMapRef.current[followupSlot] = createIdempotencyKey('inv_fb_followup');
+                    }
                     await addActivity({
                         type: formData.nextActionType || 'Call',
                         subject: `Follow-up: ${formData.nextActionType || 'Call'} for Unit ${inventory.unitNo}`,
@@ -352,7 +364,9 @@ export default function InventoryFeedbackScreen() {
                         participants: [{ name: formData.selectedOwner }],
                         description: `Follow up with ${formData.selectedOwner} regarding Unit ${inventory.unitNo}`,
                         details: { agenda: `${formData.nextActionType} to discuss ${formData.result}`, formSource: 'InventoryFeedbackForm' }
-                    }).catch(e => console.warn("Failed to log follow-up", e));
+                    }, { idempotencyKey: activityKeyMapRef.current[followupSlot] })
+                        .then(() => { delete activityKeyMapRef.current[followupSlot]; })
+                        .catch(e => console.warn("Failed to log follow-up", e));
                 }
 
                 Alert.alert("Success", "Feedback and automated activities recorded", [

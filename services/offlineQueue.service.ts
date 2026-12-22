@@ -135,9 +135,9 @@ function sanitizePhotoEvidenceList(arr: any): Array<{ category?: string; url: st
  * Minimize offline mutation payload to exclude sensitive PII (phones/emails), tokens,
  * binary blobs, and bulky nested entity trees before persisting locally.
  *
- * NOTE: Server-side X-Idempotency-Key enforcement is verified on POST /api/bookings/:id/payments,
- * but POST /api/activities currently does NOT deduplicate X-Idempotency-Key server-side.
- * Client key reuse + single-flight lock prevent mobile duplicate submits cleanly.
+ * Server-side X-Idempotency-Key enforcement is active on POST /api/activities
+ * (actor-scoped partial unique index) and POST /api/bookings/:id/payments.
+ * Client key reuse + single-flight lock + server deduplication prevent duplicates across retries/restarts.
  */
 export function minimizeOfflinePayload(raw: Record<string, any>, url?: string): Record<string, any> {
   if (!raw || typeof raw !== 'object') return {};
@@ -200,11 +200,13 @@ export function minimizeOfflinePayload(raw: Record<string, any>, url?: string): 
   if (raw.subject !== undefined) safe.subject = String(raw.subject).slice(0, 160);
   if (raw.entityType !== undefined) safe.entityType = String(raw.entityType).slice(0, 40);
   if (raw.entityId !== undefined) safe.entityId = String(raw.entityId).slice(0, 80);
+  if (raw.priority !== undefined) safe.priority = String(raw.priority).slice(0, 30);
   if (raw.status !== undefined) safe.status = String(raw.status).slice(0, 40);
   if (raw.dueDate !== undefined) safe.dueDate = raw.dueDate;
   if (raw.dueTime !== undefined) safe.dueTime = raw.dueTime;
   if (raw.completedAt !== undefined) safe.completedAt = raw.completedAt;
   if (raw.completionResult !== undefined) safe.completionResult = String(raw.completionResult).slice(0, 120);
+  if (typeof raw.isRentalBatch === 'boolean') safe.isRentalBatch = raw.isRentalBatch;
 
   if (Array.isArray(raw.relatedTo)) {
     safe.relatedTo = raw.relatedTo
@@ -1151,6 +1153,11 @@ export async function flushOfflineQueue(): Promise<OfflineFlushSummary> {
     for (let i = 0; i < queue.length; i += 1) {
       const item = { ...queue[i] };
 
+      // Recover any item left in 'syncing' after an interrupted app process while keeping its exact idempotencyKey
+      if (item.status === 'syncing') {
+        item.status = 'pending';
+      }
+
       if (item.status !== 'pending' || abortedForAuth) {
         retained.push(item);
         continue;
@@ -1180,11 +1187,42 @@ export async function flushOfflineQueue(): Promise<OfflineFlushSummary> {
         });
       } catch (err: any) {
         const status = err?.response?.status as number | undefined;
+        const respData = err?.response?.data;
         const msg =
-          err?.response?.data?.message ||
-          err?.response?.data?.error ||
+          respData?.message ||
+          respData?.error ||
           err?.message ||
           'Sync failed';
+
+        if (
+          status === 503 &&
+          respData?.activityCommitted === true &&
+          (respData?.data?._id || respData?.data?.id)
+        ) {
+          const committedId = String(respData.data._id || respData.data.id);
+          let verifiedReplay = false;
+          try {
+            const verifyRes = await api.request({
+              method: item.method,
+              url: item.url,
+              data: item.payload,
+              headers: {
+                'X-Idempotency-Key': item.idempotencyKey,
+              },
+            });
+            verifiedReplay = Boolean(verifyRes?.data?.idempotentReplay || verifyRes?.data?.success);
+          } catch {
+            // Backend already returned activityCommitted: true with the persisted Activity ID
+          }
+          synced += 1;
+          recordEvent('warn', 'offline', 'Reconciled committed activity from 503 partial failure', {
+            url: item.url,
+            activityId: committedId,
+            code: respData?.code || 'SIDE_EFFECT_RETRY_ENQUEUE_FAILED',
+            verifiedReplay,
+          });
+          continue;
+        }
 
         if (status === 401) {
           abortedForAuth = true;
@@ -1206,7 +1244,7 @@ export async function flushOfflineQueue(): Promise<OfflineFlushSummary> {
           continue;
         }
 
-        if (status && status >= 400 && status < 500) {
+        if (status && status >= 400 && status < 500 && status !== 429 && status !== 408) {
           item.status = 'failed';
           item.httpStatus = status;
           item.lastError = String(msg).slice(0, 160);

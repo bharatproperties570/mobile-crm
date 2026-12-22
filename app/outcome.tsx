@@ -10,13 +10,17 @@ import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Audio } from 'expo-av';
 import api from "@/services/api";
-import { getActivityById } from "@/services/activities.service";
+import {
+    extractCommittedActivity,
+    getActivityById,
+    isActivityCommittedPartialError,
+} from "@/services/activities.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
 import { getAuthorizedFolder, requestFolderPermission, findLatestRecording } from "@/services/storage.service";
 import jarvisService from "@/services/jarvis.service";
-import { createIdempotencyKey, enqueueOfflineMutation } from "@/services/offlineQueue.service";
+import { createIdempotencyKey, enqueueOfflineMutation, isNetworkOfflineError } from "@/services/offlineQueue.service";
 import { reportError } from "@/services/observability.service";
 
 // Standard Outcome Data (Fallback)
@@ -418,6 +422,7 @@ export default function OutcomeScreen() {
             };
 
             let savedActivity;
+            let partialCommit = false;
             if (!activeIdempotencyKeyRef.current) {
                 activeIdempotencyKeyRef.current = createIdempotencyKey('outcome');
             }
@@ -436,27 +441,42 @@ export default function OutcomeScreen() {
                 }
                 activeIdempotencyKeyRef.current = null;
             } catch (saveErr: any) {
-                const isOfflineError =
-                    saveErr?.code === 'ECONNABORTED' ||
-                    (!saveErr?.response?.status && Boolean(saveErr?.request));
-                if (isOfflineError) {
-                    await enqueueOfflineMutation({
-                        method: id === 'new' ? 'POST' : 'PUT',
-                        url: id === 'new' ? '/activities' : `/activities/${id}`,
-                        payload,
-                        idempotencyKey,
-                        entityLabel: payload.subject || 'Activity Outcome',
-                    });
+                if (id === 'new' && isActivityCommittedPartialError(saveErr)) {
+                    let reconciledActivity = extractCommittedActivity(saveErr);
+                    try {
+                        const verifyRes = await api.post("/activities", payload, {
+                            headers: { 'X-Idempotency-Key': idempotencyKey },
+                        });
+                        reconciledActivity = verifyRes?.data?.data || verifyRes?.data || reconciledActivity;
+                    } catch {
+                        // Server already returned activityCommitted: true with the committed Activity payload
+                    }
+                    savedActivity = reconciledActivity;
+                    partialCommit = true;
                     activeIdempotencyKeyRef.current = null;
-                    Alert.alert(
-                        "Saved Offline",
-                        "No network connection. Your outcome has been safely queued and will sync automatically when online.",
-                        [{ text: "OK", onPress: () => router.back() }]
-                    );
-                    return;
+                } else {
+                    const isOfflineError =
+                        isNetworkOfflineError(saveErr) ||
+                        (!saveErr?.response?.status && Boolean(saveErr?.request));
+                    if (isOfflineError) {
+                        await enqueueOfflineMutation({
+                            method: id === 'new' ? 'POST' : 'PUT',
+                            url: id === 'new' ? '/activities' : `/activities/${id}`,
+                            payload,
+                            idempotencyKey,
+                            entityLabel: payload.subject || 'Activity Outcome',
+                        });
+                        activeIdempotencyKeyRef.current = null;
+                        Alert.alert(
+                            "Saved Offline",
+                            "No network connection. Your outcome has been safely queued and will sync automatically when online.",
+                            [{ text: "OK", onPress: () => router.back() }]
+                        );
+                        return;
+                    }
+                    reportError('ui', saveErr, { screen: 'outcome', action: 'save' });
+                    throw saveErr;
                 }
-                reportError('ui', saveErr, { screen: 'outcome', action: 'save' });
-                throw saveErr;
             }
 
             // ── Stage Engine: backend rules-driven stage update ─────────────────
@@ -481,9 +501,13 @@ export default function OutcomeScreen() {
             }
             // ────────────────────────────────────────────────────────────────────
 
-            Alert.alert("Success", "Outcome logged successfully", [
-                { text: "Done", onPress: () => router.back() }
-            ]);
+            Alert.alert(
+                partialCommit ? "Outcome Saved" : "Success",
+                partialCommit
+                    ? "Your outcome was saved, though background notifications were deferred by the server."
+                    : "Outcome logged successfully",
+                [{ text: "Done", onPress: () => router.back() }]
+            );
         } catch (e) {
             Alert.alert("Error", "Failed to save outcome");
         } finally {
