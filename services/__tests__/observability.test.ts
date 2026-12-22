@@ -61,5 +61,17 @@ describe('Observability & Redaction Service (M13)', () => {
     expect(JSON.stringify(snapshot)).not.toContain('abc.def');
     expect(snapshot.summary.errorEvents).toBe(1);
     expect(sanitizeUrlPath('/a/b?token=1')).toBe('/a/b');
+    expect(sanitizeUrlPath('https://user:supersecret@api.bharatproperties.co/api?a=1#frag')).toBe(
+      'https://[REDACTED]@api.bharatproperties.co/api'
+    );
+  });
+
+  it('strips embedded credentials and fragments when sanitizing arbitrary URLs', () => {
+    const cleaned = redactSensitiveText('Failed connecting to https://alice:s3cr3tPass@example.com/path#access_token=abc');
+    expect(cleaned).not.toContain('s3cr3tPass');
+    expect(cleaned).not.toContain('alice');
+    expect(sanitizeUrlPath('https://token123@example.com/v1#secretHash')).toBe(
+      'https://[REDACTED]@example.com/v1'
+    );
   });
 });

@@ -15,7 +15,7 @@
 ## 2. Automated Verification Gates (Run Before Release)
 - [ ] `npm ci` (clean deterministic install from `package-lock.json` + `patch-package`)
 - [ ] `npx tsc --noEmit` (must exit `0` with `0` errors)
-- [ ] `npm test -- --no-cache --runInBand` (all 15 suites / 62 tests must pass)
+- [ ] `npm test -- --no-cache --runInBand` (all 15 suites / 69 tests must pass)
 - [ ] `git diff --check` (no trailing whitespace or merge conflict markers)
 - [ ] `npx expo-doctor` (verify zero duplicate native dependencies; only upstream Hermes V1 notice and SDK 56 minor package version advisory remain)
 - [ ] Verify `.quarantine/` contains only archived legacy scripts and is not imported anywhere
@@ -23,7 +23,7 @@
 ## 3. Security & Credential Sign-Off (Mandatory External Actions)
 - [ ] **Rotate MongoDB Atlas Password / Connection Credentials**: Legacy credential/scratch artifacts (`test_db_lookups.js`, etc.) are removed from this reconciliation branch (`HEAD`), but Git history prior to this branch still contains historical references. Rotate DB user credentials in MongoDB Atlas and backend `.env`.
 - [ ] **Restrict Google Maps API Key**: Restrict the Android Maps key configured in `app.json` (`expo.android.config.googleMaps.apiKey`) in Google Cloud Console by Android package (`com.bharatproperties.crm`) and the EAS production keystore SHA-1 fingerprint.
-- [ ] **Verify Fail-Closed Production Config**: Confirm `EXPO_PUBLIC_API_BASE_URL=https://api.bharatproperties.co/api` is present in `eas.json` `build.production.env` (`services/api.ts` throws on `!__DEV__` if missing and blocks dynamic switching to `localhost`, LAN IPs, or `.loca.lt`).
+- [ ] **Verify Fail-Closed Production Config**: Confirm `EXPO_PUBLIC_API_BASE_URL=https://api.bharatproperties.co/api` is present in `eas.json` `build.production.env` (`services/api.ts` rejects missing env or unapproved hosts/ports/paths/credentials on startup and request interceptors, with `maxRedirects: 0`).
 - [ ] **Confirm Signing Keystore**: Validate production Android keystore via `eas credentials --platform android`.
 
 ## 4. Build Format Note (Google Play vs Internal APK)

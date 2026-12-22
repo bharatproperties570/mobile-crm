@@ -12,7 +12,28 @@ export const SECURE_MUTATION_KEY_PREFIX = 'offline_mut_';
 export const MAX_OFFLINE_QUEUE_SIZE = 25;
 export const MAX_OFFLINE_ATTEMPTS = 5;
 export const OFFLINE_QUEUE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const SECURE_ITEM_SOFT_LIMIT_BYTES = 1900;
+export const SECURE_ITEM_SOFT_LIMIT_BYTES = 1800;
+export const MAX_CHUNKS_PER_SECURE_ITEM = 8;
+export const MAX_PROTECTED_ITEM_BYTES = SECURE_ITEM_SOFT_LIMIT_BYTES * MAX_CHUNKS_PER_SECURE_ITEM;
+
+export interface OfflineMigrationStatus {
+  status: 'idle' | 'ok' | 'blocked';
+  migratedCount: number;
+  capacityExceeded: boolean;
+  unmigratedKeys: string[];
+  error?: string;
+}
+
+let lastMigrationStatus: OfflineMigrationStatus = {
+  status: 'idle',
+  migratedCount: 0,
+  capacityExceeded: false,
+  unmigratedKeys: [],
+};
+
+export function getLastOfflineMigrationStatus(): OfflineMigrationStatus {
+  return { ...lastMigrationStatus, unmigratedKeys: [...lastMigrationStatus.unmigratedKeys] };
+}
 
 export type OfflineMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type OfflineMutationStatus = 'pending' | 'syncing' | 'conflict' | 'failed';
@@ -215,9 +236,102 @@ function sanitizeMutationKeyId(id: string): string {
   return String(id).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
 }
 
+interface SecureChunkManifest {
+  __chunked: true;
+  chunks: number;
+  totalLength: number;
+}
+
+function parseChunkManifest(raw: string | null): SecureChunkManifest | null {
+  if (!raw || !raw.startsWith('{"__chunked":true')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      parsed.__chunked === true &&
+      typeof parsed.chunks === 'number' &&
+      parsed.chunks > 0 &&
+      Number.isInteger(parsed.chunks)
+    ) {
+      return parsed as SecureChunkManifest;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function readProtectedValue(baseKey: string): Promise<string | null> {
+  const raw = await storage.getItem(baseKey);
+  if (!raw) return null;
+  const manifest = parseChunkManifest(raw);
+  if (!manifest) return raw;
+
+  const parts: string[] = [];
+  for (let i = 0; i < manifest.chunks; i += 1) {
+    const part = await storage.getItem(`${baseKey}_c${i}`);
+    if (typeof part !== 'string') {
+      throw new Error(`Protected offline queue entry "${baseKey}" is missing chunk ${i}`);
+    }
+    parts.push(part);
+  }
+  return parts.join('');
+}
+
+async function deleteProtectedValue(baseKey: string): Promise<void> {
+  const raw = await storage.getItem(baseKey).catch(() => null);
+  const manifest = parseChunkManifest(raw);
+  if (manifest) {
+    for (let i = 0; i < manifest.chunks; i += 1) {
+      await storage.deleteItem(`${baseKey}_c${i}`).catch(() => {});
+    }
+  }
+  await storage.deleteItem(baseKey);
+}
+
+async function writeProtectedValue(baseKey: string, value: string, maxChunks = MAX_CHUNKS_PER_SECURE_ITEM): Promise<void> {
+  const priorRaw = await storage.getItem(baseKey).catch(() => null);
+  const priorManifest = parseChunkManifest(priorRaw);
+
+  if (value.length <= SECURE_ITEM_SOFT_LIMIT_BYTES) {
+    await storage.setItem(baseKey, value);
+    if (priorManifest) {
+      for (let i = 0; i < priorManifest.chunks; i += 1) {
+        await storage.deleteItem(`${baseKey}_c${i}`).catch(() => {});
+      }
+    }
+    return;
+  }
+
+  const chunkCount = Math.ceil(value.length / SECURE_ITEM_SOFT_LIMIT_BYTES);
+  if (chunkCount > maxChunks) {
+    throw new Error(
+      `Offline mutation exceeds protected SecureStore limit (${maxChunks * SECURE_ITEM_SOFT_LIMIT_BYTES} bytes). Shorten notes and retry.`
+    );
+  }
+
+  for (let i = 0; i < chunkCount; i += 1) {
+    const slice = value.slice(i * SECURE_ITEM_SOFT_LIMIT_BYTES, (i + 1) * SECURE_ITEM_SOFT_LIMIT_BYTES);
+    await storage.setItem(`${baseKey}_c${i}`, slice);
+  }
+
+  const manifest: SecureChunkManifest = {
+    __chunked: true,
+    chunks: chunkCount,
+    totalLength: value.length,
+  };
+  await storage.setItem(baseKey, JSON.stringify(manifest));
+
+  if (priorManifest && priorManifest.chunks > chunkCount) {
+    for (let i = chunkCount; i < priorManifest.chunks; i += 1) {
+      await storage.deleteItem(`${baseKey}_c${i}`).catch(() => {});
+    }
+  }
+}
+
 async function readProtectedIndex(): Promise<string[]> {
   try {
-    const raw = await storage.getItem(SECURE_QUEUE_INDEX_KEY);
+    const raw = await readProtectedValue(SECURE_QUEUE_INDEX_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.map(String) : [];
@@ -226,9 +340,93 @@ async function readProtectedIndex(): Promise<string[]> {
   }
 }
 
+function parseLegacyQueueRecords(
+  legacyRaw: string,
+  legacyKey: string
+): { empty: boolean; records: QueuedMutation[] } {
+  let legacyParsed: unknown;
+  try {
+    legacyParsed = JSON.parse(legacyRaw);
+  } catch {
+    throw new Error(`Legacy offline queue "${legacyKey}" contains corrupt JSON`);
+  }
+  if (!Array.isArray(legacyParsed)) {
+    throw new Error(`Legacy offline queue "${legacyKey}" has unexpected non-array format`);
+  }
+  if (legacyParsed.length === 0) {
+    return { empty: true, records: [] };
+  }
+
+  const records: QueuedMutation[] = [];
+  for (let idx = 0; idx < legacyParsed.length; idx += 1) {
+    const rawItem: any = legacyParsed[idx];
+    if (!rawItem || typeof rawItem !== 'object' || !rawItem.idempotencyKey) {
+      throw new Error(`Legacy offline queue "${legacyKey}" contains invalid record at index ${idx}`);
+    }
+    const resolvedUrl = String(rawItem.url || rawItem.endpoint || '').trim();
+    if (!resolvedUrl) {
+      throw new Error(`Legacy offline queue "${legacyKey}" contains record without endpoint at index ${idx}`);
+    }
+    const rawStatus = rawItem.status === 'error' ? 'failed' : rawItem.status;
+    const normalizedStatus: OfflineMutationStatus =
+      rawStatus === 'conflict' || rawStatus === 'failed' || rawStatus === 'syncing'
+        ? rawStatus
+        : 'pending';
+    const normalized: QueuedMutation = {
+      ...rawItem,
+      id: sanitizeMutationKeyId(rawItem.id || `mut_${Date.now()}_${idx}`),
+      url: resolvedUrl,
+      method: (rawItem.method || 'POST') as OfflineMutationMethod,
+      payload: minimizeOfflinePayload(rawItem.payload || {}, resolvedUrl),
+      actionType: rawItem.actionType ? String(rawItem.actionType).slice(0, 60) : undefined,
+      entityLabel: rawItem.entityLabel ? String(rawItem.entityLabel).slice(0, 120) : undefined,
+      createdAt: rawItem.createdAt || rawItem.capturedAt || new Date().toISOString(),
+      attempts: Number(rawItem.attempts ?? rawItem.retryCount ?? 0) || 0,
+      status: normalizedStatus,
+    };
+    if (isWithinRetention(normalized)) {
+      records.push(normalized);
+    }
+  }
+
+  return { empty: false, records };
+}
+
+function mergeWithNonDestructiveCapacityPolicy(allItems: QueuedMutation[]): {
+  retained: QueuedMutation[];
+  capacityExceeded: boolean;
+} {
+  if (allItems.length <= MAX_OFFLINE_QUEUE_SIZE) {
+    return { retained: allItems, capacityExceeded: false };
+  }
+
+  const pendingItems = allItems.filter((q) => q.status === 'pending' || q.status === 'syncing');
+  const conflictItems = allItems.filter((q) => q.status === 'conflict');
+  const failedItems = allItems.filter((q) => q.status === 'failed');
+
+  if (pendingItems.length > MAX_OFFLINE_QUEUE_SIZE) {
+    // Never discard any pending mutation during migration; prune resolved items and retain all pending
+    return { retained: pendingItems, capacityExceeded: true };
+  }
+
+  const remainingSlots = MAX_OFFLINE_QUEUE_SIZE - pendingItems.length;
+  const keptConflicts = conflictItems.slice(-remainingSlots);
+  const slotsAfterConflicts = Math.max(0, remainingSlots - keptConflicts.length);
+  const keptFailed = failedItems.slice(-slotsAfterConflicts);
+  const keepKeys = new Set([
+    ...pendingItems.map((i) => i.idempotencyKey),
+    ...keptConflicts.map((i) => i.idempotencyKey),
+    ...keptFailed.map((i) => i.idempotencyKey),
+  ]);
+
+  return {
+    retained: allItems.filter((i) => keepKeys.has(i.idempotencyKey)),
+    capacityExceeded: false,
+  };
+}
+
 async function readQueueUnsafe(): Promise<QueuedMutation[]> {
   const itemsByKey = new Map<string, QueuedMutation>();
-  let migratedFromLegacy = false;
 
   // 1. Read protected SecureStore entries
   const indexIds = await readProtectedIndex();
@@ -236,7 +434,7 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
     const safeId = sanitizeMutationKeyId(rawId);
     if (!safeId) continue;
     try {
-      const itemRaw = await storage.getItem(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`);
+      const itemRaw = await readProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`);
       if (!itemRaw) continue;
       const item = JSON.parse(itemRaw) as QueuedMutation;
       if (item && item.idempotencyKey && isWithinRetention(item)) {
@@ -247,134 +445,161 @@ async function readQueueUnsafe(): Promise<QueuedMutation[]> {
     }
   }
 
-  // 2. Seamlessly absorb & migrate any legacy AsyncStorage queue/outbox items without data loss
-  let migratedRentalOutbox = false;
+  // 2. Absorb & migrate any legacy AsyncStorage queue/outbox items with zero data loss
+  const legacyKeysWithData: string[] = [];
+  const emptyLegacyKeys: string[] = [];
+  let newlyAddedLegacy = 0;
+
   for (const legacyKey of [OFFLINE_QUEUE_STORAGE_KEY, LEGACY_RENTAL_OUTBOX_STORAGE_KEY]) {
+    const legacyRaw = await AsyncStorage.getItem(legacyKey);
+    if (!legacyRaw) continue;
+
     try {
-      const legacyRaw = await AsyncStorage.getItem(legacyKey);
-      if (legacyRaw) {
-        const legacyParsed = JSON.parse(legacyRaw);
-        if (Array.isArray(legacyParsed) && legacyParsed.length > 0) {
-          for (const rawItem of legacyParsed) {
-            if (!rawItem || !rawItem.idempotencyKey) continue;
-            const resolvedUrl = String(rawItem.url || rawItem.endpoint || '').trim();
-            if (!resolvedUrl) continue;
-            const rawStatus = rawItem.status === 'error' ? 'failed' : rawItem.status;
-            const normalizedStatus: OfflineMutationStatus =
-              rawStatus === 'conflict' || rawStatus === 'failed' || rawStatus === 'syncing'
-                ? rawStatus
-                : 'pending';
-            const normalized: QueuedMutation = {
-              ...rawItem,
-              id: sanitizeMutationKeyId(rawItem.id || `mut_${Date.now()}`),
-              url: resolvedUrl,
-              method: (rawItem.method || 'POST') as OfflineMutationMethod,
-              payload: minimizeOfflinePayload(rawItem.payload || {}, resolvedUrl),
-              actionType: rawItem.actionType ? String(rawItem.actionType).slice(0, 60) : undefined,
-              entityLabel: rawItem.entityLabel ? String(rawItem.entityLabel).slice(0, 120) : undefined,
-              createdAt: rawItem.createdAt || rawItem.capturedAt || new Date().toISOString(),
-              attempts: Number(rawItem.attempts ?? rawItem.retryCount ?? 0) || 0,
-              status: normalizedStatus,
-            };
-            if (isWithinRetention(normalized) && !itemsByKey.has(normalized.idempotencyKey)) {
-              itemsByKey.set(normalized.idempotencyKey, normalized);
-            }
-          }
-          if (legacyKey === OFFLINE_QUEUE_STORAGE_KEY) {
-            migratedFromLegacy = true;
-          } else {
-            migratedRentalOutbox = true;
-          }
-        } else {
-          await AsyncStorage.removeItem(legacyKey);
+      const parsed = parseLegacyQueueRecords(legacyRaw, legacyKey);
+      if (parsed.empty) {
+        emptyLegacyKeys.push(legacyKey);
+        continue;
+      }
+      legacyKeysWithData.push(legacyKey);
+      for (const normalized of parsed.records) {
+        if (!itemsByKey.has(normalized.idempotencyKey)) {
+          itemsByKey.set(normalized.idempotencyKey, normalized);
+          newlyAddedLegacy += 1;
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      const msg = err?.message || `Failed to migrate legacy queue "${legacyKey}"`;
+      lastMigrationStatus = {
+        status: 'blocked',
+        migratedCount: 0,
+        capacityExceeded: false,
+        unmigratedKeys: [legacyKey],
+        error: msg,
+      };
       reportError('offline', err, { action: 'migrate_legacy_queue', legacyKey });
+      throw new Error(`Offline queue migration failed: ${msg}`);
     }
   }
 
-  const queue = Array.from(itemsByKey.values()).slice(-MAX_OFFLINE_QUEUE_SIZE);
-  if (migratedFromLegacy || migratedRentalOutbox) {
-    const persisted = await writeProtectedQueueUnsafe(queue, indexIds);
-    if (persisted) {
-      if (migratedFromLegacy) {
-        await AsyncStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY).catch(() => {});
-      }
-      if (migratedRentalOutbox) {
-        await AsyncStorage.removeItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY).catch(() => {});
-      }
+  if (legacyKeysWithData.length === 0) {
+    for (const emptyKey of emptyLegacyKeys) {
+      await AsyncStorage.removeItem(emptyKey).catch(() => {});
     }
+    return Array.from(itemsByKey.values());
   }
 
-  return queue;
+  const allItems = Array.from(itemsByKey.values());
+  const { retained, capacityExceeded } = mergeWithNonDestructiveCapacityPolicy(allItems);
+
+  if (capacityExceeded) {
+    recordEvent('warn', 'offline', 'Migrated offline queue exceeds configured pending capacity limit', {
+      pendingCount: retained.length,
+      maxCapacity: MAX_OFFLINE_QUEUE_SIZE,
+    });
+  }
+
+  try {
+    await writeProtectedQueueUnsafe(retained, indexIds);
+    const verifiedIndex = await readProtectedIndex();
+    if (retained.length > 0 && verifiedIndex.length !== retained.length) {
+      throw new Error('SecureStore readback verification failed after migration write');
+    }
+  } catch (err: any) {
+    const msg = err?.message || 'SecureStore persistence failed during migration';
+    lastMigrationStatus = {
+      status: 'blocked',
+      migratedCount: 0,
+      capacityExceeded,
+      unmigratedKeys: [...legacyKeysWithData],
+      error: msg,
+    };
+    reportError('offline', err, { action: 'persist_migrated_queue' });
+    // Legacy AsyncStorage sources remain untouched when persistence fails
+    throw new Error(`Offline queue migration failed: ${msg}`);
+  }
+
+  // Only remove legacy AsyncStorage keys after every retained item is committed in SecureStore
+  for (const doneKey of [...legacyKeysWithData, ...emptyLegacyKeys]) {
+    await AsyncStorage.removeItem(doneKey);
+  }
+
+  lastMigrationStatus = {
+    status: 'ok',
+    migratedCount: newlyAddedLegacy,
+    capacityExceeded,
+    unmigratedKeys: [],
+  };
+
+  return retained;
 }
 
 async function writeProtectedQueueUnsafe(
   queue: QueuedMutation[],
   previousIndexIds?: string[]
-): Promise<boolean> {
-  try {
-    const priorIds = previousIndexIds || (await readProtectedIndex());
-    const nextIds: string[] = [];
-    const fallbackItems: QueuedMutation[] = [];
+): Promise<void> {
+  const priorIds = previousIndexIds || (await readProtectedIndex());
+  const nextIds: string[] = [];
+  const preparedEntries: Array<{ safeId: string; serialized: string }> = [];
 
-    for (const item of queue) {
-      const safeId = sanitizeMutationKeyId(item.id);
-      const compactItem: QueuedMutation = {
-        ...item,
-        id: safeId,
-        payload: minimizeOfflinePayload(item.payload || {}, item.url),
-        entityLabel: item.entityLabel ? String(item.entityLabel).slice(0, 120) : undefined,
-        lastError: item.lastError ? String(item.lastError).slice(0, 160) : undefined,
-      };
+  // Phase 1: Compact and validate EVERY item fits within bounded chunked SecureStore limits before writing
+  for (const item of queue) {
+    const safeId = sanitizeMutationKeyId(item.id);
+    const compactItem: QueuedMutation = {
+      ...item,
+      id: safeId,
+      payload: minimizeOfflinePayload(item.payload || {}, item.url),
+      entityLabel: item.entityLabel ? String(item.entityLabel).slice(0, 120) : undefined,
+      lastError: item.lastError ? String(item.lastError).slice(0, 160) : undefined,
+    };
 
-      let serialized = JSON.stringify(compactItem);
-      if (serialized.length > SECURE_ITEM_SOFT_LIMIT_BYTES) {
-        if (compactItem.payload?.details?.clientFeedback) {
-          compactItem.payload.details.clientFeedback = compactItem.payload.details.clientFeedback.slice(0, 180);
-        }
-        if (compactItem.payload?.remarks) {
-          compactItem.payload.remarks = String(compactItem.payload.remarks).slice(0, 150);
-        }
-        if (compactItem.payload?.repairDetails) {
-          compactItem.payload.repairDetails = String(compactItem.payload.repairDetails).slice(0, 150);
-        }
-        serialized = JSON.stringify(compactItem);
+    let serialized = JSON.stringify(compactItem);
+    if (serialized.length > SECURE_ITEM_SOFT_LIMIT_BYTES) {
+      if (compactItem.payload?.details?.clientFeedback) {
+        compactItem.payload.details.clientFeedback = compactItem.payload.details.clientFeedback.slice(0, 180);
       }
-
-      if (serialized.length <= SECURE_ITEM_SOFT_LIMIT_BYTES) {
-        await storage.setItem(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`, serialized);
-        nextIds.push(safeId);
-      } else {
-        // Fallback only if oversized even after minimization
-        fallbackItems.push(compactItem);
+      if (compactItem.payload?.remarks) {
+        compactItem.payload.remarks = String(compactItem.payload.remarks).slice(0, 150);
       }
-    }
-
-    if (nextIds.length === 0) {
-      await storage.deleteItem(SECURE_QUEUE_INDEX_KEY);
-    } else {
-      await storage.setItem(SECURE_QUEUE_INDEX_KEY, JSON.stringify(nextIds));
-    }
-
-    const nextSet = new Set(nextIds);
-    for (const oldId of priorIds) {
-      const safeOld = sanitizeMutationKeyId(oldId);
-      if (safeOld && !nextSet.has(safeOld)) {
-        await storage.deleteItem(`${SECURE_MUTATION_KEY_PREFIX}${safeOld}`);
+      if (compactItem.payload?.repairDetails) {
+        compactItem.payload.repairDetails = String(compactItem.payload.repairDetails).slice(0, 150);
       }
+      serialized = JSON.stringify(compactItem);
     }
 
-    if (fallbackItems.length > 0) {
-      await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(fallbackItems));
-    } else {
-      await AsyncStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY).catch(() => {});
+    if (serialized.length > MAX_PROTECTED_ITEM_BYTES) {
+      throw new Error(
+        `Offline mutation payload exceeds protected SecureStore limit (${MAX_PROTECTED_ITEM_BYTES} bytes). Plaintext AsyncStorage fallback is disabled.`
+      );
     }
-    return true;
-  } catch (err) {
-    reportError('offline', err, { action: 'save_offline_queue' });
-    return false;
+
+    preparedEntries.push({ safeId, serialized });
+    nextIds.push(safeId);
+  }
+
+  const indexSerialized = JSON.stringify(nextIds);
+  const maxIndexChunks = Math.max(MAX_CHUNKS_PER_SECURE_ITEM, 16);
+  if (nextIds.length > 0 && indexSerialized.length > maxIndexChunks * SECURE_ITEM_SOFT_LIMIT_BYTES) {
+    throw new Error('Offline queue index exceeds protected SecureStore limit');
+  }
+
+  // Phase 2: Commit entries & chunked SecureStore payloads; never write sensitive mutations to AsyncStorage
+  for (const entry of preparedEntries) {
+    await writeProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${entry.safeId}`, entry.serialized);
+  }
+
+  if (nextIds.length === 0) {
+    await deleteProtectedValue(SECURE_QUEUE_INDEX_KEY);
+  } else {
+    await writeProtectedValue(SECURE_QUEUE_INDEX_KEY, indexSerialized, maxIndexChunks);
+  }
+
+  // Phase 3: Delete orphaned SecureStore item keys only after new index succeeds
+  const nextSet = new Set(nextIds);
+  for (const oldId of priorIds) {
+    const safeOld = sanitizeMutationKeyId(oldId);
+    if (safeOld && !nextSet.has(safeOld)) {
+      await deleteProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${safeOld}`).catch(() => {});
+    }
   }
 }
 
@@ -426,10 +651,7 @@ export async function enqueueOfflineMutation(input: {
     };
 
     const nextQueue = [...queue, item];
-    const ok = await writeProtectedQueueUnsafe(nextQueue);
-    if (!ok) {
-      throw new Error('Failed to persist offline mutation safely');
-    }
+    await writeProtectedQueueUnsafe(nextQueue);
 
     recordEvent('info', 'offline', 'Enqueued offline CRM mutation', {
       method: item.method,
@@ -461,12 +683,18 @@ export async function clearOfflineQueue(): Promise<void> {
     for (const rawId of priorIds) {
       const safeId = sanitizeMutationKeyId(rawId);
       if (safeId) {
-        await storage.deleteItem(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`);
+        await deleteProtectedValue(`${SECURE_MUTATION_KEY_PREFIX}${safeId}`).catch(() => {});
       }
     }
-    await storage.deleteItem(SECURE_QUEUE_INDEX_KEY);
+    await deleteProtectedValue(SECURE_QUEUE_INDEX_KEY).catch(() => {});
     await AsyncStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY).catch(() => {});
     await AsyncStorage.removeItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY).catch(() => {});
+    lastMigrationStatus = {
+      status: 'idle',
+      migratedCount: 0,
+      capacityExceeded: false,
+      unmigratedKeys: [],
+    };
   });
 }
 

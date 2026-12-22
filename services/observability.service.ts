@@ -54,8 +54,9 @@ export function redactSensitiveText(input: string): string {
   let result = input;
   // Redact Bearer tokens
   result = result.replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]');
-  // Redact MongoDB SRV / credential URIs
+  // Redact MongoDB SRV / credential URIs and HTTP(S) embedded URL credentials
   result = result.replace(/mongodb(\+srv)?:\/\/[^/\s]+/gi, 'mongodb$1://[REDACTED]');
+  result = result.replace(/([a-zA-Z][a-zA-Z\d+\-.]*:\/\/)[^/\s@]+@/g, '$1[REDACTED]@');
   // Redact AWS presigned / token query parameters
   result = result.replace(
     /([?&])(X-Amz-[^=]+|AWSAccessKeyId|Signature|Expires|token|refreshToken|accessToken|authToken|key|apiKey|password)=([^&\s]+)/gi,
@@ -107,7 +108,7 @@ export function sanitizeContext(
  */
 export function sanitizeUrlPath(url?: string): string {
   if (!url) return '/';
-  const [pathOnly] = String(url).split('?');
+  const [pathOnly] = String(url).split(/[?#]/);
   return redactSensitiveText(pathOnly || '/');
 }
 

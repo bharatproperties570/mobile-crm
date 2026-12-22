@@ -6,12 +6,14 @@ import {
   clearOfflineQueue,
   enqueueOfflineMutation,
   flushOfflineQueue,
+  getLastOfflineMigrationStatus,
   getOfflineQueue,
   LEGACY_RENTAL_OUTBOX_STORAGE_KEY,
   MAX_OFFLINE_QUEUE_SIZE,
   minimizeOfflinePayload,
   OFFLINE_QUEUE_RETENTION_MS,
   OFFLINE_QUEUE_STORAGE_KEY,
+  SECURE_ITEM_SOFT_LIMIT_BYTES,
   SECURE_MUTATION_KEY_PREFIX,
   SECURE_QUEUE_INDEX_KEY,
 } from '../offlineQueue.service';
@@ -295,5 +297,195 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
     expect(cleaned.tenancyId).toBe('ten-100');
     expect(cleaned.meterReadings).toEqual({ electricityReadingKwh: 240 });
     expect(cleaned.photos).toEqual([{ category: 'Kitchen', url: 'https://cdn.example.com/ok.jpg' }]);
+  });
+
+  it('splits oversized mutations into bounded SecureStore chunks and NEVER writes plaintext AsyncStorage fallback', async () => {
+    const rooms = Array.from({ length: 12 }, (_, idx) => ({
+      roomName: `Bedroom-${idx + 1}`,
+      wallsCondition: 'Minor repaint needed near window frame along south elevation',
+      flooringNotes: 'Verified marble polish intact across corner skirting',
+      fixturesStatus: 'All switches and sockets tested under load',
+    }));
+
+    const item = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/rental/handovers/move-in',
+      idempotencyKey: 'oversized-handover-1',
+      entityLabel: 'Big Move-In Handover',
+      payload: {
+        tenancyId: 'ten-big-1',
+        roomChecklist: rooms,
+      },
+    });
+
+    // Serialized payload exceeds single-item SecureStore limit, so it must be chunked cleanly
+    expect(JSON.stringify(item).length).toBeGreaterThan(SECURE_ITEM_SOFT_LIMIT_BYTES);
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(`${SECURE_MUTATION_KEY_PREFIX}${item.id}_c0`)).not.toBeNull();
+
+    const loaded = await getOfflineQueue();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].idempotencyKey).toBe('oversized-handover-1');
+    expect(loaded[0].payload.roomChecklist).toHaveLength(12);
+
+    // Logout must delete manifest, chunks, index, and any legacy AsyncStorage keys
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, '[{"stale":1}]');
+    await AsyncStorage.setItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY, '[{"stale":2}]');
+    await clearOfflineQueue();
+    expect(await SecureStore.getItemAsync(SECURE_QUEUE_INDEX_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(`${SECURE_MUTATION_KEY_PREFIX}${item.id}`)).toBeNull();
+    expect(await SecureStore.getItemAsync(`${SECURE_MUTATION_KEY_PREFIX}${item.id}_c0`)).toBeNull();
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+    expect(await AsyncStorage.getItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY)).toBeNull();
+  });
+
+  it('rejects mutations exceeding max chunked SecureStore capacity without falling back to AsyncStorage', async () => {
+    const hugeRooms = Array.from({ length: 15 }, (_, idx) => ({
+      f1: `R${idx}_` + 'A'.repeat(110),
+      f2: `R${idx}_` + 'B'.repeat(110),
+      f3: `R${idx}_` + 'C'.repeat(110),
+      f4: `R${idx}_` + 'D'.repeat(110),
+      f5: `R${idx}_` + 'E'.repeat(110),
+      f6: `R${idx}_` + 'F'.repeat(110),
+    }));
+    const hugeFurniture = Array.from({ length: 20 }, (_, idx) => ({
+      a1: `F${idx}_` + 'G'.repeat(90),
+      a2: `F${idx}_` + 'H'.repeat(90),
+      a3: `F${idx}_` + 'I'.repeat(90),
+      a4: `F${idx}_` + 'J'.repeat(90),
+      a5: `F${idx}_` + 'K'.repeat(90),
+      a6: `F${idx}_` + 'L'.repeat(90),
+    }));
+
+    await expect(
+      enqueueOfflineMutation({
+        method: 'POST',
+        url: '/rental/handovers/move-in',
+        idempotencyKey: 'too-big-to-store',
+        payload: {
+          tenancyId: 'ten-giant',
+          roomChecklist: hugeRooms,
+          furnitureApplianceInventory: hugeFurniture,
+        },
+      })
+    ).rejects.toThrow(/Plaintext AsyncStorage fallback is disabled/);
+
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('preserves legacy AsyncStorage source data and surfaces migration error when SecureStore persistence fails', async () => {
+    const legacyPayload = JSON.stringify([
+      {
+        id: 'mig_fail_1',
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Important call outcome' },
+        idempotencyKey: 'mig-fail-key-1',
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, legacyPayload);
+
+    (SecureStore.setItemAsync as jest.Mock).mockRejectedValueOnce(new Error('Keystore locked'));
+
+    await expect(getOfflineQueue()).rejects.toThrow(/Offline queue migration failed/);
+    expect(getLastOfflineMigrationStatus().status).toBe('blocked');
+    // Source remains untouched in AsyncStorage for zero-loss recovery
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBe(legacyPayload);
+
+    // Recovery read completes migration and deletes legacy source only after SecureStore commit
+    const recovered = await getOfflineQueue();
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0].idempotencyKey).toBe('mig-fail-key-1');
+    expect(getLastOfflineMigrationStatus().status).toBe('ok');
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('never silently discards pending records when migrating legacy queues exceeding 25 items', async () => {
+    const nowIso = new Date().toISOString();
+    const pending30 = Array.from({ length: 30 }, (_, idx) => ({
+      id: `pending_leg_${idx}`,
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: `Pending outcome ${idx}` },
+      idempotencyKey: `pending-leg-key-${idx}`,
+      createdAt: nowIso,
+      attempts: 0,
+      status: 'pending',
+    }));
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(pending30));
+
+    const migrated = await getOfflineQueue();
+    expect(migrated).toHaveLength(30);
+    expect(migrated[0].idempotencyKey).toBe('pending-leg-key-0');
+    expect(migrated[29].idempotencyKey).toBe('pending-leg-key-29');
+    expect(getLastOfflineMigrationStatus().capacityExceeded).toBe(true);
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+
+    // New enqueues remain blocked until migrated pending backlog drains below MAX_OFFLINE_QUEUE_SIZE
+    await expect(
+      enqueueOfflineMutation({
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'New enqueue blocked' },
+        idempotencyKey: 'blocked-new-key',
+      })
+    ).rejects.toThrow(/Offline queue limit/);
+
+    (api.request as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const flushSummary = await flushOfflineQueue();
+    expect(flushSummary).toEqual({
+      synced: 30,
+      conflicts: 0,
+      failed: 0,
+      remaining: 0,
+      abortedForAuth: false,
+    });
+  });
+
+  it('retains all pending records while pruning oldest resolved failed records when mixed legacy queue exceeds 25', async () => {
+    const nowIso = new Date().toISOString();
+    const pending20 = Array.from({ length: 20 }, (_, idx) => ({
+      id: `mix_p_${idx}`,
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: `Pending ${idx}` },
+      idempotencyKey: `mix-p-${idx}`,
+      createdAt: nowIso,
+      attempts: 0,
+      status: 'pending',
+    }));
+    const failed10 = Array.from({ length: 10 }, (_, idx) => ({
+      id: `mix_f_${idx}`,
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: `Failed ${idx}` },
+      idempotencyKey: `mix-f-${idx}`,
+      createdAt: nowIso,
+      attempts: 5,
+      status: 'failed',
+    }));
+
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([...failed10, ...pending20])
+    );
+
+    const migrated = await getOfflineQueue();
+    expect(migrated).toHaveLength(MAX_OFFLINE_QUEUE_SIZE);
+    const pendingMigrated = migrated.filter((m) => m.status === 'pending');
+    const failedMigrated = migrated.filter((m) => m.status === 'failed');
+    expect(pendingMigrated).toHaveLength(20);
+    expect(failedMigrated).toHaveLength(5);
+    expect(failedMigrated.map((f) => f.idempotencyKey)).toEqual([
+      'mix-f-5',
+      'mix-f-6',
+      'mix-f-7',
+      'mix-f-8',
+      'mix-f-9',
+    ]);
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
   });
 });

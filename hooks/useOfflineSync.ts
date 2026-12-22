@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { useAuth } from '../context/AuthContext';
-import { flushOfflineQueue, getOfflineQueue } from '../services/offlineQueue.service';
+import { flushOfflineQueue, getLastOfflineMigrationStatus, getOfflineQueue } from '../services/offlineQueue.service';
 
 export interface OfflineSyncState {
   isConnected: boolean | null;
@@ -10,6 +10,7 @@ export interface OfflineSyncState {
   conflictCount: number;
   failedCount: number;
   isSyncing: boolean;
+  migrationError: string | null;
   syncNow: () => Promise<void>;
   refreshQueueStats: () => Promise<void>;
 }
@@ -21,16 +22,24 @@ export function useOfflineSync(): OfflineSyncState {
   const [conflictCount, setConflictCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
 
   const wasConnectedRef = useRef<boolean | null>(null);
   const isMountedRef = useRef(true);
 
   const refreshQueueStats = useCallback(async () => {
-    const queue = await getOfflineQueue();
-    if (!isMountedRef.current) return;
-    setPendingCount(queue.filter((q) => q.status === 'pending').length);
-    setConflictCount(queue.filter((q) => q.status === 'conflict').length);
-    setFailedCount(queue.filter((q) => q.status === 'failed').length);
+    try {
+      const queue = await getOfflineQueue();
+      if (!isMountedRef.current) return;
+      const mig = getLastOfflineMigrationStatus();
+      setMigrationError(mig.error || null);
+      setPendingCount(queue.filter((q) => q.status === 'pending').length);
+      setConflictCount(queue.filter((q) => q.status === 'conflict').length);
+      setFailedCount(queue.filter((q) => q.status === 'failed').length);
+    } catch (err: any) {
+      if (!isMountedRef.current) return;
+      setMigrationError(err?.message || 'Offline queue migration failed');
+    }
   }, []);
 
   const syncNow = useCallback(async () => {
@@ -39,6 +48,10 @@ export function useOfflineSync(): OfflineSyncState {
     try {
       await flushOfflineQueue();
       await refreshQueueStats();
+    } catch (err: any) {
+      if (isMountedRef.current) {
+        setMigrationError(err?.message || 'Offline queue sync failed');
+      }
     } finally {
       if (isMountedRef.current) {
         setIsSyncing(false);
@@ -84,6 +97,7 @@ export function useOfflineSync(): OfflineSyncState {
     conflictCount,
     failedCount,
     isSyncing,
+    migrationError,
     syncNow,
     refreshQueueStats,
   };

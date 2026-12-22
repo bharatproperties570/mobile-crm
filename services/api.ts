@@ -18,23 +18,103 @@ const WEB_URL = `http://localhost:${BACKEND_PORT}/api`;
 export const PROD_URL = "https://api.bharatproperties.co/api";
 export const TUNNEL_URL = "https://bharat-properties-crm-v3.loca.lt/api";
 const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;
-let NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
-if (!NATIVE_URL) {
-    if (!__DEV__) {
-        throw new Error("CRITICAL: EXPO_PUBLIC_API_BASE_URL is missing in a production build. Failing closed.");
-    }
-    NATIVE_URL = LAN_URL;
-}
-const BASE_URL = Platform.OS === "web" ? WEB_URL : NATIVE_URL;
 
-console.log(`[API] Configuration Initialized:`);
-console.log(`- Platform: ${Platform.OS}`);
-console.log(`- Base URL: ${BASE_URL}`);
-if (NATIVE_URL === TUNNEL_URL) console.warn(`[API] ⚠️ Using unstable LocalTunnel fallback.`);
+const PROD_ORIGIN = "https://api.bharatproperties.co";
+const PROD_BASE_PATH = "/api";
+
+/**
+ * Exact allowlist check for production API base URL.
+ * Rejects non-HTTPS, alternate hosts/subdomains, credentials, ports, paths, queries, and fragments.
+ */
+export const isApprovedProductionApiUrl = (rawUrl: unknown): boolean => {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  if (/[\s\\\u0000-\u001F]/.test(rawUrl) || rawUrl.includes("@") || rawUrl.includes("?") || rawUrl.includes("#")) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.hostname !== "api.bharatproperties.co" ||
+      parsed.port !== "" ||
+      parsed.pathname !== PROD_BASE_PATH ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      return false;
+    }
+    return parsed.href === PROD_URL && rawUrl === PROD_URL;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Validates that an outbound request target in production stays strictly within
+ * the approved production origin and `/api` base path without credentials or redirects.
+ */
+export const isAllowedProductionRequestTarget = (rawTarget: unknown): boolean => {
+  if (rawTarget === undefined || rawTarget === null || rawTarget === "") return true;
+  if (typeof rawTarget !== "string") return false;
+  if (/[\s\\\u0000-\u001F]/.test(rawTarget) || rawTarget.includes("@")) return false;
+  if (rawTarget.startsWith("//")) return false;
+
+  const hasSchemeOrAuthority = /^([a-zA-Z][a-zA-Z\d+\-.]*:|\/\/)/.test(rawTarget);
+  try {
+    if (hasSchemeOrAuthority) {
+      const idx = rawTarget.indexOf("://");
+      if (idx === -1) return false;
+      const afterProto = rawTarget.slice(idx + 3);
+      const authority = afterProto.split(/[/?#]/)[0];
+      if (authority !== "api.bharatproperties.co") return false;
+      const parsed = new URL(rawTarget);
+      return (
+        parsed.protocol === "https:" &&
+        parsed.username === "" &&
+        parsed.password === "" &&
+        parsed.hostname === "api.bharatproperties.co" &&
+        parsed.port === "" &&
+        (parsed.pathname === PROD_BASE_PATH || parsed.pathname.startsWith(`${PROD_BASE_PATH}/`))
+      );
+    }
+
+    const cleanRel = rawTarget.replace(/^\/+/, "");
+    const joined = new URL(cleanRel, `${PROD_URL}/`);
+    return (
+      joined.origin === PROD_ORIGIN &&
+      (joined.pathname === PROD_BASE_PATH || joined.pathname.startsWith(`${PROD_BASE_PATH}/`))
+    );
+  } catch {
+    return false;
+  }
+};
+
+let NATIVE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
+if (!__DEV__) {
+  if (!NATIVE_URL) {
+    throw new Error("CRITICAL: EXPO_PUBLIC_API_BASE_URL is missing in a production build. Failing closed.");
+  }
+  if (!isApprovedProductionApiUrl(NATIVE_URL)) {
+    throw new Error("CRITICAL: EXPO_PUBLIC_API_BASE_URL is not on the approved production allowlist. Failing closed.");
+  }
+} else if (!NATIVE_URL) {
+  NATIVE_URL = LAN_URL;
+}
+const BASE_URL = !__DEV__ ? PROD_URL : Platform.OS === "web" ? WEB_URL : NATIVE_URL;
+
+if (__DEV__) {
+  console.log(`[API] Configuration Initialized:`);
+  console.log(`- Platform: ${Platform.OS}`);
+  console.log(`- Base URL: ${BASE_URL}`);
+  if (NATIVE_URL === TUNNEL_URL) console.warn(`[API] ⚠️ Using unstable LocalTunnel fallback.`);
+}
 
 const api = axios.create({
   baseURL: BASE_URL,
   timeout: 120000,
+  maxRedirects: !__DEV__ ? 0 : 5,
   headers: {
     "Content-Type": "application/json",
     "Accept": "application/json",
@@ -89,9 +169,21 @@ axiosRetry(api, {
 api.interceptors.request.use(
   async (config) => {
     (config as any)._reqStartMs = Date.now();
+    if (!__DEV__) {
+      const effectiveBase = String(config.baseURL ?? api.defaults.baseURL ?? "");
+      if (!isApprovedProductionApiUrl(effectiveBase) || !isAllowedProductionRequestTarget(config.url)) {
+        reportError("api", new Error("Blocked unapproved API request target in production"), {
+          base: sanitizeUrlPath(effectiveBase),
+          target: sanitizeUrlPath(config.url),
+        });
+        return Promise.reject(new Error("Blocked unapproved API request target in production"));
+      }
+      config.maxRedirects = 0;
+    }
     try {
       const token = await storage.getItem("authToken");
       if (token) {
+        config.headers = config.headers || ({} as any);
         config.headers.Authorization = `Bearer ${token}`;
       }
     } catch (_) { }
@@ -145,7 +237,7 @@ api.interceptors.response.use(
         const cacheKey = `@offline_cache_${response.config.url}`;
         await AsyncStorage.setItem(cacheKey, JSON.stringify(response.data));
       } catch (err) {
-        console.warn(`[API] Failed to cache data for ${response.config.url}`);
+        console.warn(`[API] Failed to cache data for ${sanitizeUrlPath(response.config.url)}`);
       }
     }
 
@@ -175,13 +267,13 @@ api.interceptors.response.use(
         const cacheKey = `@offline_cache_${error.config.url}`;
         const cachedPayload = await AsyncStorage.getItem(cacheKey);
         if (cachedPayload) {
-          console.log(`[API] 📴 Network failure. Attempting to serve offline cache for ${error.config.url}`);
+          console.log(`[API] 📴 Network failure. Attempting to serve offline cache for ${sanitizeUrlPath(error.config.url)}`);
           
           let parsedData = null;
           try {
             parsedData = JSON.parse(cachedPayload);
           } catch (e) {
-            console.error(`[API] Corrupted cache detected for ${error.config.url}. Clearing entry.`);
+            console.error(`[API] Corrupted cache detected for ${sanitizeUrlPath(error.config.url)}. Clearing entry.`);
             await AsyncStorage.removeItem(cacheKey);
           }
 
@@ -197,7 +289,7 @@ api.interceptors.response.use(
           }
         }
       } catch (err) {
-        console.warn(`[API] Cache retrieval failed for ${error.config.url}`);
+        console.warn(`[API] Cache retrieval failed for ${sanitizeUrlPath(error.config.url)}`);
       }
     }
 
@@ -258,10 +350,16 @@ api.interceptors.response.use(
           throw new Error('SESSION_EXPIRED');
         }
 
-        console.log('[API] Attempting silent token refresh...');
+        if (!__DEV__ && !isApprovedProductionApiUrl(BASE_URL)) {
+          throw new Error("Blocked unapproved refresh target in production");
+        }
+        if (__DEV__) {
+          console.log("[API] Attempting silent token refresh...");
+        }
         const res = await axios.post(`${BASE_URL}/auth/refresh`, {
           refreshToken: savedRefreshToken
         }, {
+          maxRedirects: !__DEV__ ? 0 : 5,
           headers: { 
             "Content-Type": "application/json",
             "Bypass-Tunnel-Reminder": "true"
@@ -316,22 +414,35 @@ api.interceptors.response.use(
   }
 );
 
-// Helper to dynamically update base URL in development builds (fail-closed in production)
+// Helper to update base URL in development builds (fail-closed exact allowlist in production)
 export const setApiBaseUrl = (newBaseUrl: string): boolean => {
-  if (!newBaseUrl) return false;
+  if (!newBaseUrl || typeof newBaseUrl !== "string") return false;
   if (!__DEV__) {
-    const isHttps = newBaseUrl.startsWith('https://');
-    const isForbiddenDevHost =
-      /(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.|loca\.lt)/i.test(newBaseUrl);
-    if (!isHttps || isForbiddenDevHost) {
-      reportError('api', new Error('Blocked unsafe dynamic base URL change in production'), {
+    if (!isApprovedProductionApiUrl(newBaseUrl)) {
+      reportError("api", new Error("Blocked unsafe dynamic base URL change in production"), {
         target: sanitizeUrlPath(newBaseUrl),
       });
       return false;
     }
+    api.defaults.baseURL = PROD_URL;
+    return true;
+  }
+  if (/[\s\\\u0000-\u001F]/.test(newBaseUrl)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(newBaseUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    if (parsed.username !== "" || parsed.password !== "") {
+      return false;
+    }
+  } catch {
+    return false;
   }
   api.defaults.baseURL = newBaseUrl;
-  recordEvent('info', 'api', 'Base URL updated dynamically');
+  recordEvent("info", "api", "Base URL updated dynamically");
   return true;
 };
 
