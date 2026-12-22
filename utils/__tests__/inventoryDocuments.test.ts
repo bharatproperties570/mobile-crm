@@ -196,23 +196,41 @@ describe('inventoryDocuments Phase 11 media classification', () => {
     expect(isInventoryMediaVideo(displayMedia[1], resolveLookup)).toBe(true);
   });
 
-  it('flags unuploaded Phase 11 metadata records as incomplete', () => {
-    const orphan = makePhase11Doc({
-      id: 'p11-orphan',
-      versionId: null,
-      mimeType: null,
-      size: null,
-      metadata: { documentCategory: MEDIA_CAT_ID, documentName: 'Media' },
-    });
-    const uploaded = makePhase11Doc({
-      id: 'p11-complete',
-      versionId: 'v1',
-      mimeType: 'image/jpeg',
-      size: 2048,
-      metadata: { documentCategory: MEDIA_CAT_ID, documentName: 'Media' },
-    });
+  it('evaluates Phase 11 completeness against backend lifecycle and metadata contract (M16-R2.8)', () => {
+    const withState = (state: string | undefined, overrides: Partial<NormalizedDocument> = {}): NormalizedDocument => {
+      const doc = makePhase11Doc({
+        ...overrides,
+        metadata: { documentCategory: MEDIA_CAT_ID, documentName: 'Media' },
+      });
+      if (state !== undefined) {
+        doc.originalData.state = state;
+      }
+      return doc;
+    };
 
-    expect(isIncompletePhase11Document(orphan)).toBe(true);
-    expect(isIncompletePhase11Document(uploaded)).toBe(false);
+    // Real backend createDocument() returns state='PENDING' WITH non-null currentVersion/versionId
+    expect(isIncompletePhase11Document(withState('PENDING', { versionId: 'ver-1', mimeType: null, size: null }))).toBe(true);
+    expect(isIncompletePhase11Document(withState('UPLOADING', { versionId: 'ver-1', mimeType: null, size: null }))).toBe(true);
+
+    // Completed / post-upload backend states are NOT metadata-only even if optional fields are absent
+    expect(isIncompletePhase11Document(withState('ACTIVE', { versionId: 'ver-1', mimeType: 'image/jpeg', size: 2048 }))).toBe(false);
+    expect(isIncompletePhase11Document(withState('ACTIVE', { versionId: 'ver-1', mimeType: null, size: null }))).toBe(false);
+    expect(isIncompletePhase11Document(withState('MALWARE_POLICY', { versionId: 'ver-1', mimeType: 'image/jpeg', size: 2048 }))).toBe(false);
+    expect(isIncompletePhase11Document(withState('PROCESSING', { versionId: 'ver-1', mimeType: 'image/jpeg', size: 2048 }))).toBe(false);
+
+    // State absent: require BOTH mimeType and size missing
+    expect(isIncompletePhase11Document(withState(undefined, { versionId: null, mimeType: null, size: null }))).toBe(true);
+    expect(isIncompletePhase11Document(withState(undefined, { versionId: 'ver-1', mimeType: null, size: null }))).toBe(true);
+    expect(isIncompletePhase11Document(withState(undefined, { versionId: 'ver-1', mimeType: 'image/jpeg', size: null }))).toBe(false);
+    expect(isIncompletePhase11Document(withState(undefined, { versionId: 'ver-1', mimeType: null, size: 1024 }))).toBe(false);
+    expect(isIncompletePhase11Document(withState(undefined, { versionId: null, mimeType: 'image/jpeg', size: 0 }))).toBe(false);
+
+    // Legacy records are never flagged as incomplete Phase 11 records
+    expect(
+      isIncompletePhase11Document({
+        ...withState(undefined, { versionId: null, mimeType: null, size: null }),
+        source: 'legacy',
+      })
+    ).toBe(false);
   });
 });

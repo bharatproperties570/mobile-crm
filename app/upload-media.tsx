@@ -90,6 +90,10 @@ export default function UploadMediaScreen() {
 
             for (const asset of assets) {
                 let createdDocumentId: string | null = null;
+                let uploadSucceeded = false;
+                let assetErrorMessage = "";
+                let assetIsMaintenanceLock = false;
+
                 try {
                     const isVideo = asset.mimeType?.startsWith('video');
                     const matchedType = isVideo ? videoType : imageType;
@@ -113,60 +117,78 @@ export default function UploadMediaScreen() {
                     });
 
                     if (createRes?.error || !createRes?.data?.document?.documentId) {
-                        failedCount++;
-                        lastErrorMessage = createRes?.backendMessage || createRes?.error || "Failed to create media metadata.";
-                        if (createRes?.httpStatus === 503 && (createRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' || lastErrorMessage.toLowerCase().includes('maintenance'))) {
-                            sawMaintenanceLock = true;
-                        }
-                        console.warn("[WARN] File upload metadata creation failed:", lastErrorMessage);
-                        continue;
-                    }
-
-                    createdDocumentId = createRes.data.document.documentId;
-
-                    // Step 2: Upload File
-                    const formData = new FormData();
-                    if (Platform.OS === 'web') {
-                        const response = await fetch(asset.uri);
-                        const blob = await response.blob();
-                        formData.append('file', blob, asset.name || asset.fileName || `upload_${Date.now()}`);
+                        assetErrorMessage = createRes?.backendMessage || createRes?.error || "Failed to create media metadata.";
+                        assetIsMaintenanceLock =
+                            createRes?.httpStatus === 503 &&
+                            (createRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                                assetErrorMessage.toLowerCase().includes('maintenance'));
+                        console.warn("[WARN] File upload metadata creation failed:", assetErrorMessage);
                     } else {
-                        const fileUri = Platform.OS === "android" ? asset.uri : asset.uri.replace("file://", "");
-                        formData.append("file", {
-                            uri: fileUri,
-                            name: asset.name || asset.fileName || `upload_${Date.now()}`,
-                            type: asset.mimeType || "image/jpeg"
-                        } as any);
-                    }
+                        createdDocumentId = createRes.data.document.documentId;
 
-                    const uploadRes = await uploadContent(createdDocumentId, formData);
-
-                    if (!uploadRes || uploadRes.error) {
-                        failedCount++;
-                        lastErrorMessage = uploadRes?.backendMessage || uploadRes?.error || "File upload failed.";
-                        if (uploadRes?.httpStatus === 503 && (uploadRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' || lastErrorMessage.toLowerCase().includes('maintenance'))) {
-                            sawMaintenanceLock = true;
+                        // Step 2: Upload File
+                        const formData = new FormData();
+                        if (Platform.OS === 'web') {
+                            const response = await fetch(asset.uri);
+                            const blob = await response.blob();
+                            formData.append('file', blob, asset.name || asset.fileName || `upload_${Date.now()}`);
+                        } else {
+                            const fileUri = Platform.OS === "android" ? asset.uri : asset.uri.replace("file://", "");
+                            formData.append("file", {
+                                uri: fileUri,
+                                name: asset.name || asset.fileName || `upload_${Date.now()}`,
+                                type: asset.mimeType || "image/jpeg"
+                            } as any);
                         }
-                        console.warn("[WARN] File byte upload failed:", lastErrorMessage, createdDocumentId);
 
-                        // Attempt cleanup of unuploaded Phase 11 document metadata via documented DELETE /documents/:id
-                        const cleanupRes = await deleteDocument(createdDocumentId);
-                        if (!cleanupRes || cleanupRes.error) {
-                            incompleteDocumentIds.push(createdDocumentId);
-                            console.warn("[WARN] Orphaned media metadata cleanup failed:", createdDocumentId);
+                        const uploadRes = await uploadContent(createdDocumentId, formData);
+
+                        if (!uploadRes || uploadRes.error) {
+                            assetErrorMessage = uploadRes?.backendMessage || uploadRes?.error || "File upload failed.";
+                            assetIsMaintenanceLock =
+                                uploadRes?.httpStatus === 503 &&
+                                (uploadRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                                    assetErrorMessage.toLowerCase().includes('maintenance'));
+                            console.warn("[WARN] File byte upload failed:", assetErrorMessage, createdDocumentId);
+                        } else {
+                            uploadSucceeded = true;
                         }
-                    } else {
-                        successCount++;
                     }
                 } catch (assetErr: any) {
+                    assetIsMaintenanceLock =
+                        assetErr?.response?.status === 503 &&
+                        (assetErr?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                            assetErr?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+                    assetErrorMessage =
+                        assetErr?.response?.data?.error ||
+                        assetErr?.response?.data?.message ||
+                        assetErr?.message ||
+                        "File upload failed.";
+                }
+
+                // Account each asset outcome EXACTLY ONCE, separate from metadata cleanup
+                if (uploadSucceeded) {
+                    successCount++;
+                } else {
                     failedCount++;
-                    const isLock = assetErr?.response?.status === 503 && (assetErr?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || assetErr?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
-                    if (isLock) sawMaintenanceLock = true;
-                    lastErrorMessage = assetErr?.response?.data?.error || assetErr?.response?.data?.message || assetErr?.message || "File upload failed.";
+                    lastErrorMessage = assetErrorMessage;
+                    if (assetIsMaintenanceLock) sawMaintenanceLock = true;
+
+                    // Attempt cleanup of unuploaded Phase 11 document metadata via documented DELETE /documents/:id
                     if (createdDocumentId) {
-                        const cleanupRes = await deleteDocument(createdDocumentId).catch(() => ({ error: "Cleanup failed" }));
-                        if (!cleanupRes || cleanupRes.error) {
+                        try {
+                            const cleanupRes = await deleteDocument(createdDocumentId);
+                            if (!cleanupRes || cleanupRes.error) {
+                                incompleteDocumentIds.push(createdDocumentId);
+                                console.warn("[WARN] Orphaned media metadata cleanup failed:", createdDocumentId);
+                            }
+                        } catch (cleanupErr: any) {
                             incompleteDocumentIds.push(createdDocumentId);
+                            console.warn(
+                                "[WARN] Orphaned media metadata cleanup threw:",
+                                createdDocumentId,
+                                cleanupErr?.message || cleanupErr
+                            );
                         }
                     }
                 }

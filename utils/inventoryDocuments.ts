@@ -121,9 +121,60 @@ export function isInventoryMediaVideo(
     return typeof legacyUrl === 'string' && VIDEO_EXTENSION_REGEX.test(legacyUrl);
 }
 
+const INCOMPLETE_UPLOAD_STATES = new Set(['PENDING', 'UPLOADING']);
+const UPLOADED_OR_LATER_STATES = new Set([
+    'PROCESSING',
+    'CONTENT_VALIDATION',
+    'MALWARE_POLICY',
+    'ACTIVE',
+    'REJECTED',
+    'QUARANTINED',
+    'DELETED',
+    'PURGE_ELIGIBLE',
+    'PURGED',
+    'MIGRATING',
+    'MIGRATION_FAILED',
+]);
+
+/**
+ * Determines whether a Phase 11 document is a metadata-only / incomplete upload
+ * that never finished storing file bytes.
+ *
+ * Verified backend contract (Document.js, DocumentVersion.js, DocumentService.js):
+ * - POST /documents creates the Document with state='PENDING' AND immediately
+ *   creates DocumentVersion v1 (setting currentVersionId -> non-null versionId),
+ *   while leaving version.mimeType and version.sizeBytes unset until uploadFile() runs.
+ * - POST /documents/:id/upload persists version.mimeType and version.sizeBytes (> 0)
+ *   only after adapter.put() succeeds, then transitions state from UPLOADING through
+ *   PROCESSING -> CONTENT_VALIDATION -> MALWARE_POLICY (and asynchronously ACTIVE).
+ * - Therefore:
+ *   1. Explicit state 'PENDING' or 'UPLOADING' is always incomplete, even when
+ *      versionId is already populated on v1.
+ *   2. Explicit post-upload backend states (PROCESSING, CONTENT_VALIDATION,
+ *      MALWARE_POLICY, ACTIVE, etc.) are NOT metadata-only/incomplete even if
+ *      optional metadata fields are absent in a partial DTO.
+ *   3. When state is absent or unrecognized (e.g. minimal DTOs/legacy fixtures),
+ *      require BOTH mimeType and size to be missing (size === null/undefined/NaN/<0)
+ *      so valid records missing only one optional field are never falsely flagged.
+ *
+ * Note: DocumentAccessService blocks GET /download-url until state === 'ACTIVE'.
+ * This helper strictly distinguishes metadata-only uploads from records whose
+ * bytes have been uploaded; download-time lifecycle checks remain backend-enforced.
+ */
 export function isIncompletePhase11Document(doc: NormalizedDocument): boolean {
     if (doc.source !== 'phase11') return false;
-    return !doc.versionId && !doc.mimeType && !doc.size;
+
+    const rawState = doc.originalData?.state;
+    const state = typeof rawState === 'string' ? rawState.trim().toUpperCase() : '';
+    if (state) {
+        if (INCOMPLETE_UPLOAD_STATES.has(state)) return true;
+        if (UPLOADED_OR_LATER_STATES.has(state)) return false;
+    }
+
+    const hasMimeType = typeof doc.mimeType === 'string' && doc.mimeType.trim().length > 0;
+    const hasSize = typeof doc.size === 'number' && !Number.isNaN(doc.size) && doc.size >= 0;
+
+    return !hasMimeType && !hasSize;
 }
 
 export function tagLegacyInventoryMedia(

@@ -106,7 +106,7 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       documentId: 'p11-img-1',
       entityType: 'Inventory',
       entityId: 'inv-100',
-      state: 'READY',
+      state: 'ACTIVE',
       metadata: {
         documentCategory: MEDIA_CAT_ID,
         documentName: 'Media',
@@ -125,7 +125,7 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       documentId: 'p11-vid-1',
       entityType: 'Inventory',
       entityId: 'inv-100',
-      state: 'READY',
+      state: 'ACTIVE',
       metadata: {
         documentCategory: MEDIA_CAT_ID,
         documentName: 'Media',
@@ -144,7 +144,7 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       documentId: 'p11-doc-1',
       entityType: 'Inventory',
       entityId: 'inv-100',
-      state: 'READY',
+      state: 'ACTIVE',
       metadata: {
         documentCategory: LEGAL_CAT_ID,
         documentName: 'Legal',
@@ -237,6 +237,39 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
     await waitFor(() => {
       expect(reloadedRender.getByText('Freshly Uploaded Photo')).toBeTruthy();
       expect(reloadedRender.getByText('Phase11 Walkthrough Video')).toBeTruthy();
+    });
+  });
+
+  it('surfaces backend PENDING media record with populated versionId as Incomplete (M16-R2.8)', async () => {
+    (docService.listDocuments as jest.Mock).mockResolvedValue({
+      data: [
+        {
+          documentId: 'p11-pending-1',
+          entityType: 'Inventory',
+          entityId: 'inv-100',
+          state: 'PENDING',
+          metadata: {
+            documentCategory: MEDIA_CAT_ID,
+            documentName: 'Media',
+            documentType: IMAGE_TYPE_ID,
+            type: 'Image',
+            name: 'Unuploaded Draft Photo',
+          },
+          currentVersion: 'ver-draft-1',
+          versionNumber: 1,
+          mimeType: null,
+          sizeBytes: null,
+          createdAt: '2026-02-01T10:00:00.000Z',
+          updatedAt: '2026-02-01T10:00:00.000Z',
+        },
+      ],
+      error: null,
+    });
+
+    const { getByText } = render(<InventoryDetailScreen />);
+    await waitFor(() => {
+      expect(getByText('Unuploaded Draft Photo')).toBeTruthy();
+      expect(getByText('Incomplete')).toBeTruthy();
     });
   });
 });

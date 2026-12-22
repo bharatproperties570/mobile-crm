@@ -14,7 +14,7 @@ import { getProjects, getProjectById, updateProject } from "@/services/projects.
 import { getLeadById, updateLead } from "@/services/leads.service";
 import { getDealById } from "@/services/deals.service";
 import api from "@/services/api";
-import { createDocument, uploadContent } from "@/services/documents.service";
+import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
 
 export default function AddDocumentScreen() {
     const router = useRouter();
@@ -36,6 +36,8 @@ export default function AddDocumentScreen() {
 
     const [docNumber, setDocNumber] = useState("");
     const [selectedFile, setSelectedFile] = useState<DocumentPicker.DocumentPickerResult | null>(null);
+    const [recoverableDocumentIds, setRecoverableDocumentIds] = useState<string[]>([]);
+    const [uploadStatusMessage, setUploadStatusMessage] = useState<string | null>(null);
 
     // Inventory Linking State (For Contacts)
     const [linkToInventory, setLinkToInventory] = useState(false);
@@ -187,6 +189,13 @@ export default function AddDocumentScreen() {
 
         console.log(`[AddDocument] Starting save for ${type} ID: ${id}`);
         setSaving(true);
+        setUploadStatusMessage(null);
+
+        let createdDocumentId: string | null = null;
+        let uploadSucceeded = false;
+        let failureMessage = "";
+        let isMaintenanceLock = false;
+
         try {
             const asset = selectedFile.assets[0];
             
@@ -212,13 +221,18 @@ export default function AddDocumentScreen() {
                 metadata
             });
 
-            if (createRes.error || !createRes.data) {
-                Alert.alert("Error", createRes.backendMessage || createRes.error || "Failed to create document metadata");
-                setSaving(false);
+            if (createRes?.error || !createRes?.data?.document?.documentId) {
+                failureMessage = createRes?.backendMessage || createRes?.error || "Failed to create document metadata";
+                isMaintenanceLock =
+                    createRes?.httpStatus === 503 &&
+                    (createRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                        failureMessage.toLowerCase().includes('maintenance'));
+                setUploadStatusMessage(failureMessage);
+                Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Error", failureMessage);
                 return;
             }
 
-            const documentId = createRes.data.document.documentId;
+            createdDocumentId = createRes.data.document.documentId;
 
             // Step 2: Upload File
             const formData = new FormData();
@@ -248,15 +262,30 @@ export default function AddDocumentScreen() {
                 } as any);
             }
 
-            const uploadRes = await uploadContent(documentId, formData);
-            if (uploadRes.error) {
-                // Upload failed but metadata was created
-                console.warn("[AddDocument] Upload failed, orphaned metadata remaining: ", documentId);
-                Alert.alert("Error", uploadRes.backendMessage || uploadRes.error || "File upload failed");
-                setSaving(false);
-                return;
+            const uploadRes = await uploadContent(createdDocumentId, formData);
+            if (!uploadRes || uploadRes.error) {
+                failureMessage = uploadRes?.backendMessage || uploadRes?.error || "File upload failed";
+                isMaintenanceLock =
+                    uploadRes?.httpStatus === 503 &&
+                    (uploadRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                        failureMessage.toLowerCase().includes('maintenance'));
+            } else {
+                uploadSucceeded = true;
             }
+        } catch (error: any) {
+            console.error("[AddDocument] Save error:", error);
+            isMaintenanceLock =
+                error?.response?.status === 503 &&
+                (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                    error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            failureMessage = isMaintenanceLock
+                ? (error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.")
+                : (error?.response?.data?.error || error?.response?.data?.message || error?.message || "Failed to add document");
+        } finally {
+            setSaving(false);
+        }
 
+        if (uploadSucceeded) {
             console.log("[AddDocument] Save successful");
             Alert.alert("Success", "Document uploaded successfully", [
                 { text: "OK", onPress: () => {
@@ -264,13 +293,44 @@ export default function AddDocumentScreen() {
                     else router.replace("/(tabs)");
                 }}
             ]);
-        } catch (error: any) {
-            console.error("[AddDocument] Save error:", error);
-            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
-            const errorMsg = error.response?.data?.error || error.message || "Failed to add document";
-            Alert.alert(isLock ? "Maintenance Mode" : "Error", isLock ? (error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.") : errorMsg);
-        } finally {
-            setSaving(false);
+            return;
+        }
+
+        // Byte upload failed after metadata creation: attempt cleanup via documented DELETE /documents/:documentId
+        if (createdDocumentId) {
+            let cleanupSucceeded = false;
+            let cleanupErrorDetail = "";
+            try {
+                const cleanupRes = await deleteDocument(createdDocumentId);
+                if (cleanupRes && !cleanupRes.error) {
+                    cleanupSucceeded = true;
+                } else {
+                    cleanupErrorDetail = cleanupRes?.backendMessage || cleanupRes?.error || "Cleanup request failed";
+                    console.warn("[AddDocument] Orphaned metadata cleanup failed:", createdDocumentId, cleanupErrorDetail);
+                }
+            } catch (cleanupErr: any) {
+                cleanupErrorDetail = cleanupErr?.message || "Cleanup request failed";
+                console.warn("[AddDocument] Orphaned metadata cleanup threw:", createdDocumentId, cleanupErrorDetail);
+            }
+
+            if (cleanupSucceeded) {
+                const statusMsg = `${failureMessage || "File upload failed."} Temporary document metadata was cleaned up.`;
+                setUploadStatusMessage(statusMsg);
+                Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Upload Failed", statusMsg);
+            } else {
+                setRecoverableDocumentIds((prev) =>
+                    prev.includes(createdDocumentId!) ? prev : [...prev, createdDocumentId!]
+                );
+                const statusMsg = `${failureMessage || "File upload failed."} Incomplete metadata could not be removed automatically and requires recovery (${createdDocumentId}).${cleanupErrorDetail ? ` ${cleanupErrorDetail}` : ""}`;
+                setUploadStatusMessage(statusMsg);
+                Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Upload Failed", statusMsg);
+            }
+            return;
+        }
+
+        if (failureMessage) {
+            setUploadStatusMessage(failureMessage);
+            Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Error", failureMessage);
         }
     };
 
@@ -427,6 +487,22 @@ export default function AddDocumentScreen() {
                     </TouchableOpacity>
                 </View>
 
+                {(uploadStatusMessage || recoverableDocumentIds.length > 0) && (
+                    <View style={styles.recoveryBanner}>
+                        <Ionicons name="warning-outline" size={18} color="#B45309" />
+                        <View style={{ flex: 1, gap: 4 }}>
+                            {uploadStatusMessage ? (
+                                <Text style={styles.recoveryText}>{uploadStatusMessage}</Text>
+                            ) : null}
+                            {recoverableDocumentIds.length > 0 ? (
+                                <Text style={styles.recoveryIdText}>
+                                    Incomplete record ID(s): {recoverableDocumentIds.join(', ')}
+                                </Text>
+                            ) : null}
+                        </View>
+                    </View>
+                )}
+
                 {saving && <ActivityIndicator size="small" color={theme.primary} style={{ marginTop: 20 }} />}
             </ScrollView>
 
@@ -489,6 +565,9 @@ const styles = StyleSheet.create({
     inventoryBox: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 18 },
     uploadBtn: { height: 80, borderWidth: 2, borderRadius: 12, justifyContent: "center", alignItems: "center", gap: 8 },
     uploadText: { fontSize: 14, fontWeight: "600" },
+    recoveryBanner: { flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: "#FCD34D", backgroundColor: "#FFFBEB", marginTop: 4 },
+    recoveryText: { fontSize: 12, color: "#92400E", fontWeight: "600" },
+    recoveryIdText: { fontSize: 11, color: "#78350F", fontWeight: "700" },
     modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
     modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "80%" },
     modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 20 },

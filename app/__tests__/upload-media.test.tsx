@@ -143,13 +143,111 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     fireEvent.press(getByText('Add Media'));
 
     await waitFor(() => {
+      expect(deleteDocument).toHaveBeenCalledTimes(1);
       expect(deleteDocument).toHaveBeenCalledWith('doc-orphan-1');
       expect(Alert.alert).toHaveBeenCalledWith(
         'Upload Failed',
         expect.stringContaining('1 of 1 file(s) failed to upload.')
       );
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Upload Failed',
+        expect.not.stringContaining('require recovery')
+      );
     });
     expect(mockBack).not.toHaveBeenCalled();
+  });
+
+  it('does NOT double-count failedCount when deleteDocument throws after upload failure (M16-R2.8)', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///bad.jpg', name: 'bad.jpg', mimeType: 'image/jpeg' }],
+    });
+    (createDocument as jest.Mock).mockResolvedValueOnce({
+      data: { document: { documentId: 'doc-throw-cleanup-1' } },
+      error: null,
+    });
+    (uploadContent as jest.Mock).mockResolvedValueOnce({
+      data: null,
+      error: 'S3 write failed',
+      backendMessage: 'S3 write failed',
+    });
+    (deleteDocument as jest.Mock).mockRejectedValueOnce(new Error('Network timeout during delete'));
+
+    const { getByText } = render(<UploadMediaScreen />);
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+
+    fireEvent.press(getByText('Add Media'));
+
+    await waitFor(() => {
+      expect(deleteDocument).toHaveBeenCalledTimes(1);
+      expect(deleteDocument).toHaveBeenCalledWith('doc-throw-cleanup-1');
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Upload Failed',
+        expect.stringContaining('1 of 1 file(s) failed to upload.')
+      );
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Upload Failed',
+        expect.stringContaining('doc-throw-cleanup-1')
+      );
+      expect(Alert.alert).not.toHaveBeenCalledWith(
+        'Upload Failed',
+        expect.stringContaining('2 of 1')
+      );
+    });
+    expect(mockBack).not.toHaveBeenCalled();
+  });
+
+  it('tracks exact counts across 3 mixed assets (1 success, 1 cleaned failure, 1 thrown cleanup) (M16-R2.8)', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [
+        { uri: 'file:///good.jpg', name: 'good.jpg', mimeType: 'image/jpeg' },
+        { uri: 'file:///clean-fail.jpg', name: 'clean-fail.jpg', mimeType: 'image/jpeg' },
+        { uri: 'file:///throw-fail.mp4', name: 'throw-fail.mp4', mimeType: 'video/mp4' },
+      ],
+    });
+    (createDocument as jest.Mock)
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-good' } }, error: null })
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-clean-fail' } }, error: null })
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-throw-fail' } }, error: null });
+    (uploadContent as jest.Mock)
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-good' } }, error: null })
+      .mockResolvedValueOnce({ data: null, error: 'Write failed', backendMessage: 'Write failed' })
+      .mockResolvedValueOnce({ data: null, error: 'Timeout', backendMessage: 'Timeout' });
+    (deleteDocument as jest.Mock)
+      .mockResolvedValueOnce({ data: { deleted: true }, error: null })
+      .mockRejectedValueOnce(new Error('DELETE 500'));
+
+    const { getByText } = render(<UploadMediaScreen />);
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+
+    fireEvent.press(getByText('Add Media'));
+
+    await waitFor(() => {
+      expect(deleteDocument).toHaveBeenCalledTimes(2);
+      expect(deleteDocument).toHaveBeenNthCalledWith(1, 'doc-clean-fail');
+      expect(deleteDocument).toHaveBeenNthCalledWith(2, 'doc-throw-fail');
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.stringContaining('1 of 3 file(s) uploaded. 2 failed.'),
+        expect.any(Array)
+      );
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.stringContaining('1 incomplete record(s)'),
+        expect.any(Array)
+      );
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.stringContaining('doc-throw-fail'),
+        expect.any(Array)
+      );
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.not.stringContaining('doc-clean-fail'),
+        expect.any(Array)
+      );
+    });
   });
 
   it('reports accurate partial multi-file upload counts and surfaces failed orphan cleanup', async () => {
