@@ -10,6 +10,7 @@ import {
   SECURE_QUEUE_INDEX_KEY,
 } from '@/services/offlineQueue.service';
 import jarvisService, { JARVIS_SECURE_INDEX_KEY } from '@/services/jarvis.service';
+import { buildCallSyncCursorKey, LEGACY_GLOBAL_CALL_SYNC_KEY } from '@/services/CallSyncService';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ replace: jest.fn(), push: jest.fn() }),
@@ -222,5 +223,34 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     expect(await AsyncStorage.getItem('@cache_leads')).toBeNull();
     expect(await getOfflineQueue()).toHaveLength(0);
     expect(result.current.user).toEqual({ _id: 'user-2', name: 'Agent Two' });
+  });
+
+  it('clears user-scoped call sync cursor and retires legacy cursor on logout and account switch', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-alpha', name: 'Alpha' });
+      await storage.setItem(buildCallSyncCursorKey('user-alpha'), '55555');
+      await storage.setItem(LEGACY_GLOBAL_CALL_SYNC_KEY, '44444');
+    });
+
+    await act(async () => {
+      await result.current.logout();
+    });
+
+    expect(await storage.getItem(buildCallSyncCursorKey('user-alpha'))).toBeNull();
+    expect(await storage.getItem(LEGACY_GLOBAL_CALL_SYNC_KEY)).toBeNull();
+
+    await act(async () => {
+      await result.current.login('jwt-b', 'ref-b', { _id: 'user-beta', name: 'Beta' });
+      await storage.setItem(buildCallSyncCursorKey('user-beta'), '66666');
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-alpha', name: 'Alpha' });
+    });
+
+    expect(await storage.getItem(buildCallSyncCursorKey('user-beta'))).toBeNull();
   });
 });

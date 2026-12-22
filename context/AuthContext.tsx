@@ -5,6 +5,7 @@ import { storage } from "@/services/storage";
 import api, { set401Callback } from "@/services/api";
 import { clearOfflineQueue } from "@/services/offlineQueue.service";
 import jarvisService from "@/services/jarvis.service";
+import CallSyncService from "@/services/CallSyncService";
 import * as SplashScreen from "expo-splash-screen";
 
 export interface RefreshSessionUserResult {
@@ -233,11 +234,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
         let switchedAccount = false;
+        let priorId: string | null = null;
         try {
             const priorRaw = await storage.getItem("userData");
             if (priorRaw) {
                 const priorUser = JSON.parse(priorRaw);
-                const priorId = priorUser?._id || priorUser?.id;
+                priorId = priorUser?._id || priorUser?.id || null;
                 const nextId = userData?._id || userData?.id;
                 if (priorId && nextId && String(priorId) !== String(nextId)) {
                     switchedAccount = true;
@@ -245,8 +247,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
         } catch {}
 
-        // Purge prior AsyncStorage API/UI caches on login (and offline queues when switching accounts)
+        // Purge prior AsyncStorage API/UI caches on login (and offline queues + prior call-sync cursor when switching accounts)
         await clearUserAsyncCaches(switchedAccount);
+        if (switchedAccount && priorId) {
+            await CallSyncService.clearSyncCursor(priorId);
+        } else {
+            await CallSyncService.retireLegacyGlobalCursor();
+        }
+
+        const nextUserId = userData?._id || userData?.id ? String(userData._id || userData.id) : null;
+        CallSyncService.setActiveUserId(nextUserId);
 
         setToken(newToken);
         setRefreshToken(newRefreshToken);
@@ -261,6 +271,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const logout = async (skipServerRevoke = false) => {
         const currentToken = token;
         const currentRefresh = refreshToken;
+        const priorUserId = user?._id || user?.id || null;
 
         if (!skipServerRevoke && currentToken) {
             try {
@@ -274,6 +285,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
         }
 
+        await CallSyncService.clearSyncCursor(priorUserId);
         setToken(null);
         setRefreshToken(null);
         setUser(null);
