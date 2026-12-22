@@ -117,27 +117,103 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
     expect(await SecureStore.getItemAsync(SECURE_QUEUE_INDEX_KEY)).toContain('legacy_mut_1');
   });
 
-  it('prunes expired items beyond 7-day retention and enforces queue capacity limit', async () => {
-    const expiredDate = new Date(Date.now() - OFFLINE_QUEUE_RETENTION_MS - 60000).toISOString();
+  it('preserves records older than 7 days across legacy migration, SecureStore reads, and enforces queue capacity without silent pruning', async () => {
+    const tenDaysAgoIso = new Date(Date.now() - OFFLINE_QUEUE_RETENTION_MS - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const twelveDaysAgoIso = new Date(Date.now() - OFFLINE_QUEUE_RETENTION_MS - 5 * 24 * 60 * 60 * 1000).toISOString();
+
     await AsyncStorage.setItem(
       OFFLINE_QUEUE_STORAGE_KEY,
       JSON.stringify([
         {
-          id: 'stale_1',
+          id: 'old_pending_1',
           method: 'POST',
           url: '/activities',
-          payload: { subject: 'Expired' },
-          idempotencyKey: 'stale-k',
-          createdAt: expiredDate,
+          payload: { subject: 'Old pending' },
+          idempotencyKey: 'old-pending-key',
+          createdAt: twelveDaysAgoIso,
           attempts: 1,
+          status: 'pending',
+        },
+        {
+          id: 'old_failed_1',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Old failed' },
+          idempotencyKey: 'old-failed-key',
+          createdAt: tenDaysAgoIso,
+          attempts: 5,
+          status: 'failed',
+        },
+        {
+          id: 'old_conflict_1',
+          method: 'PUT',
+          url: '/activities/1',
+          payload: { status: 'Completed' },
+          idempotencyKey: 'old-conflict-key',
+          createdAt: tenDaysAgoIso,
+          attempts: 1,
+          status: 'conflict',
+        },
+        {
+          id: 'old_syncing_1',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Old syncing' },
+          idempotencyKey: 'old-syncing-key',
+          createdAt: twelveDaysAgoIso,
+          attempts: 0,
+          status: 'syncing',
+        },
+      ])
+    );
+
+    await AsyncStorage.setItem(
+      LEGACY_RENTAL_OUTBOX_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'old_rental_1',
+          actionType: 'COMPLETE_INSPECTION',
+          endpoint: '/rental/inspections/old-1/complete',
+          method: 'POST',
+          payload: { idempotencyKey: 'old-rental-key', overallRating: 4 },
+          idempotencyKey: 'old-rental-key',
+          createdAt: twelveDaysAgoIso,
+          attempts: 0,
+          status: 'pending',
+        },
+        // Duplicate idempotencyKey across sources must not create duplicate entries
+        {
+          id: 'old_dup_pending',
+          actionType: 'COMPLETE_INSPECTION',
+          endpoint: '/rental/inspections/dup/complete',
+          method: 'POST',
+          payload: { idempotencyKey: 'old-pending-key' },
+          idempotencyKey: 'old-pending-key',
+          createdAt: tenDaysAgoIso,
+          attempts: 0,
           status: 'pending',
         },
       ])
     );
 
-    expect(await getOfflineQueue()).toHaveLength(0);
+    const migrated = await getOfflineQueue();
+    expect(migrated).toHaveLength(5);
+    expect(migrated.map((q) => q.idempotencyKey)).toEqual([
+      'old-pending-key',
+      'old-syncing-key',
+      'old-rental-key',
+      'old-failed-key',
+      'old-conflict-key',
+    ]);
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+    expect(await AsyncStorage.getItem(LEGACY_RENTAL_OUTBOX_STORAGE_KEY)).toBeNull();
 
-    for (let i = 0; i < MAX_OFFLINE_QUEUE_SIZE; i += 1) {
+    // Simulated restart/read keeps old SecureStore records visible
+    const afterRestart = await getOfflineQueue();
+    expect(afterRestart).toHaveLength(5);
+
+    // Enqueue 20 more items to reach MAX_OFFLINE_QUEUE_SIZE (25); existing old items preserved and 26th rejected
+    for (let i = 0; i < MAX_OFFLINE_QUEUE_SIZE - 5; i += 1) {
       await enqueueOfflineMutation({
         method: 'POST',
         url: '/activities',
@@ -154,6 +230,93 @@ describe('Offline Mutation Queue (M5 / M16-R1 Hardened)', () => {
         idempotencyKey: 'cap-overflow',
       })
     ).rejects.toThrow(/Offline queue limit/);
+
+    const fullQueue = await getOfflineQueue();
+    expect(fullQueue).toHaveLength(MAX_OFFLINE_QUEUE_SIZE);
+    expect(fullQueue.some((q) => q.idempotencyKey === 'old-pending-key')).toBe(true);
+    expect(fullQueue.some((q) => q.idempotencyKey === 'old-failed-key')).toBe(true);
+    expect(fullQueue.some((q) => q.idempotencyKey === 'old-conflict-key')).toBe(true);
+    expect(fullQueue.some((q) => q.idempotencyKey === 'old-syncing-key')).toBe(true);
+  });
+
+  it('normalizes invalid or missing timestamps safely without deleting queued mutations and avoids cross-source duplicates', async () => {
+    const existing = await enqueueOfflineMutation({
+      method: 'POST',
+      url: '/activities',
+      payload: { subject: 'Existing SecureStore record' },
+      idempotencyKey: 'shared-idem-key',
+    });
+
+    await AsyncStorage.setItem(
+      OFFLINE_QUEUE_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'bad_ts_invalid',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Invalid string ts' },
+          idempotencyKey: 'bad-ts-key-1',
+          createdAt: 'not-a-valid-date',
+          attempts: 0,
+          status: 'pending',
+        },
+        {
+          id: 'bad_ts_missing',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Missing ts' },
+          idempotencyKey: 'bad-ts-key-2',
+          attempts: 0,
+          status: 'failed',
+        },
+        {
+          id: 'dup_across_sources',
+          method: 'POST',
+          url: '/activities',
+          payload: { subject: 'Duplicate should be deduped' },
+          idempotencyKey: existing.idempotencyKey,
+          attempts: 0,
+          status: 'pending',
+        },
+      ])
+    );
+
+    const queue = await getOfflineQueue();
+    expect(queue).toHaveLength(3);
+    const inv = queue.find((q) => q.idempotencyKey === 'bad-ts-key-1')!;
+    const mis = queue.find((q) => q.idempotencyKey === 'bad-ts-key-2')!;
+    expect(Number.isFinite(Date.parse(inv.createdAt))).toBe(true);
+    expect(Number.isFinite(Date.parse(mis.createdAt))).toBe(true);
+    expect(queue.filter((q) => q.idempotencyKey === existing.idempotencyKey)).toHaveLength(1);
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('preserves old legacy records when migration fails on SecureStore persistence error', async () => {
+    const expiredDate = new Date(Date.now() - OFFLINE_QUEUE_RETENTION_MS - 86400000).toISOString();
+    const oldLegacy = JSON.stringify([
+      {
+        id: 'old_mig_fail_1',
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'Old pending outcome' },
+        idempotencyKey: 'old-mig-fail-key',
+        createdAt: expiredDate,
+        attempts: 0,
+        status: 'pending',
+      },
+    ]);
+    await AsyncStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, oldLegacy);
+
+    (SecureStore.setItemAsync as jest.Mock).mockRejectedValueOnce(new Error('SecureStore unavailable'));
+    await expect(getOfflineQueue()).rejects.toThrow(/Offline queue migration failed/);
+    expect(getLastOfflineMigrationStatus().status).toBe('blocked');
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBe(oldLegacy);
+
+    // Recovers without losing old record
+    const recovered = await getOfflineQueue();
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0].idempotencyKey).toBe('old-mig-fail-key');
+    expect(await AsyncStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY)).toBeNull();
   });
 
   it('replays with X-Idempotency-Key and preserves server truth on 409 conflicts and 403 failures', async () => {

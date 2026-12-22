@@ -236,10 +236,26 @@ export function minimizeOfflinePayload(raw: Record<string, any>, url?: string): 
   return safe;
 }
 
-function isWithinRetention(item: QueuedMutation, nowMs = Date.now()): boolean {
+export function normalizeTimestampSafe(rawTs: unknown): string {
+  if (typeof rawTs === 'string') {
+    const trimmed = rawTs.trim();
+    if (trimmed && Number.isFinite(Date.parse(trimmed))) {
+      return trimmed;
+    }
+  }
+  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
+    return new Date(rawTs).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+/**
+ * Diagnostic threshold check only — never used to delete queued mutations automatically.
+ */
+export function isOlderThanRetentionThreshold(item: QueuedMutation, nowMs = Date.now()): boolean {
   const createdMs = Date.parse(item.createdAt || '');
-  if (!Number.isFinite(createdMs)) return true;
-  return nowMs - createdMs <= OFFLINE_QUEUE_RETENTION_MS;
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs > OFFLINE_QUEUE_RETENTION_MS;
 }
 
 function sanitizeMutationKeyId(id: string): string {
@@ -579,13 +595,11 @@ function parseLegacyQueueRecords(
       payload: minimizeOfflinePayload(rawItem.payload || {}, resolvedUrl),
       actionType: rawItem.actionType ? String(rawItem.actionType).slice(0, 60) : undefined,
       entityLabel: rawItem.entityLabel ? String(rawItem.entityLabel).slice(0, 120) : undefined,
-      createdAt: rawItem.createdAt || rawItem.capturedAt || new Date().toISOString(),
+      createdAt: normalizeTimestampSafe(rawItem.createdAt ?? rawItem.capturedAt),
       attempts: Number(rawItem.attempts ?? rawItem.retryCount ?? 0) || 0,
       status: normalizedStatus,
     };
-    if (isWithinRetention(normalized)) {
-      records.push(normalized);
-    }
+    records.push(normalized);
   }
 
   return { empty: false, records };
@@ -650,13 +664,15 @@ async function readQueueWithSerializedUnsafe(): Promise<{
     if (!item || !item.idempotencyKey) {
       throw new Error(`Invalid protected offline mutation "${safeId}"`);
     }
-    if (isWithinRetention(item)) {
-      if (!itemsByKey.has(item.idempotencyKey)) {
-        itemsByKey.set(item.idempotencyKey, { item, seq: seqCounter });
-        seqCounter += 1;
-      }
-      existingSerializedById.set(safeId, itemRaw);
+    const normalizedItem: QueuedMutation = {
+      ...item,
+      createdAt: normalizeTimestampSafe(item.createdAt),
+    };
+    if (!itemsByKey.has(normalizedItem.idempotencyKey)) {
+      itemsByKey.set(normalizedItem.idempotencyKey, { item: normalizedItem, seq: seqCounter });
+      seqCounter += 1;
     }
+    existingSerializedById.set(safeId, itemRaw);
   }
 
   // 2. Absorb & migrate any legacy AsyncStorage queue/outbox items with zero data loss

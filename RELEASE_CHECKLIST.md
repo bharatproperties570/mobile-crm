@@ -15,7 +15,7 @@
 ## 2. Automated Verification Gates (Run Before Release)
 - [ ] `npm ci` (clean deterministic install from `package-lock.json` + `patch-package`)
 - [ ] `npx tsc --noEmit` (must exit `0` with `0` errors)
-- [ ] `npm test -- --no-cache --runInBand` (all 15 suites / 87 tests must pass)
+- [ ] `npm test -- --no-cache --runInBand` (all 15 suites / 89 tests must pass)
 - [ ] `git diff --check` (no trailing whitespace or merge conflict markers)
 - [ ] `npx expo-doctor` (verify zero duplicate native dependencies; only upstream Hermes V1 notice and SDK 56 minor package version advisory remain)
 - [ ] Verify `.quarantine/` contains only archived legacy scripts and is not imported anywhere
@@ -36,7 +36,7 @@ Because mobile-only remediation cannot alter backend routes/deployments, complet
 - [ ] **Phase 11 Cross-System Documents & Media**: Upload/preview documents across Contact, Lead, Deal, Project, and Inventory (Media category lookup `Document-Category` -> `"Media"` + Image/Video sub-categories), verifying Web <-> Mobile visibility and S3 signed download URL expiry handling.
 - [ ] **Authentication & Device Push Registration**: Verify login, `/auth/me` role capability hydration, `/auth/refresh` concurrency on 401, `/auth/logout` revocation, and `POST /auth/register-device` on a physical Android custom dev client.
 - [ ] **Android Telephony (Physical Device)**: Verify `react-native-callkeep` + `react-native-call-log` on Android custom dev client (permissions prompt, delta `last_call_sync_ts` deduplication, outcome navigation).
-- [ ] **Offline Mutation Queue**: Disconnect network, complete a Call Outcome or Rental Field Inspection/Handover/Visit Stop, reconnect, verify queued SecureStore mutations replay with `X-Idempotency-Key` without duplicate records.
+- [ ] **Offline Mutation Queue**: Disconnect network, complete a Call Outcome or Rental Field Inspection/Handover/Visit Stop, reconnect, verify queued SecureStore mutations replay with `X-Idempotency-Key` without duplicate records. All `pending`, `syncing`, `failed`, and `conflict` records are retained zero-loss regardless of age (no silent 7-day age pruning or automatic failed/conflict deletion; new enqueues block at capacity `25` while preserving existing records, and only explicit user actions or logout remove entries).
 - [ ] **Rental Field Ops & Contact Reveal**: Verify `/rental/field-command-summary`, inspections, mandate consent/heartbeat, visit tours, move-in/move-out handovers, incentives wallet, and role-gated `contactReveal` on staging.
 - [ ] **Backend & Live Execution Details**: See [ENTERPRISE_LIVE_TEST_AND_BACKEND_PLAN.md](./ENTERPRISE_LIVE_TEST_AND_BACKEND_PLAN.md) for executable staging scripts and MongoDB partial unique index plan.
 - [ ] **Backend Follow-Up Items**:
