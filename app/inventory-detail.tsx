@@ -4,6 +4,12 @@ import {
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
+import {
+    partitionInventoryDocuments,
+    isInventoryMediaVideo,
+    isIncompletePhase11Document,
+    tagLegacyInventoryMedia,
+} from "@/utils/inventoryDocuments";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
@@ -82,29 +88,23 @@ export default function InventoryDetailScreen() {
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState(0);
 
-    const { documents: allDocs, handlePreview: handleDocPreview } = useDocumentManager({
+    const { documents: allDocs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
         entityType: "Inventory",
         entityId: id as string,
         legacyDocuments: [
-            ...(inv?.inventoryDocuments || []).map((d: any) => ({ ...d, _mediaLegacyType: 'doc' })),
-            ...(inv?.inventoryImages || []).map((d: any) => ({ ...d, _mediaLegacyType: 'image' })),
-            ...(inv?.inventoryVideos || []).map((d: any) => ({ ...d, _mediaLegacyType: 'video' }))
+            ...tagLegacyInventoryMedia(inv?.inventoryDocuments, 'doc'),
+            ...tagLegacyInventoryMedia(inv?.inventoryImages, 'image'),
+            ...tagLegacyInventoryMedia(inv?.inventoryVideos, 'video'),
         ]
     });
-    
-    // EVIDENCE BLOCKER: DocumentCategory is a Lookup ObjectId, not the literal string "Media".
-    // Therefore, we cannot safely classify Phase 11 documents as Media vs generic Documents.
-    // All Phase 11 docs map to generic Documents to preserve safety. Legacy media maps to Media gallery.
-    const displayDocs = allDocs.filter((d: NormalizedDocument) => 
-        d.source === 'phase11' || 
-        (d.source === 'legacy' && d.originalData._mediaLegacyType === 'doc')
-    );
-    
-    const displayMedia = allDocs.filter((d: NormalizedDocument) => 
-        d.source === 'legacy' && (d.originalData._mediaLegacyType === 'image' || d.originalData._mediaLegacyType === 'video')
-    );
+
+    // Partition Phase 11 records using authoritative Document-Category / Document-Type
+    // lookup metadata (never MIME alone) so ordinary scanned documents stay in Documents
+    // while Media images/videos appear alongside legacy media in Media Gallery.
+    const { displayDocs, displayMedia } = partitionInventoryDocuments(allDocs, getLookupValue);
 
     const lastFetchRef = useRef<number>(0);
+    const hasFocusedOnceRef = useRef<boolean>(false);
 
     const resolveStatus = (val: any): string => {
         if (!val) return '';
@@ -228,6 +228,16 @@ export default function InventoryDetailScreen() {
         useCallback(() => {
             fetchData();
         }, [fetchData])
+    );
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedOnceRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedOnceRef.current = true;
+            }
+        }, [refreshDocuments])
     );
 
     // Senior Optimization: If we have ghost data, don't show the full-screen loader
@@ -571,11 +581,16 @@ export default function InventoryDetailScreen() {
                                 <Text style={styles.emptyText}>No documents recorded.</Text>
                             ) : (
                                 displayDocs.map((doc: NormalizedDocument, i: number) => {
-                                    const docType = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type || doc.name) : (doc.originalData.documentType || doc.name);
-                                    const docNo = doc.source === 'phase11' ? (doc.originalData.metadata?.documentNo || doc.originalData.metadata?.documentNumber) : doc.originalData.documentNo;
+                                    const meta = doc.originalData?.metadata;
+                                    const rawDocType = doc.source === 'phase11'
+                                        ? (meta?.type || meta?.documentType || meta?.documentName || doc.name)
+                                        : (doc.originalData?.documentType || doc.name);
+                                    const resolvedDocType = lv(rawDocType, getLookupValue);
+                                    const docType = resolvedDocType !== "—" ? resolvedDocType : (doc.name || "Document");
+                                    const docNo = doc.source === 'phase11' ? (meta?.documentNo || meta?.documentNumber) : doc.originalData?.documentNo;
                                     
                                     return (
-                                        <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
+                                        <View key={doc.id || i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
                                             <Ionicons name="document-text" size={20} color={theme.primary} />
                                             <View style={styles.docInfo}>
                                                 <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
@@ -601,18 +616,28 @@ export default function InventoryDetailScreen() {
                                     <Text style={styles.emptyText}>No media uploaded.</Text>
                                 ) : (
                                     displayMedia.map((doc: NormalizedDocument, i: number) => {
-                                        const isVideo = doc.source === 'phase11' 
-                                            ? (doc.originalData.metadata?.type === 'Video' || doc.mimeType?.startsWith('video'))
-                                            : (doc.originalData._mediaLegacyType === 'video' || doc.legacyUrl?.includes('.mp4'));
-                                            
-                                        const title = doc.source === 'phase11' ? (doc.originalData.metadata?.name || "Media") : (doc.originalData.title || "Media");
+                                        const isVideo = isInventoryMediaVideo(doc, getLookupValue);
+                                        const isIncomplete = isIncompletePhase11Document(doc);
+                                        const title = doc.source === 'phase11'
+                                            ? (doc.originalData?.metadata?.name || doc.name || "Media")
+                                            : (doc.originalData?.title || doc.name || "Media");
 
                                         return (
-                                            <TouchableOpacity key={i} style={styles.mediaItem} onPress={() => handleDocPreview(doc)}>
-                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: theme.border }]}>
-                                                    <Ionicons name={isVideo ? "play-circle" : "image"} size={32} color={theme.primary} />
+                                            <TouchableOpacity
+                                                key={doc.id || i}
+                                                style={styles.mediaItem}
+                                                onPress={() => isIncomplete
+                                                    ? Alert.alert("Incomplete Upload", "This media record does not have an uploaded file yet. Please re-upload it.")
+                                                    : handleDocPreview(doc)
+                                                }
+                                            >
+                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: isIncomplete ? '#F59E0B' : theme.border }]}>
+                                                    <Ionicons name={isIncomplete ? "warning-outline" : (isVideo ? "play-circle" : "image")} size={32} color={isIncomplete ? '#F59E0B' : theme.primary} />
                                                 </View>
                                                 <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
+                                                {isIncomplete && (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309', marginTop: 2 }}>Incomplete</Text>
+                                                )}
                                             </TouchableOpacity>
                                         );
                                     })
