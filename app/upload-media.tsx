@@ -15,6 +15,64 @@ import { getHierarchicalDocs } from "@/services/lookups.service";
 const { width } = Dimensions.get("window");
 const GRID_SIZE = (width - 60) / 3;
 
+export const VIDEO_UPLOAD_UNAVAILABLE_MESSAGE =
+    "Video upload is currently unavailable. Please select an image.";
+
+const VIDEO_EXTENSION_REGEX = /\.(mp4|m4v|mov|avi|mkv|webm|3gp|3g2|wmv|flv|f4v|mpeg|mpg|ts|m2ts|ogv)(?:[?#].*)?$/i;
+const EXTRA_VIDEO_MIME_TYPES = new Set([
+    "application/mp4",
+    "application/x-mpegurl",
+    "application/vnd.apple.mpegurl",
+]);
+
+/**
+ * Validates actual asset metadata (MIME type, web File type, asset type, data URI,
+ * and filename/URI extension fallback) so video payloads cannot enter the upload pipeline
+ * while backend video scanning/policy remains disabled.
+ */
+export function isVideoMediaAsset(asset: any): boolean {
+    if (!asset || typeof asset !== "object") return false;
+
+    const mimeCandidates = [asset.mimeType, asset.file?.type];
+    for (const rawMime of mimeCandidates) {
+        if (typeof rawMime === "string") {
+            const cleanMime = rawMime.split(";")[0].trim().toLowerCase();
+            if (cleanMime.startsWith("video/") || EXTRA_VIDEO_MIME_TYPES.has(cleanMime)) {
+                return true;
+            }
+        }
+    }
+
+    if (typeof asset.type === "string" && asset.type.trim().toLowerCase() === "video") {
+        return true;
+    }
+
+    if (typeof asset.uri === "string" && /^data:video\//i.test(asset.uri.trim())) {
+        return true;
+    }
+
+    const nameCandidates = [asset.name, asset.fileName, asset.file?.name, asset.uri];
+    for (const candidate of nameCandidates) {
+        if (typeof candidate === "string" && VIDEO_EXTENSION_REGEX.test(candidate.trim())) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function inferImageMimeType(asset: any): string {
+    const rawMime = typeof asset?.mimeType === "string" ? asset.mimeType.split(";")[0].trim() : "";
+    if (rawMime.toLowerCase().startsWith("image/")) {
+        return rawMime;
+    }
+    const filename = String(asset?.name || asset?.fileName || asset?.uri || "").toLowerCase();
+    if (/\.png(?:[?#].*)?$/.test(filename)) {
+        return "image/png";
+    }
+    return "image/jpeg";
+}
+
 export default function UploadMediaScreen() {
     const router = useRouter();
     const params = useLocalSearchParams<{ id?: string; inventoryId?: string }>();
@@ -47,7 +105,7 @@ export default function UploadMediaScreen() {
     const pickMedia = async () => {
         try {
             const result = await DocumentPicker.getDocumentAsync({
-                type: ["image/*", "video/*"],
+                type: ["image/*"],
                 multiple: true,
                 copyToCacheDirectory: true
             });
@@ -67,6 +125,14 @@ export default function UploadMediaScreen() {
             Alert.alert("Error", "Inventory ID is missing. Upload cannot proceed.");
             return;
         }
+
+        const validImageAssets = assets.filter((asset) => !isVideoMediaAsset(asset));
+        const rejectedVideoCount = assets.length - validImageAssets.length;
+        if (validImageAssets.length === 0) {
+            Alert.alert("Video Not Supported", VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+            return;
+        }
+
         setUploading(true);
         try {
             const catRes = await getHierarchicalDocs();
@@ -85,24 +151,22 @@ export default function UploadMediaScreen() {
             let lastErrorMessage = "";
             let sawMaintenanceLock = false;
 
-            const videoType = (mediaCat.subCategories || []).find((s: any) => s.lookup_value === "Video" || s.lookup_value === "Videos");
             const imageType = (mediaCat.subCategories || []).find((s: any) => s.lookup_value === "Image" || s.lookup_value === "Images");
 
-            for (const asset of assets) {
+            for (const asset of validImageAssets) {
                 let createdDocumentId: string | null = null;
                 let uploadSucceeded = false;
                 let assetErrorMessage = "";
                 let assetIsMaintenanceLock = false;
 
                 try {
-                    const isVideo = asset.mimeType?.startsWith('video');
-                    const matchedType = isVideo ? videoType : imageType;
+                    const matchedType = imageType;
 
                     const metadata: any = {
                         documentCategory: mediaCat._id,
                         documentName: mediaCat.lookup_value,
                         name: asset.name || asset.fileName || `upload_${Date.now()}`,
-                        type: matchedType ? matchedType.lookup_value : (isVideo ? "Video" : "Image")
+                        type: matchedType ? matchedType.lookup_value : "Image"
                     };
 
                     if (matchedType && matchedType._id) {
@@ -129,15 +193,20 @@ export default function UploadMediaScreen() {
                         // Step 2: Upload File
                         const formData = new FormData();
                         if (Platform.OS === 'web') {
-                            const response = await fetch(asset.uri);
-                            const blob = await response.blob();
-                            formData.append('file', blob, asset.name || asset.fileName || `upload_${Date.now()}`);
+                            const nativeFile = asset.file;
+                            if (nativeFile) {
+                                formData.append('file', nativeFile);
+                            } else {
+                                const response = await fetch(asset.uri);
+                                const blob = await response.blob();
+                                formData.append('file', blob, asset.name || asset.fileName || `upload_${Date.now()}`);
+                            }
                         } else {
                             const fileUri = Platform.OS === "android" ? asset.uri : asset.uri.replace("file://", "");
                             formData.append("file", {
                                 uri: fileUri,
                                 name: asset.name || asset.fileName || `upload_${Date.now()}`,
-                                type: asset.mimeType || "image/jpeg"
+                                type: inferImageMimeType(asset)
                             } as any);
                         }
 
@@ -197,24 +266,29 @@ export default function UploadMediaScreen() {
             // DO NOT manually push the resulting document URL into inventory.media
             // Legacy arrays remain untouched. Phase 11 Media is served via useDocumentManager.
             const totalCount = assets.length;
+            const rejectedVideoNote = rejectedVideoCount > 0 ? `\n${VIDEO_UPLOAD_UNAVAILABLE_MESSAGE}` : "";
             const recoveryNote = incompleteDocumentIds.length > 0
                 ? `\n\n${incompleteDocumentIds.length} incomplete record(s) could not be removed automatically and require recovery (${incompleteDocumentIds.join(', ')}).`
                 : "";
 
-            if (successCount === totalCount && failedCount === 0) {
+            if (successCount === totalCount && failedCount === 0 && rejectedVideoCount === 0) {
                 Alert.alert("Success", `${successCount} file(s) uploaded successfully`, [
                     { text: "OK", onPress: () => router.back() }
                 ]);
             } else if (successCount > 0) {
+                const outcomeDetails = [
+                    failedCount > 0 ? `${failedCount} failed.` : "",
+                    rejectedVideoCount > 0 ? `${rejectedVideoCount} skipped.` : "",
+                ].filter(Boolean).join(" ");
                 Alert.alert(
                     "Partial Upload",
-                    `${successCount} of ${totalCount} file(s) uploaded. ${failedCount} failed.${lastErrorMessage ? `\n${lastErrorMessage}` : ""}${recoveryNote}`,
+                    `${successCount} of ${totalCount} file(s) uploaded.${outcomeDetails ? ` ${outcomeDetails}` : ""}${lastErrorMessage ? `\n${lastErrorMessage}` : ""}${rejectedVideoNote}${recoveryNote}`,
                     [{ text: "OK", onPress: () => router.back() }]
                 );
             } else {
                 Alert.alert(
                     sawMaintenanceLock ? "Maintenance Mode" : "Upload Failed",
-                    `${failedCount} of ${totalCount} file(s) failed to upload.${lastErrorMessage ? `\n${lastErrorMessage}` : ""}${recoveryNote}`
+                    `${failedCount + rejectedVideoCount} of ${totalCount} file(s) failed to upload.${lastErrorMessage ? `\n${lastErrorMessage}` : ""}${rejectedVideoNote}${recoveryNote}`
                 );
             }
         } catch (error: any) {

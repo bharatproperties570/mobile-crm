@@ -2,7 +2,10 @@ import React from 'react';
 import { Alert } from 'react-native';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as DocumentPicker from 'expo-document-picker';
-import UploadMediaScreen from '../upload-media';
+import UploadMediaScreen, {
+  isVideoMediaAsset,
+  VIDEO_UPLOAD_UNAVAILABLE_MESSAGE,
+} from '../upload-media';
 import { getInventoryById, updateInventory } from '@/services/inventory.service';
 import { getHierarchicalDocs } from '@/services/lookups.service';
 import { createDocument, uploadContent, deleteDocument } from '@/services/documents.service';
@@ -47,7 +50,7 @@ jest.mock('@/services/documents.service', () => ({
   deleteDocument: jest.fn(),
 }));
 
-describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
+describe('UploadMediaScreen Phase 11 Upload Reliability & Video UX Alignment (M16-R2.7 / M16-R2.21)', () => {
   const mediaHierarchy = {
     status: 'success',
     data: [
@@ -73,23 +76,134 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     (deleteDocument as jest.Mock).mockResolvedValue({ data: { deleted: true }, error: null });
   });
 
-  it('reports accurate success when all selected image and video files upload without mutating legacy arrays', async () => {
+  it('configures DocumentPicker for images only and excludes video/* selection', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({ canceled: true, assets: [] });
+
+    const { getByText } = render(<UploadMediaScreen />);
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByText('Add Media'));
+
+    await waitFor(() => {
+      expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: ['image/*'],
+          multiple: true,
+          copyToCacheDirectory: true,
+        })
+      );
+    });
+    const pickerCall = (DocumentPicker.getDocumentAsync as jest.Mock).mock.calls[0][0];
+    expect(pickerCall.type).not.toContain('video/*');
+  });
+
+  it('classifies video MIME, disguised extensions, web file types, data URIs, and missing-MIME video extensions safely', () => {
+    expect(isVideoMediaAsset({ uri: 'file:///photo.jpg', name: 'photo.jpg', mimeType: 'image/jpeg' })).toBe(false);
+    expect(isVideoMediaAsset({ uri: 'file:///floorplan.png', name: 'floorplan.png', mimeType: 'image/png' })).toBe(false);
+
+    expect(isVideoMediaAsset({ uri: 'file:///tour.mp4', name: 'tour.mp4', mimeType: 'video/mp4' })).toBe(true);
+    expect(isVideoMediaAsset({ uri: 'file:///disguised.jpg', name: 'disguised.jpg', mimeType: 'video/mp4' })).toBe(true);
+    expect(isVideoMediaAsset({ uri: 'file:///clip.mov', name: 'clip.mov', mimeType: 'application/octet-stream' })).toBe(true);
+    expect(isVideoMediaAsset({ uri: 'content://media/video/12.webm' })).toBe(true);
+    expect(isVideoMediaAsset({ uri: 'file:///unknown', name: 'unknown', type: 'video' })).toBe(true);
+    expect(isVideoMediaAsset({ uri: 'file:///blob', file: { name: 'clip', type: 'video/quicktime' } })).toBe(true);
+    expect(isVideoMediaAsset({ uri: 'data:video/mp4;base64,AAAA', name: 'inline' })).toBe(true);
+  });
+
+  it('rejects video MIME selection cleanly without calling createDocument or uploadContent', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///disguised.jpg', name: 'disguised.jpg', mimeType: 'video/mp4' }],
+    });
+
+    const { getByText } = render(<UploadMediaScreen />);
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByText('Add Media'));
+
+    await waitFor(() => {
+      expect(Alert.alert).toHaveBeenCalledWith('Video Not Supported', VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+    });
+    expect(createDocument).not.toHaveBeenCalled();
+    expect(uploadContent).not.toHaveBeenCalled();
+    expect(deleteDocument).not.toHaveBeenCalled();
+    expect(mockBack).not.toHaveBeenCalled();
+  });
+
+  it('rejects video file extension when MIME metadata is missing or generic', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///site-tour.mov', name: 'site-tour.mov', mimeType: 'application/octet-stream' }],
+    });
+
+    const { getByText } = render(<UploadMediaScreen />);
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByText('Add Media'));
+
+    await waitFor(() => {
+      expect(Alert.alert).toHaveBeenCalledWith('Video Not Supported', VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+    });
+    expect(createDocument).not.toHaveBeenCalled();
+    expect(uploadContent).not.toHaveBeenCalled();
+  });
+
+  it('in mixed image + video selection, uploads only valid images and never uploads or reports the video as uploaded', async () => {
     (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
       canceled: false,
       assets: [
-        { uri: 'file:///photo.jpg', name: 'photo.jpg', mimeType: 'image/jpeg' },
-        { uri: 'file:///tour.mp4', name: 'tour.mp4', mimeType: 'video/mp4' },
+        { uri: 'file:///front.jpg', name: 'front.jpg', mimeType: 'image/jpeg' },
+        { uri: 'file:///walkthrough.mp4', name: 'walkthrough.mp4', mimeType: 'video/mp4' },
+      ],
+    });
+    (createDocument as jest.Mock).mockResolvedValueOnce({
+      data: { document: { documentId: 'doc-img-only' } },
+      error: null,
+    });
+    (uploadContent as jest.Mock).mockResolvedValueOnce({
+      data: { document: { documentId: 'doc-img-only' } },
+      error: null,
+    });
+
+    const { getByText } = render(<UploadMediaScreen />);
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByText('Add Media'));
+
+    await waitFor(() => {
+      expect(createDocument).toHaveBeenCalledTimes(1);
+      expect(uploadContent).toHaveBeenCalledTimes(1);
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.stringContaining('1 of 2 file(s) uploaded. 1 skipped.'),
+        expect.any(Array)
+      );
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.stringContaining(VIDEO_UPLOAD_UNAVAILABLE_MESSAGE),
+        expect.any(Array)
+      );
+    });
+    expect(Alert.alert).not.toHaveBeenCalledWith('Success', expect.anything(), expect.anything());
+  });
+
+  it('reports accurate success when all selected supported image files upload without mutating legacy arrays', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [
+        { uri: 'file:///photo1.jpg', name: 'photo1.jpg', mimeType: 'image/jpeg' },
+        { uri: 'file:///photo2.png', name: 'photo2.png', mimeType: 'image/png' },
       ],
     });
     (createDocument as jest.Mock)
-      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-img' } }, error: null })
-      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-vid' } }, error: null });
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-img-1' } }, error: null })
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-img-2' } }, error: null });
     (uploadContent as jest.Mock)
-      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-img' } }, error: null })
-      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-vid' } }, error: null });
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-img-1' } }, error: null })
+      .mockResolvedValueOnce({ data: { document: { documentId: 'doc-img-2' } }, error: null });
 
     const { getByText } = render(<UploadMediaScreen />);
-    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(getByText('Add Media'));
 
@@ -114,8 +228,8 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
       entityId: 'inv-200',
       metadata: expect.objectContaining({
         documentCategory: '64a000000000000000000001',
-        documentType: '64b000000000000000000002',
-        type: 'Video',
+        documentType: '64b000000000000000000001',
+        type: 'Image',
       }),
     }));
     expect(updateInventory).not.toHaveBeenCalled();
@@ -138,7 +252,7 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     });
 
     const { getByText } = render(<UploadMediaScreen />);
-    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(getByText('Add Media'));
 
@@ -174,7 +288,7 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     (deleteDocument as jest.Mock).mockRejectedValueOnce(new Error('Network timeout during delete'));
 
     const { getByText } = render(<UploadMediaScreen />);
-    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(getByText('Add Media'));
 
@@ -197,13 +311,13 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     expect(mockBack).not.toHaveBeenCalled();
   });
 
-  it('tracks exact counts across 3 mixed assets (1 success, 1 cleaned failure, 1 thrown cleanup) (M16-R2.8)', async () => {
+  it('tracks exact counts across 3 mixed image assets (1 success, 1 cleaned failure, 1 thrown cleanup) (M16-R2.8)', async () => {
     (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
       canceled: false,
       assets: [
         { uri: 'file:///good.jpg', name: 'good.jpg', mimeType: 'image/jpeg' },
         { uri: 'file:///clean-fail.jpg', name: 'clean-fail.jpg', mimeType: 'image/jpeg' },
-        { uri: 'file:///throw-fail.mp4', name: 'throw-fail.mp4', mimeType: 'video/mp4' },
+        { uri: 'file:///throw-fail.png', name: 'throw-fail.png', mimeType: 'image/png' },
       ],
     });
     (createDocument as jest.Mock)
@@ -219,7 +333,7 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
       .mockRejectedValueOnce(new Error('DELETE 500'));
 
     const { getByText } = render(<UploadMediaScreen />);
-    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(getByText('Add Media'));
 
@@ -250,12 +364,12 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     });
   });
 
-  it('reports accurate partial multi-file upload counts and surfaces failed orphan cleanup', async () => {
+  it('reports accurate partial multi-image upload counts and surfaces failed orphan cleanup', async () => {
     (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
       canceled: false,
       assets: [
         { uri: 'file:///good.jpg', name: 'good.jpg', mimeType: 'image/jpeg' },
-        { uri: 'file:///fail.mp4', name: 'fail.mp4', mimeType: 'video/mp4' },
+        { uri: 'file:///fail.png', name: 'fail.png', mimeType: 'image/png' },
       ],
     });
     (createDocument as jest.Mock)
@@ -267,7 +381,7 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     (deleteDocument as jest.Mock).mockResolvedValueOnce({ data: null, error: 'Delete failed' });
 
     const { getByText } = render(<UploadMediaScreen />);
-    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(getByText('Add Media'));
 
@@ -294,7 +408,7 @@ describe('UploadMediaScreen Phase 11 Upload Reliability (M16-R2.7)', () => {
     });
 
     const { getByText } = render(<UploadMediaScreen />);
-    await waitFor(() => expect(getByText('Add Media')).toBeTruthy());
+    await waitFor(() => expect(getByText('Add Media')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(getByText('Add Media'));
 
