@@ -6,6 +6,7 @@ import {
     isNetworkOfflineError,
 } from './offlineQueue.service';
 import { validateUploadAsset } from '@/utils/uploadPolicy';
+import { createDocument, deleteDocument, uploadContent } from './documents.service';
 
 export interface GeoCaptureResult {
     latitude: number;
@@ -116,6 +117,128 @@ export async function uploadRentalEvidencePhoto(
         throw new Error('Upload succeeded without a remote URL');
     }
     return String(url);
+}
+
+export interface RentalInspectionDocumentUploadResult {
+    documentId: string;
+    state: string;
+    versionId: string | null;
+    mimeType: string;
+    fileName: string;
+    isClean: boolean;
+    isScanPending: boolean;
+    /** Private Phase 11 logical reference — never a permanent public storage URL */
+    reference: string;
+}
+
+const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
+const SCAN_PENDING_STATES = new Set([
+    'PENDING',
+    'UPLOADING',
+    'PROCESSING',
+    'CONTENT_VALIDATION',
+    'MALWARE_POLICY',
+]);
+
+/**
+ * Phase 11 secure upload flow specifically for `RentalInspection` evidence images
+ * (requires backend M16-R2.33 `RentalInspection` enum + `rentals` RBAC contract).
+ * - Enforces image-only JPEG/PNG validation and 25 MB limit via `validateUploadAsset`.
+ * - Prevents duplicate Document creation on retry when `existingDocumentId` is provided.
+ * - Attempts orphaned PENDING cleanup if byte upload fails.
+ * - Never reports a document as clean (`isClean`) unless server state is strictly `ACTIVE`.
+ */
+export async function uploadRentalInspectionDocument(
+    asset: {
+        uri: string;
+        fileName?: string | null;
+        name?: string | null;
+        mimeType?: string | null;
+        size?: number | null;
+        fileSize?: number | null;
+    },
+    inspectionId: string,
+    meta: {
+        entityName?: string;
+        docCategory?: string;
+        docType?: string;
+        existingDocumentId?: string | null;
+    } = {}
+): Promise<RentalInspectionDocumentUploadResult> {
+    const cleanInspectionId = String(inspectionId || '').trim();
+    if (!OBJECT_ID_HEX_RE.test(cleanInspectionId)) {
+        throw new Error('Valid RentalInspection ID is required for Phase 11 document upload.');
+    }
+
+    const check = validateUploadAsset(asset, { imagesOnly: true });
+    if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+        throw new Error(check.message || 'Unsupported rental inspection image.');
+    }
+
+    let documentId = String(meta.existingDocumentId || '').trim();
+    if (!documentId) {
+        const createRes = await createDocument({
+            entityType: 'RentalInspection',
+            entityId: cleanInspectionId,
+            metadata: {
+                documentCategory: meta.docCategory || 'InspectionPhoto',
+                documentType: meta.docType || 'Image',
+                documentName: check.normalizedFileName,
+                name: meta.entityName || 'Inspection Evidence',
+            },
+        });
+        if (createRes.error || !createRes.data?.document?.documentId) {
+            throw new Error(createRes.error || 'Failed to initialize inspection document record.');
+        }
+        documentId = createRes.data.document.documentId;
+    }
+
+    const formData = new FormData();
+    if (Platform.OS === 'web') {
+        const resp = await fetch(asset.uri);
+        const blob = await resp.blob();
+        formData.append('file', blob, check.normalizedFileName);
+    } else {
+        const fileUri = Platform.OS === 'android' ? asset.uri : asset.uri.replace('file://', '');
+        formData.append('file', {
+            uri: fileUri,
+            name: check.normalizedFileName,
+            type: check.normalizedMimeType,
+        } as any);
+    }
+
+    const uploadRes = await uploadContent(documentId, formData);
+    if (uploadRes.error || !uploadRes.data?.document) {
+        let cleanupNote = '';
+        if (!meta.existingDocumentId) {
+            try {
+                const delRes = await deleteDocument(documentId);
+                if (delRes.error) {
+                    cleanupNote = ` (pending record ${documentId} retained for retry)`;
+                }
+            } catch {
+                cleanupNote = ` (pending record ${documentId} retained for retry)`;
+            }
+        }
+        const err: any = new Error(
+            (uploadRes.error || 'Inspection photo byte upload failed.') + cleanupNote
+        );
+        err.documentId = documentId;
+        throw err;
+    }
+
+    const uploadedDoc = uploadRes.data.document;
+    const state = String(uploadedDoc.state || 'MALWARE_POLICY').toUpperCase();
+    return {
+        documentId: uploadedDoc.documentId || documentId,
+        state,
+        versionId: uploadRes.data.version?.versionId || uploadedDoc.currentVersion || null,
+        mimeType: check.normalizedMimeType,
+        fileName: check.normalizedFileName,
+        isClean: state === 'ACTIVE',
+        isScanPending: SCAN_PENDING_STATES.has(state),
+        reference: `document:${uploadedDoc.documentId || documentId}`,
+    };
 }
 
 export async function getFieldCommandSummary(): Promise<MobileFieldSummaryPayload> {

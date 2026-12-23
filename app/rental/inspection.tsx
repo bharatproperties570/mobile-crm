@@ -13,7 +13,7 @@ import {
     failInspection,
     getCurrentPositionBestEffort,
     getInspections,
-    uploadRentalEvidencePhoto,
+    uploadRentalInspectionDocument,
 } from '@/services/rentalField.service';
 
 const CHECKLIST_VALUES = ['OK', 'Needs Repair', 'Missing', 'Not Applicable'] as const;
@@ -114,13 +114,25 @@ export default function RentalInspectionScreen() {
             const asset = res.assets[0];
             let uploadedUrl = asset.uri;
             try {
-                uploadedUrl = await uploadRentalEvidencePhoto(asset, {
-                    entityType: 'RentalInspection',
-                    entityName: activeInsp?.propertyId?.projectName || 'Inspection',
-                    docCategory: 'InspectionPhoto',
-                });
-            } catch {
-                // Offline retains local URI in queue payload
+                if (activeInsp?._id) {
+                    const uploaded = await uploadRentalInspectionDocument(asset, activeInsp._id, {
+                        entityName: activeInsp?.propertyId?.projectName || 'Inspection',
+                        docCategory: 'InspectionPhoto',
+                    });
+                    uploadedUrl = uploaded.reference;
+                    if (uploaded.isScanPending) {
+                        Alert.alert(
+                            'Security Scan Pending',
+                            'Photo uploaded and queued for malware scanning. It will become viewable once verified.'
+                        );
+                    }
+                } else {
+                    Alert.alert('Upload Blocked', 'Inspection record ID is missing.');
+                    return;
+                }
+            } catch (uploadErr: any) {
+                // Offline/transient failure retains local URI in queue payload; never fake clean upload
+                Alert.alert('Upload Pending', uploadErr?.message || 'Photo could not be uploaded right now.');
             }
             setPhotos((prev) => [...prev, { category: 'Living Room', url: uploadedUrl }]);
         } catch (err: any) {

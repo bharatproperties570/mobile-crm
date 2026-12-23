@@ -8,7 +8,9 @@ import {
   saveMoveInHandover,
   updateVisitStop,
   uploadRentalEvidencePhoto,
+  uploadRentalInspectionDocument,
 } from '../rentalField.service';
+import * as documentsService from '../documents.service';
 
 jest.mock('../api', () => ({
   __esModule: true,
@@ -131,5 +133,116 @@ describe('Rental Field Service & Unified Offline Queue Integration (M16-R2)', ()
     ).rejects.toThrow(/25 MB/);
 
     expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('migrates RentalInspection photos to Phase 11 API with scan-pending safety, retry dedupe, and orphan cleanup (M16-R2.34 WP1)', async () => {
+    const validInspectionId = '64b000000000000000000123';
+    const createSpy = jest.spyOn(documentsService, 'createDocument');
+    const uploadSpy = jest.spyOn(documentsService, 'uploadContent');
+    const deleteSpy = jest.spyOn(documentsService, 'deleteDocument');
+
+    try {
+      // 1. Invalid inspection ID fails closed before touching API
+      await expect(
+        uploadRentalInspectionDocument(
+          { uri: 'file:///local/room.jpg', fileName: 'room.jpg', mimeType: 'image/jpeg' },
+          'not-an-object-id'
+        )
+      ).rejects.toThrow(/Valid RentalInspection ID/);
+      expect(createSpy).not.toHaveBeenCalled();
+
+      // 2. Unsupported MIME / video fails closed before creating Document metadata
+      await expect(
+        uploadRentalInspectionDocument(
+          { uri: 'file:///local/tour.mp4', fileName: 'tour.mp4', mimeType: 'video/mp4' },
+          validInspectionId
+        )
+      ).rejects.toThrow(/Video uploads are currently unavailable/);
+      expect(createSpy).not.toHaveBeenCalled();
+
+      // 3. Successful upload returning MALWARE_POLICY is marked scan-pending, NOT clean
+      createSpy.mockResolvedValueOnce({
+        data: {
+          document: { documentId: 'doc-ri-1', entityType: 'RentalInspection', entityId: validInspectionId, state: 'PENDING' } as any,
+        },
+        error: null,
+      });
+      uploadSpy.mockResolvedValueOnce({
+        data: {
+          document: { documentId: 'doc-ri-1', entityType: 'RentalInspection', entityId: validInspectionId, state: 'MALWARE_POLICY' } as any,
+          version: { versionId: 'ver-1' } as any,
+        },
+        error: null,
+      });
+
+      const pendingRes = await uploadRentalInspectionDocument(
+        { uri: 'file:///local/room.jpg', fileName: 'room.jpg', mimeType: 'image/jpeg', size: 1024 },
+        validInspectionId,
+        { entityName: 'Skyline Unit 101' }
+      );
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ entityType: 'RentalInspection', entityId: validInspectionId })
+      );
+      expect(pendingRes).toMatchObject({
+        documentId: 'doc-ri-1',
+        state: 'MALWARE_POLICY',
+        versionId: 'ver-1',
+        isClean: false,
+        isScanPending: true,
+        reference: 'document:doc-ri-1',
+      });
+
+      // 4. Retry with existingDocumentId skips createDocument (no duplicate metadata) and reports ACTIVE as clean
+      createSpy.mockClear();
+      uploadSpy.mockResolvedValueOnce({
+        data: {
+          document: { documentId: 'doc-ri-1', entityType: 'RentalInspection', entityId: validInspectionId, state: 'ACTIVE' } as any,
+          version: { versionId: 'ver-1' } as any,
+        },
+        error: null,
+      });
+      const retryRes = await uploadRentalInspectionDocument(
+        { uri: 'file:///local/room.jpg', fileName: 'room.jpg', mimeType: 'image/jpeg' },
+        validInspectionId,
+        { existingDocumentId: 'doc-ri-1' }
+      );
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(retryRes).toMatchObject({
+        documentId: 'doc-ri-1',
+        state: 'ACTIVE',
+        isClean: true,
+        isScanPending: false,
+      });
+
+      // 5. Byte upload failure triggers creator-only orphan PENDING cleanup and preserves documentId on error
+      createSpy.mockResolvedValueOnce({
+        data: {
+          document: { documentId: 'doc-ri-orphan', entityType: 'RentalInspection', entityId: validInspectionId, state: 'PENDING' } as any,
+        },
+        error: null,
+      });
+      uploadSpy.mockResolvedValueOnce({
+        data: null,
+        error: 'Network timeout',
+      });
+      deleteSpy.mockResolvedValueOnce({
+        data: { deleted: true },
+        error: null,
+      });
+
+      await expect(
+        uploadRentalInspectionDocument(
+          { uri: 'file:///local/fail.png', fileName: 'fail.png', mimeType: 'image/png' },
+          validInspectionId
+        )
+      ).rejects.toMatchObject({
+        documentId: 'doc-ri-orphan',
+      });
+      expect(deleteSpy).toHaveBeenCalledWith('doc-ri-orphan');
+    } finally {
+      createSpy.mockRestore();
+      uploadSpy.mockRestore();
+      deleteSpy.mockRestore();
+    }
   });
 });
