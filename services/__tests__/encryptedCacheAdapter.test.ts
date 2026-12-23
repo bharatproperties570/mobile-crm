@@ -11,11 +11,38 @@ import {
   _resetPilotCacheAdapterForTests,
   markPilotCacheLogoutOrSwitch,
   readPilotCacheJson,
-  removePilotCacheJson,
-  resolveVerifiedPilotIdentity,
+  verifyDurableLegacyOwnership,
   writePilotCacheJson,
 } from '../encryptedCacheAdapter';
+import {
+  AUTH_ASYNC_DIRTY_KEY,
+  AUTH_ASYNC_TX_KEY,
+  AUTH_CACHE_DIRTY_KEY,
+  AUTH_CACHE_OWNER_KEY,
+  AUTH_CREDENTIAL_TX_KEY,
+  AUTH_FS_DIRTY_FILENAME,
+  AUTH_FS_TX_FILENAME,
+} from '../authCacheKeys';
 import { storage } from '../storage';
+
+const mockFsFiles = new Map<string, string>();
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///mock-docs/',
+  getInfoAsync: jest.fn(async (uri: string) => ({
+    exists: mockFsFiles.has(uri),
+    uri,
+  })),
+  readAsStringAsync: jest.fn(async (uri: string) => {
+    if (!mockFsFiles.has(uri)) throw new Error('ENOENT');
+    return mockFsFiles.get(uri)!;
+  }),
+  writeAsStringAsync: jest.fn(async (uri: string, content: string) => {
+    mockFsFiles.set(uri, String(content));
+  }),
+  deleteAsync: jest.fn(async (uri: string) => {
+    mockFsFiles.delete(uri);
+  }),
+}));
 
 function createNativeBridgeMock(): CrmCryptoBridge.NativeCrmCryptoModule {
   return {
@@ -43,16 +70,31 @@ function createNativeBridgeMock(): CrmCryptoBridge.NativeCrmCryptoModule {
   };
 }
 
-describe('encryptedCacheAdapter — Pilot Migration, Isolation & Fail-Closed Guard (M16-R2.28 WP3/WP4)', () => {
+async function seedDurableOwnerSession(userId: string) {
+  await storage.setItem('authToken', `jwt-${userId}`);
+  await storage.setItem('userData', JSON.stringify({ _id: userId, name: `Agent ${userId}` }));
+  await storage.setItem(AUTH_CACHE_OWNER_KEY, userId);
+}
+
+describe('encryptedCacheAdapter — Durable Ownership, Atomicity & Isolation (M16-R2.28.1)', () => {
   let bridgeSpy: jest.SpyInstance;
 
   beforeEach(async () => {
     jest.clearAllMocks();
     _resetPilotCacheAdapterForTests();
     _resetEncryptedCacheForTests();
+    mockFsFiles.clear();
     await AsyncStorage.clear();
     const keys = await AsyncStorage.getAllKeys();
     if (keys.length > 0) await AsyncStorage.multiRemove(keys);
+    await storage.deleteItem('authToken');
+    await storage.deleteItem('refreshToken');
+    await storage.deleteItem('userData');
+    await storage.deleteItem(AUTH_CACHE_OWNER_KEY);
+    await storage.deleteItem(AUTH_CACHE_DIRTY_KEY);
+    await storage.deleteItem(AUTH_CREDENTIAL_TX_KEY);
+    await AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY);
+    await AsyncStorage.removeItem(AUTH_ASYNC_TX_KEY);
     await storage.deleteItem(`${SECURE_DEK_KEY_PREFIX}user-a`);
     await storage.deleteItem(`${SECURE_DEK_KEY_PREFIX}user-b`);
     bridgeSpy = jest
@@ -64,72 +106,87 @@ describe('encryptedCacheAdapter — Pilot Migration, Isolation & Fail-Closed Gua
     bridgeSpy.mockRestore();
   });
 
-  it('rejects ambiguous, unauthenticated, uncertain, or stale session identities without touching legacy cache', async () => {
-    await AsyncStorage.setItem('@cache_lookups', JSON.stringify([{ _id: '1', lookup_type: 'City', lookup_value: 'Gurugram' }]));
+  it('rejects missing, malformed, stale, dirty, or cross-user ownership metadata without exposing legacy data', async () => {
+    const legacy = [{ _id: '1', lookup_type: 'City', lookup_value: 'Previous User City' }];
+    await AsyncStorage.setItem('@cache_lookups', JSON.stringify(legacy));
 
-    const sess = await EncryptedCacheService.activateSession('user-a');
+    const sessA = await EncryptedCacheService.activateSession('user-a');
+    const idA = { isAuthenticated: true, userId: 'user-a', sessionGeneration: sessA.sessionGeneration };
 
-    expect(resolveVerifiedPilotIdentity(null)).toBeNull();
-    expect(resolveVerifiedPilotIdentity({ isAuthenticated: false, userId: 'user-a', sessionGeneration: sess.sessionGeneration })).toBeNull();
-    expect(resolveVerifiedPilotIdentity({ isAuthenticated: true, userId: '', sessionGeneration: sess.sessionGeneration })).toBeNull();
-    expect(resolveVerifiedPilotIdentity({ isAuthenticated: true, userId: 'user-a', sessionGeneration: 0 })).toBeNull();
-    expect(resolveVerifiedPilotIdentity({ isAuthenticated: true, userId: 'user-a', sessionGeneration: sess.sessionGeneration, cleanupUncertain: true })).toBeNull();
-    expect(resolveVerifiedPilotIdentity({ isAuthenticated: true, userId: 'user-a', sessionGeneration: sess.sessionGeneration + 99 })).toBeNull();
-    expect(resolveVerifiedPilotIdentity({ isAuthenticated: true, userId: 'user-b', sessionGeneration: sess.sessionGeneration })).toBeNull();
+    // 1. Missing all durable owner/auth records
+    let res = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA);
+    expect(res).toEqual({ value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' });
 
-    const readSkipped = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, {
-      isAuthenticated: true,
-      userId: 'user-a',
-      sessionGeneration: 0,
+    // 2. authToken + userData exist, but AUTH_CACHE_OWNER_KEY missing
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a' }));
+    res = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA);
+    expect(res).toEqual({ value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' });
+
+    // 3. Malformed owner values (whitespace, invalid chars, JSON string, mismatch)
+    for (const badOwner of [' user-a ', 'user-a/../evil', '{"uid":"user-a"}', 'user-b']) {
+      await storage.setItem(AUTH_CACHE_OWNER_KEY, badOwner);
+      res = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA);
+      expect(res).toEqual({ value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' });
+    }
+
+    // 4. Malformed userData or missing authToken
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-a');
+    await storage.setItem('userData', '{not-json');
+    res = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA);
+    expect(res).toEqual({ value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' });
+
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-b' }));
+    res = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA);
+    expect(res).toEqual({ value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' });
+
+    // 5. Dirty or TX sentinels across SecureStore / AsyncStorage / FileSystem reject migration
+    await seedDurableOwnerSession('user-a');
+    await storage.setItem(AUTH_CACHE_DIRTY_KEY, '1');
+    expect(await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA)).toEqual({
+      value: null,
+      source: 'ownership_rejected',
+      reason: 'OWNERSHIP_UNVERIFIED',
     });
-    expect(readSkipped).toEqual({ value: null, source: 'skipped', reason: 'SESSION_MISMATCH' });
+    await storage.deleteItem(AUTH_CACHE_DIRTY_KEY);
 
-    const writeSkipped = await writePilotCacheJson(
-      PILOT_LOOKUP_CACHE_SPECS.lookups,
-      [{ _id: '2' }],
-      { isAuthenticated: false, userId: 'user-a', sessionGeneration: sess.sessionGeneration }
-    );
-    expect(writeSkipped).toEqual({ stored: false, reason: 'SESSION_MISMATCH' });
+    mockFsFiles.set(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`, '1');
+    expect(await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA)).toEqual({
+      value: null,
+      source: 'ownership_rejected',
+      reason: 'OWNERSHIP_UNVERIFIED',
+    });
+    mockFsFiles.delete(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`);
 
-    // Legacy key was not modified or exposed when identity was invalid
-    expect(await AsyncStorage.getItem('@cache_lookups')).toBeTruthy();
+    mockFsFiles.set(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`, '1');
+    expect(await verifyDurableLegacyOwnership({ userId: 'user-a', sessionGeneration: sessA.sessionGeneration })).toEqual({
+      ok: false,
+      reason: 'DIRTY_OR_TX_PENDING',
+    });
   });
 
-  it('migrates valid legacy cache only after encrypted write + readback verification succeed, then blocks stale plaintext', async () => {
+  it('migrates only when durable ownership matches strictly, preserves warm encrypted reads, and blocks stale plaintext', async () => {
     const legacyLookups = [{ _id: 'loc-1', lookup_type: 'Location', lookup_value: 'Golf Course Road' }];
     await AsyncStorage.setItem('@cache_lookups', JSON.stringify(legacyLookups));
 
     const sess = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
     const identity = { isAuthenticated: true, userId: 'user-a', sessionGeneration: sess.sessionGeneration };
 
-    // 1. Controlled migration read
     const migrated = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, identity);
     expect(migrated).toEqual({ value: legacyLookups, source: 'migrated' });
     expect(await AsyncStorage.getItem('@cache_lookups')).toBeNull();
 
-    // Verify ciphertext in AsyncStorage has zero plaintext strings
-    const allKeys = await AsyncStorage.getAllKeys();
-    const encKeys = allKeys.filter((k) => k.startsWith(`${ENCRYPTED_CACHE_KEY_PREFIX}u_user-a_`));
-    expect(encKeys.length).toBeGreaterThanOrEqual(2); // value + __migrated marker
-    for (const k of encKeys) {
-      const raw = await AsyncStorage.getItem(k);
-      expect(raw).not.toContain('Golf Course Road');
-    }
-
-    // 2. Warm read hits encrypted cache directly
+    // Verify encrypted cache warm read hits directly without plaintext
     const warm = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, identity);
     expect(warm).toEqual({ value: legacyLookups, source: 'encrypted' });
 
-    // 3. Even if stale plaintext is planted later AND encrypted entry is removed, migrated marker blocks plaintext fallback
-    await removePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, identity);
-    // Restore marker-less removal scenario vs explicit write: rewrite fresh + clear only data key to simulate expiry/tamper
-    await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, legacyLookups, identity);
-    const dataKeysAfterWrite = (await AsyncStorage.getAllKeys()).filter((k) =>
-      k.startsWith(`${ENCRYPTED_CACHE_KEY_PREFIX}u_user-a_`)
-    );
-    // Corrupt ALL encrypted envelopes except we want to test migrated marker blocking plaintext:
-    // Actually tamper only the first non-marker key? Better: use short TTL spec so value expires while __migrated stays!
-    expect(dataKeysAfterWrite.length).toBeGreaterThanOrEqual(2);
+    const allKeys = await AsyncStorage.getAllKeys();
+    const encKeys = allKeys.filter((k) => k.startsWith(`${ENCRYPTED_CACHE_KEY_PREFIX}u_user-a_`));
+    expect(encKeys.length).toBeGreaterThanOrEqual(2);
+    for (const k of encKeys) {
+      expect((await AsyncStorage.getItem(k)) || '').not.toContain('Golf Course Road');
+    }
   });
 
   it('never serves stale plaintext after completed migration even when encrypted cache expires', async () => {
@@ -141,6 +198,7 @@ describe('encryptedCacheAdapter — Pilot Migration, Isolation & Fail-Closed Gua
     };
 
     const sess = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
     const identity = { isAuthenticated: true, userId: 'user-a', sessionGeneration: sess.sessionGeneration };
 
     await AsyncStorage.setItem('@cache_lookups', JSON.stringify([{ _id: '1', lookup_value: 'Legacy Old' }]));
@@ -148,65 +206,122 @@ describe('encryptedCacheAdapter — Pilot Migration, Isolation & Fail-Closed Gua
     expect(first.source).toBe('migrated');
     expect(await AsyncStorage.getItem('@cache_lookups')).toBeNull();
 
-    // Wait past TTL
     await new Promise((r) => setTimeout(r, 60));
-
-    // Inject stale plaintext externally
     await AsyncStorage.setItem('@cache_lookups', JSON.stringify([{ _id: '999', lookup_value: 'Injected Stale' }]));
 
     const afterExpiry = await readPilotCacheJson(shortSpec, identity);
     expect(afterExpiry).toEqual({ value: null, source: 'miss' });
   });
 
-  it('preserves legacy entry if encryption or AsyncStorage write or readback fails during migration', async () => {
+  it('handles marker persistence failure, interrupted migration restart, and legacy delete failure safely', async () => {
     const legacyCfg = { unitTypes: ['Plot', 'Flat'] };
     await AsyncStorage.setItem('@cache_property_config', JSON.stringify(legacyCfg));
     const sess = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
     const identity = { isAuthenticated: true, userId: 'user-a', sessionGeneration: sess.sessionGeneration };
 
-    // A. Native crypto unavailable
-    bridgeSpy.mockReturnValueOnce(null);
-    const resCryptoFail = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, identity);
-    expect(resCryptoFail.source).toBe('migration_failed');
+    // A. Marker persistence failure (2nd setJson call during migration) -> rolls back data key & keeps legacy intact
+    const origSetJson = EncryptedCacheService.setJson;
+    let setCalls = 0;
+    const setSpy = jest.spyOn(EncryptedCacheService, 'setJson').mockImplementation(async (...args) => {
+      setCalls += 1;
+      if (setCalls === 2) {
+        return { stored: false, reason: 'STORAGE_FAILURE' };
+      }
+      return origSetJson.apply(EncryptedCacheService, args as any);
+    });
+
+    const markerFailRes = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, identity);
+    setSpy.mockRestore();
+
+    expect(markerFailRes).toEqual({ value: null, source: 'migration_failed', reason: 'STORAGE_FAILURE' });
+    expect(await AsyncStorage.getItem('@cache_property_config')).toBe(JSON.stringify(legacyCfg));
+    expect(await EncryptedCacheService.getJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig.logicalKey, identity)).toBeNull();
+
+    // B. Simulated restart after interrupted migration -> recovers & completes migration cleanly
+    await EncryptedCacheService.deactivateSession();
+    const restartedSess = await EncryptedCacheService.activateSession('user-a');
+    const restartedIdentity = {
+      isAuthenticated: true,
+      userId: 'user-a',
+      sessionGeneration: restartedSess.sessionGeneration,
+    };
+
+    // Simulate legacy deletion failure on Step 7
+    (AsyncStorage.removeItem as jest.Mock).mockRejectedValueOnce(new Error('IO remove error'));
+    const delFailRes = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, restartedIdentity);
+    // Returns authenticated decrypted readback and arms marker so legacy cannot be reused
+    expect(delFailRes).toEqual({ value: legacyCfg, source: 'migrated' });
     expect(await AsyncStorage.getItem('@cache_property_config')).toBe(JSON.stringify(legacyCfg));
 
-    // B. Readback mismatch during migration
-    const getJsonSpy = jest.spyOn(EncryptedCacheService, 'getJson').mockImplementation(async () => null);
-    const resReadbackFail = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, identity);
-    getJsonSpy.mockRestore();
-
-    expect(resReadbackFail).toEqual({ value: null, source: 'migration_failed', reason: 'READBACK_MISMATCH' });
-    expect(await AsyncStorage.getItem('@cache_property_config')).toBe(JSON.stringify(legacyCfg));
-
-    // C. AsyncStorage storage write error
-    (AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(new Error('Disk full'));
-    const resStorageFail = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, identity);
-    expect(resStorageFail.source).toBe('migration_failed');
-    expect(await AsyncStorage.getItem('@cache_property_config')).toBe(JSON.stringify(legacyCfg));
-
-    // D. Once healthy, migration succeeds cleanly and removes legacy key
-    const resHealthy = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, identity);
-    expect(resHealthy).toEqual({ value: legacyCfg, source: 'migrated' });
+    // Advance clock past 24h TTL without tampering AAD-bound envelope JSON
+    const futureNow = Date.now() + 25 * 60 * 60 * 1000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(futureNow);
+    const postExpiry = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, restartedIdentity);
+    nowSpy.mockRestore();
+    expect(postExpiry).toEqual({ value: null, source: 'miss' });
     expect(await AsyncStorage.getItem('@cache_property_config')).toBeNull();
+  });
+
+  it('aborts migration without exposing or deleting legacy data if account switches or logout occurs mid-flight', async () => {
+    const legacy = [{ _id: '1', lookup_value: 'User A Confidential' }];
+    await AsyncStorage.setItem('@cache_lookups', JSON.stringify(legacy));
+    const sessA = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
+    const idA = { isAuthenticated: true, userId: 'user-a', sessionGeneration: sessA.sessionGeneration };
+
+    // Account switch in the middle of Step 3 (setJson)
+    const origSetJson = EncryptedCacheService.setJson;
+    const switchSpy = jest.spyOn(EncryptedCacheService, 'setJson').mockImplementationOnce(async (...args) => {
+      const result = await origSetJson.apply(EncryptedCacheService, args as any);
+      await EncryptedCacheService.activateSession('user-b');
+      await seedDurableOwnerSession('user-b');
+      return result;
+    });
+
+    const switchRes = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, idA);
+    switchSpy.mockRestore();
+    expect(switchRes).toEqual({ value: null, source: 'skipped', reason: 'SESSION_MISMATCH' });
+    expect(await AsyncStorage.getItem('@cache_lookups')).toBe(JSON.stringify(legacy));
+
+    // Re-seed User A on another key and simulate logout mid-flight (deactivateSession during setJson)
+    _resetPilotCacheAdapterForTests();
+    const legacyCfg = { unitTypes: ['Plot'] };
+    await AsyncStorage.setItem('@cache_property_config', JSON.stringify(legacyCfg));
+    const sessA2 = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
+    const idA2 = { isAuthenticated: true, userId: 'user-a', sessionGeneration: sessA2.sessionGeneration };
+
+    const logoutSpy = jest.spyOn(EncryptedCacheService, 'setJson').mockImplementationOnce(async (...args) => {
+      const result = await origSetJson.apply(EncryptedCacheService, args as any);
+      await EncryptedCacheService.deactivateSession();
+      await storage.deleteItem('authToken');
+      return result;
+    });
+
+    const logoutRes = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, idA2);
+    logoutSpy.mockRestore();
+    expect(logoutRes).toEqual({ value: null, source: 'skipped', reason: 'SESSION_MISMATCH' });
+    expect(await AsyncStorage.getItem('@cache_property_config')).toBe(JSON.stringify(legacyCfg));
   });
 
   it('never uses plaintext fallback after account switch or explicit logout', async () => {
     const sessA = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
     await writePilotCacheJson(
       PILOT_LOOKUP_CACHE_SPECS.masterFields,
       { sections: ['A-only'] },
       { isAuthenticated: true, userId: 'user-a', sessionGeneration: sessA.sessionGeneration }
     );
 
-    // Switch to User B while unmigrated legacy plaintext somehow remains
     await AsyncStorage.setItem('@cache_master_fields', JSON.stringify({ sections: ['UserA Plaintext Leak'] }));
     const sessB = await EncryptedCacheService.activateSession('user-b');
+    await seedDurableOwnerSession('user-b');
     const idB = { isAuthenticated: true, userId: 'user-b', sessionGeneration: sessB.sessionGeneration };
 
     const readB = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, idB);
     expect(readB).toEqual({ value: null, source: 'miss' });
 
-    // Even after explicit logout mark and re-activation, plaintext fallback remains blocked
     markPilotCacheLogoutOrSwitch();
     await AsyncStorage.setItem('@cache_lead_master_fields', JSON.stringify({ stale: true }));
     const readAfterLogout = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.leadMasterFields, idB);

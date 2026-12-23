@@ -8,7 +8,22 @@ import jarvisService from "@/services/jarvis.service";
 import CallSyncService from "@/services/CallSyncService";
 import EncryptedCacheService from "@/services/encryptedCache.service";
 import * as SplashScreen from "expo-splash-screen";
-import * as FileSystem from "expo-file-system/legacy";
+import {
+    AUTH_ASYNC_DIRTY_KEY,
+    AUTH_ASYNC_TX_KEY,
+    AUTH_CACHE_DIRTY_KEY,
+    AUTH_CACHE_OWNER_KEY,
+    AUTH_CREDENTIAL_TX_KEY,
+    AUTH_FS_DIRTY_FILENAME,
+    AUTH_FS_TX_FILENAME,
+    USER_CACHE_KEY_PREFIXES,
+    clearFsDirtySentinel,
+    clearFsTxSentinel,
+    readFsDirtySentinel,
+    readFsTxSentinel,
+    writeFsDirtySentinel,
+    writeFsTxSentinel,
+} from "@/services/authCacheKeys";
 
 export interface RefreshSessionUserResult {
     success: boolean;
@@ -16,59 +31,22 @@ export interface RefreshSessionUserResult {
     status?: number;
 }
 
-export const USER_CACHE_KEY_PREFIXES = [
-    "@cache_",
-    "@offline_cache_",
-    "@contacts_list_",
-    "@projects_list_",
-    "@enc_cache_",
-] as const;
-
-export const AUTH_CACHE_DIRTY_KEY = "authCacheCleanupPending";
-export const AUTH_ASYNC_DIRTY_KEY = "@auth_cache_cleanup_pending";
-export const AUTH_FS_DIRTY_FILENAME = ".auth_cache_cleanup_pending";
-export const AUTH_CREDENTIAL_TX_KEY = "authCredentialTxPending";
-export const AUTH_ASYNC_TX_KEY = "@auth_credential_tx_pending";
-export const AUTH_FS_TX_FILENAME = ".auth_credential_tx_pending";
-export const AUTH_CACHE_OWNER_KEY = "authLastCacheOwnerUserId";
-
-function getFsSentinelPath(filename: string): string | null {
-    const baseDir = FileSystem?.documentDirectory;
-    if (typeof baseDir !== "string" || !baseDir.trim()) return null;
-    return `${baseDir}${filename}`;
-}
-
-async function readFsSentinel(filename: string): Promise<"1" | null | "__READ_ERROR__"> {
-    const path = getFsSentinelPath(filename);
-    if (!path) return null;
-    try {
-        const info = await FileSystem.getInfoAsync(path);
-        if (!info || !info.exists) return null;
-        const content = await FileSystem.readAsStringAsync(path);
-        return content === "1" ? "1" : "1";
-    } catch {
-        return "__READ_ERROR__";
-    }
-}
-
-async function writeFsSentinel(filename: string): Promise<void> {
-    const path = getFsSentinelPath(filename);
-    if (!path) return;
-    await FileSystem.writeAsStringAsync(path, "1");
-}
-
-async function clearFsSentinel(filename: string): Promise<void> {
-    const path = getFsSentinelPath(filename);
-    if (!path) return;
-    await FileSystem.deleteAsync(path, { idempotent: true });
-}
-
-export const readFsDirtySentinel = () => readFsSentinel(AUTH_FS_DIRTY_FILENAME);
-export const writeFsDirtySentinel = () => writeFsSentinel(AUTH_FS_DIRTY_FILENAME);
-export const clearFsDirtySentinel = () => clearFsSentinel(AUTH_FS_DIRTY_FILENAME);
-export const readFsTxSentinel = () => readFsSentinel(AUTH_FS_TX_FILENAME);
-export const writeFsTxSentinel = () => writeFsSentinel(AUTH_FS_TX_FILENAME);
-export const clearFsTxSentinel = () => clearFsSentinel(AUTH_FS_TX_FILENAME);
+export {
+    AUTH_ASYNC_DIRTY_KEY,
+    AUTH_ASYNC_TX_KEY,
+    AUTH_CACHE_DIRTY_KEY,
+    AUTH_CACHE_OWNER_KEY,
+    AUTH_CREDENTIAL_TX_KEY,
+    AUTH_FS_DIRTY_FILENAME,
+    AUTH_FS_TX_FILENAME,
+    USER_CACHE_KEY_PREFIXES,
+    clearFsDirtySentinel,
+    clearFsTxSentinel,
+    readFsDirtySentinel,
+    readFsTxSentinel,
+    writeFsDirtySentinel,
+    writeFsTxSentinel,
+};
 
 export interface CacheCleanupResult {
     success: boolean;
@@ -275,6 +253,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 savedToken,
                 savedRefreshToken,
                 savedUser,
+                storedOwner,
                 dirtyFlag,
                 asyncDirtyFlag,
                 fsDirtyFlag,
@@ -285,6 +264,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 storage.getItem("authToken"),
                 storage.getItem("refreshToken"),
                 storage.getItem("userData"),
+                storage.getItemStrict(AUTH_CACHE_OWNER_KEY).catch(() => "__READ_ERROR__"),
                 storage.getItemStrict(AUTH_CACHE_DIRTY_KEY).catch(() => "__READ_ERROR__"),
                 AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY).catch(() => "__READ_ERROR__"),
                 readFsDirtySentinel(),
@@ -328,8 +308,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 (Boolean(savedToken) && (!savedUser || !restoredUserId)) ||
                 (!savedToken && (Boolean(savedRefreshToken) || Boolean(savedUser)));
 
-            if (cleanupUncertain || txIncomplete || hasPartialCredentials) {
-                const ownerForRecovery = await storage.getItemStrict(AUTH_CACHE_OWNER_KEY).catch(() => null);
+            const ownerMismatch =
+                storedOwner === "__READ_ERROR__" ||
+                (Boolean(savedToken) &&
+                    Boolean(restoredUserId) &&
+                    storedOwner !== null &&
+                    storedOwner !== restoredUserId);
+
+            if (cleanupUncertain || txIncomplete || hasPartialCredentials || ownerMismatch) {
+                const ownerForRecovery =
+                    storedOwner && storedOwner !== "__READ_ERROR__" ? storedOwner : null;
                 const candidateUids = Array.from(
                     new Set([ownerForRecovery, restoredUserId].filter((v): v is string => Boolean(v)))
                 );

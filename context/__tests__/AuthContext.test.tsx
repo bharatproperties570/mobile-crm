@@ -1287,4 +1287,41 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     warnSpy.mockRestore();
     restarted.unmount();
   });
+
+  it('blocks session restore and scrubs caches on cold restart if AUTH_CACHE_OWNER_KEY mismatches userData, without backfilling missing owner (M16-R2.28.1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // Case A: Mismatched owner ('user-b') vs persisted userData ('user-a')
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('refreshToken', 'ref-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-b');
+    await AsyncStorage.setItem('@cache_lookups', JSON.stringify([{ _id: '1', lookup_value: 'Leaked B' }]));
+    await EncryptedCacheService.activateSession('user-b');
+
+    const mismatchRestart = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(mismatchRestart.result.current.loading).toBe(false));
+
+    expect(mismatchRestart.result.current.isAuthenticated).toBe(false);
+    expect(mismatchRestart.result.current.sessionGeneration).toBe(0);
+    expect(await AsyncStorage.getItem('@cache_lookups')).toBeNull();
+    expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
+    expect(await storage.getItem(AUTH_CACHE_OWNER_KEY)).toBeNull();
+    expect(await storage.getItem('authToken')).toBeNull();
+    mismatchRestart.unmount();
+
+    // Case B: Missing AUTH_CACHE_OWNER_KEY (pre-ownership upgrade) restores user without backfilling AUTH_CACHE_OWNER_KEY
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('refreshToken', 'ref-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+
+    const upgradeRestart = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(upgradeRestart.result.current.loading).toBe(false));
+
+    expect(upgradeRestart.result.current.isAuthenticated).toBe(true);
+    expect(await storage.getItem(AUTH_CACHE_OWNER_KEY)).toBeNull();
+    warnSpy.mockRestore();
+    upgradeRestart.unmount();
+  });
 });

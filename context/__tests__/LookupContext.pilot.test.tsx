@@ -423,4 +423,82 @@ describe('LookupContext Encrypted Cache Pilot Integration (M16-R2.28 WP5)', () =
     warnSpy.mockRestore();
     session2.unmount();
   });
+
+  it('migrates legacy cache on same-user cold restart ONLY when durable ownership matches, and rejects unowned legacy upgrade (M16-R2.28.1 WP4)', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // Case A: Same-user cold restart WITH valid AUTH_CACHE_OWNER_KEY === 'user-a'
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('refreshToken', 'ref-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-a');
+    await AsyncStorage.setItem(
+      '@cache_lookups',
+      JSON.stringify([{ _id: 'l-city-1', lookup_type: 'City', lookup_value: 'Owned Legacy City' }])
+    );
+
+    let resolveApiA!: (v: any) => void;
+    const delayedApiA = new Promise((res) => {
+      resolveApiA = res;
+    });
+    mockLookupApiResponses({ cityLabel: 'Live A', deferredLookups: delayedApiA });
+
+    const ownedSession = renderHook(() => ({ auth: useAuth(), lookup: useLookup() }), { wrapper });
+    await waitFor(() =>
+      expect(ownedSession.result.current.lookup.getLookupValue('City', 'l-city-1')).toBe('Owned Legacy City')
+    );
+    expect(await AsyncStorage.getItem('@cache_lookups')).toBeNull();
+
+    await act(async () => {
+      resolveApiA({
+        data: { status: 'success', data: [{ _id: 'l-city-1', lookup_type: 'City', lookup_value: 'Fresh API A' }] },
+      });
+    });
+    await waitFor(() =>
+      expect(ownedSession.result.current.lookup.getLookupValue('City', 'l-city-1')).toBe('Fresh API A')
+    );
+    ownedSession.unmount();
+
+    // Reset runtime & storage for Case B: Missing AUTH_CACHE_OWNER_KEY (unproven legacy ownership)
+    _resetPilotCacheAdapterForTests();
+    _resetEncryptedCacheForTests();
+    await AsyncStorage.clear();
+    await storage.deleteItem(AUTH_CACHE_OWNER_KEY);
+    await storage.deleteItem(buildSecureDekStorageKey('user-a'));
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('refreshToken', 'ref-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await AsyncStorage.setItem(
+      '@cache_lookups',
+      JSON.stringify([{ _id: 'l-city-1', lookup_type: 'City', lookup_value: 'Unowned Legacy City' }])
+    );
+
+    let resolveApiB!: (v: any) => void;
+    const delayedApiB = new Promise((res) => {
+      resolveApiB = res;
+    });
+    mockLookupApiResponses({ cityLabel: 'Live B', deferredLookups: delayedApiB });
+
+    const unownedSession = renderHook(() => ({ auth: useAuth(), lookup: useLookup() }), { wrapper });
+    await waitFor(() => expect(unownedSession.result.current.auth.isAuthenticated).toBe(true));
+
+    // Wait a tick for LookupContext cache read attempt to finish while /lookups API is still pending
+    await new Promise((r) => setTimeout(r, 30));
+    expect(unownedSession.result.current.lookup.lookups).toEqual([]);
+    expect(unownedSession.result.current.lookup.getLookupValue('City', 'l-city-1')).not.toBe('Unowned Legacy City');
+
+    // Resolve API refresh -> UI loads fresh API data cleanly and overwrites/clears stale plaintext
+    await act(async () => {
+      resolveApiB({
+        data: { status: 'success', data: [{ _id: 'l-city-1', lookup_type: 'City', lookup_value: 'Verified Live API City' }] },
+      });
+    });
+    await waitFor(() =>
+      expect(unownedSession.result.current.lookup.getLookupValue('City', 'l-city-1')).toBe('Verified Live API City')
+    );
+    expect(await AsyncStorage.getItem('@cache_lookups')).toBeNull();
+
+    warnSpy.mockRestore();
+    unownedSession.unmount();
+  });
 });

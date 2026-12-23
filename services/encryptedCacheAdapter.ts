@@ -8,6 +8,16 @@ import EncryptedCacheService, {
 } from './encryptedCache.service';
 import { EncryptedCacheErrorCode } from './crypto/nativeAesGcm';
 import { recordEvent } from './observability.service';
+import { storage } from './storage';
+import {
+  AUTH_ASYNC_DIRTY_KEY,
+  AUTH_ASYNC_TX_KEY,
+  AUTH_CACHE_DIRTY_KEY,
+  AUTH_CACHE_OWNER_KEY,
+  AUTH_CREDENTIAL_TX_KEY,
+  readFsDirtySentinel,
+  readFsTxSentinel,
+} from './authCacheKeys';
 
 export interface PilotCacheSessionInput {
   isAuthenticated: boolean;
@@ -23,10 +33,15 @@ export interface PilotCacheKeySpec<T = unknown> {
   validate?: (value: unknown) => value is T;
 }
 
+export type PilotCacheFailureReason =
+  | EncryptedCacheErrorCode
+  | 'READBACK_MISMATCH'
+  | 'OWNERSHIP_UNVERIFIED';
+
 export interface PilotCacheReadResult<T> {
   value: T | null;
-  source: 'encrypted' | 'migrated' | 'miss' | 'skipped' | 'migration_failed';
-  reason?: EncryptedCacheErrorCode | 'READBACK_MISMATCH';
+  source: 'encrypted' | 'migrated' | 'miss' | 'skipped' | 'migration_failed' | 'ownership_rejected';
+  reason?: PilotCacheFailureReason;
 }
 
 export interface PilotCacheWriteResult {
@@ -153,6 +168,105 @@ export function resolveVerifiedPilotIdentity(
   };
 }
 
+/**
+ * Verifies durable SecureStore + sentinel evidence proving that any legacy AsyncStorage
+ * cache entries belong strictly to `verified.userId` and did not survive an unverified
+ * upgrade, incomplete logout/login, or cross-account transition.
+ * Never relies solely on process-local flags; always reads durable SecureStore state.
+ */
+export async function verifyDurableLegacyOwnership(
+  verified: CacheContextIdentity
+): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    const [
+      rawOwner,
+      savedToken,
+      savedUserRaw,
+      dirtyFlag,
+      asyncDirtyFlag,
+      fsDirtyFlag,
+      txFlag,
+      asyncTxFlag,
+      fsTxFlag,
+    ] = await Promise.all([
+      storage.getItemStrict(AUTH_CACHE_OWNER_KEY),
+      storage.getItemStrict('authToken'),
+      storage.getItemStrict('userData'),
+      storage.getItemStrict(AUTH_CACHE_DIRTY_KEY),
+      AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY),
+      readFsDirtySentinel(),
+      storage.getItemStrict(AUTH_CREDENTIAL_TX_KEY),
+      AsyncStorage.getItem(AUTH_ASYNC_TX_KEY),
+      readFsTxSentinel(),
+    ]);
+
+    if (
+      dirtyFlag === '1' ||
+      asyncDirtyFlag === '1' ||
+      fsDirtyFlag === '1' ||
+      fsDirtyFlag === '__READ_ERROR__' ||
+      txFlag === '1' ||
+      asyncTxFlag === '1' ||
+      fsTxFlag === '1' ||
+      fsTxFlag === '__READ_ERROR__'
+    ) {
+      return { ok: false, reason: 'DIRTY_OR_TX_PENDING' };
+    }
+
+    if (typeof savedToken !== 'string' || !savedToken.trim()) {
+      return { ok: false, reason: 'MISSING_AUTH_TOKEN' };
+    }
+
+    if (typeof savedUserRaw !== 'string' || !savedUserRaw.trim()) {
+      return { ok: false, reason: 'MISSING_USER_DATA' };
+    }
+
+    let parsedUser: any;
+    try {
+      parsedUser = JSON.parse(savedUserRaw);
+    } catch {
+      return { ok: false, reason: 'MALFORMED_USER_DATA' };
+    }
+
+    if (!parsedUser || typeof parsedUser !== 'object' || Array.isArray(parsedUser)) {
+      return { ok: false, reason: 'MALFORMED_USER_DATA' };
+    }
+
+    const rawSavedUid = parsedUser._id ?? parsedUser.id;
+    const rawSavedUidStr =
+      typeof rawSavedUid === 'string' || typeof rawSavedUid === 'number'
+        ? String(rawSavedUid)
+        : '';
+    const canonicalSavedUid = rawSavedUidStr ? sanitizeEncryptedCacheUserId(rawSavedUidStr) : null;
+    if (!canonicalSavedUid || canonicalSavedUid !== rawSavedUidStr || canonicalSavedUid !== verified.userId) {
+      return { ok: false, reason: 'USER_DATA_MISMATCH' };
+    }
+
+    if (typeof rawOwner !== 'string' || !rawOwner) {
+      return { ok: false, reason: 'MISSING_OWNER' };
+    }
+    if (rawOwner.trim() !== rawOwner) {
+      return { ok: false, reason: 'MALFORMED_OWNER' };
+    }
+    const canonicalOwner = sanitizeEncryptedCacheUserId(rawOwner);
+    if (!canonicalOwner || canonicalOwner !== rawOwner) {
+      return { ok: false, reason: 'MALFORMED_OWNER' };
+    }
+    if (rawOwner !== verified.userId) {
+      return { ok: false, reason: 'OWNER_MISMATCH' };
+    }
+
+    const active = getActiveEncryptedCacheSessionInfo();
+    if (!active || active.userId !== verified.userId || active.sessionGeneration !== verified.sessionGeneration) {
+      return { ok: false, reason: 'SESSION_MISMATCH' };
+    }
+
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'STORAGE_UNREADABLE' };
+  }
+}
+
 function valuesMatchJson(a: unknown, b: unknown): boolean {
   try {
     return JSON.stringify(a) === JSON.stringify(b);
@@ -197,10 +311,14 @@ async function persistMigrationMarker(
 /**
  * Reads an encrypted cache entry for the verified session, performing a single controlled
  * legacy-to-encrypted migration only when:
- *   - Identity and active encrypted session match strictly.
- *   - No logout or cross-account transition has occurred.
- *   - Migration has not already completed for this key/user.
- *   - Encrypted write + readback verification both succeed before deleting legacy plaintext.
+ *   1. Identity, active encrypted session, AND durable SecureStore cache ownership match strictly.
+ *   2. Legacy plaintext value is read and schema-validated.
+ *   3. Encrypted write persists cleanly.
+ *   4. Encrypted readback matches the written value.
+ *   5. Encrypted migration completion marker is persisted.
+ *   6. Identity and durable ownership are revalidated after async steps.
+ *   7. Legacy plaintext key is deleted.
+ * If any check fails, legacy data is NEVER exposed to the caller.
  */
 export async function readPilotCacheJson<T>(
   spec: PilotCacheKeySpec<T>,
@@ -227,7 +345,7 @@ export async function readPilotCacheJson<T>(
       await EncryptedCacheService.remove(spec.logicalKey, verified).catch(() => {});
     }
   } catch {
-    // Fall through cleanly only if eligible for initial unmigrated legacy migration
+    // Fall through cleanly only if eligible for initial verified legacy migration
   }
 
   const allowLegacy =
@@ -239,17 +357,31 @@ export async function readPilotCacheJson<T>(
     return { value: null, source: 'miss' };
   }
 
-  // Re-verify identity before checking migration marker or touching legacy storage
   if (!resolveVerifiedPilotIdentity(session)) {
     return { value: null, source: 'skipped', reason: 'SESSION_MISMATCH' };
   }
 
   const alreadyMigrated = await hasCompletedMigrationMarker(spec.logicalKey, verified);
   if (alreadyMigrated) {
-    // Do not serve stale plaintext after a completed migration
+    // Do not serve stale plaintext after completed migration; opportunistically sweep undeleted legacy key if ownership holds
+    const ownerStillValid = await verifyDurableLegacyOwnership(verified);
+    if (ownerStillValid.ok) {
+      await AsyncStorage.removeItem(spec.legacyKey).catch(() => {});
+    }
     return { value: null, source: 'miss' };
   }
 
+  // Step 1: Verify durable SecureStore cache ownership before touching legacy AsyncStorage key
+  const ownership = await verifyDurableLegacyOwnership(verified);
+  if (!ownership.ok) {
+    recordEvent('warn', 'offline', 'Skipped legacy cache migration: ownership unverified', {
+      logicalKey: spec.logicalKey,
+      reason: ownership.reason || 'OWNERSHIP_UNVERIFIED',
+    });
+    return { value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' };
+  }
+
+  // Step 2: Read and validate legacy plaintext value
   let legacyRaw: string | null = null;
   try {
     legacyRaw = await AsyncStorage.getItem(spec.legacyKey);
@@ -283,6 +415,12 @@ export async function readPilotCacheJson<T>(
     return { value: null, source: 'skipped', reason: 'SESSION_MISMATCH' };
   }
 
+  const ownershipBeforeWrite = await verifyDurableLegacyOwnership(verifiedBeforeWrite);
+  if (!ownershipBeforeWrite.ok) {
+    return { value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' };
+  }
+
+  // Step 3: Encrypt and persist
   let writeRes: PilotCacheWriteResult;
   try {
     writeRes = await EncryptedCacheService.setJson(
@@ -296,7 +434,6 @@ export async function readPilotCacheJson<T>(
   }
 
   if (!writeRes.stored) {
-    // Critical zero-leak safety: never delete legacy entry if encryption or storage failed
     recordEvent('warn', 'offline', 'Pilot cache migration write failed; preserving legacy entry', {
       logicalKey: spec.logicalKey,
       reason: writeRes.reason || 'STORAGE_FAILURE',
@@ -304,6 +441,16 @@ export async function readPilotCacheJson<T>(
     return { value: null, source: 'migration_failed', reason: writeRes.reason || 'STORAGE_FAILURE' };
   }
 
+  const verifiedAfterWrite = resolveVerifiedPilotIdentity(session);
+  if (
+    !verifiedAfterWrite ||
+    verifiedAfterWrite.userId !== verified.userId ||
+    verifiedAfterWrite.sessionGeneration !== verified.sessionGeneration
+  ) {
+    return { value: null, source: 'skipped', reason: 'SESSION_MISMATCH' };
+  }
+
+  // Step 4: Read back and verify
   let readback: T | null = null;
   try {
     readback = await EncryptedCacheService.getJson<T>(spec.logicalKey, verifiedBeforeWrite);
@@ -311,12 +458,20 @@ export async function readPilotCacheJson<T>(
     readback = null;
   }
 
+  const verifiedAfterReadback = resolveVerifiedPilotIdentity(session);
+  if (
+    !verifiedAfterReadback ||
+    verifiedAfterReadback.userId !== verified.userId ||
+    verifiedAfterReadback.sessionGeneration !== verified.sessionGeneration
+  ) {
+    return { value: null, source: 'skipped', reason: 'SESSION_MISMATCH' };
+  }
+
   if (
     readback === null ||
     (spec.validate && !spec.validate(readback)) ||
     !valuesMatchJson(readback, parsedLegacy)
   ) {
-    // Do not delete legacy entry if readback verification failed
     await EncryptedCacheService.remove(spec.logicalKey, verifiedBeforeWrite).catch(() => {});
     recordEvent('warn', 'offline', 'Pilot cache migration readback failed; preserving legacy entry', {
       logicalKey: spec.logicalKey,
@@ -324,12 +479,17 @@ export async function readPilotCacheJson<T>(
     return { value: null, source: 'migration_failed', reason: 'READBACK_MISMATCH' };
   }
 
+  // Step 5: Persist migration completion marker
   const markerStored = await persistMigrationMarker(spec.logicalKey, verifiedBeforeWrite);
   if (!markerStored) {
     await EncryptedCacheService.remove(spec.logicalKey, verifiedBeforeWrite).catch(() => {});
+    recordEvent('warn', 'offline', 'Pilot cache migration marker failed; preserving legacy entry', {
+      logicalKey: spec.logicalKey,
+    });
     return { value: null, source: 'migration_failed', reason: 'STORAGE_FAILURE' };
   }
 
+  // Step 6: Revalidate identity and durable ownership before deleting legacy plaintext
   const verifiedBeforeDelete = resolveVerifiedPilotIdentity(session);
   if (
     !verifiedBeforeDelete ||
@@ -339,14 +499,28 @@ export async function readPilotCacheJson<T>(
     return { value: null, source: 'skipped', reason: 'SESSION_MISMATCH' };
   }
 
-  // Only delete legacy plaintext after encrypted write, readback equality, and marker persistence succeed
-  await AsyncStorage.removeItem(spec.legacyKey).catch(() => {});
+  const ownershipBeforeDelete = await verifyDurableLegacyOwnership(verifiedBeforeDelete);
+  if (!ownershipBeforeDelete.ok) {
+    return { value: null, source: 'ownership_rejected', reason: 'OWNERSHIP_UNVERIFIED' };
+  }
+
+  // Step 7: Delete legacy plaintext; even if delete throws transiently, encrypted value + marker are verified
+  // so stale plaintext cannot become eligible for fallback on subsequent reads.
+  try {
+    await AsyncStorage.removeItem(spec.legacyKey);
+  } catch {
+    recordEvent('warn', 'offline', 'Legacy plaintext delete failed after verified migration; marker remains armed', {
+      logicalKey: spec.logicalKey,
+    });
+  }
+
   return { value: readback, source: 'migrated' };
 }
 
 /**
  * Encrypts and stores fresh reference data under the verified user's namespace,
- * removing any legacy plaintext key only after encrypted persistence succeeds.
+ * persisting the migration marker and removing any legacy plaintext key only after
+ * encrypted persistence succeeds.
  */
 export async function writePilotCacheJson<T>(
   spec: PilotCacheKeySpec<T>,
@@ -386,8 +560,10 @@ export async function writePilotCacheJson<T>(
     return res;
   }
 
-  const markerStored = await persistMigrationMarker(spec.logicalKey, verified);
-  if (markerStored && spec.legacyKey) {
+  // Always record migration completion & remove legacy plaintext after a completed encrypted write
+  // so stale plaintext can never become eligible for fallback on later expiry/corruption.
+  await persistMigrationMarker(spec.logicalKey, verified);
+  if (spec.legacyKey) {
     const stillVerified = resolveVerifiedPilotIdentity(session);
     if (
       stillVerified &&
