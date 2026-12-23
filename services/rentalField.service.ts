@@ -140,15 +140,22 @@ const SCAN_PENDING_STATES = new Set([
     'MALWARE_POLICY',
 ]);
 
+export type Phase11RentalEntityType =
+    | 'RentalInspection'
+    | 'RentalHandover'
+    | 'RentalMandate';
+
 /**
- * Phase 11 secure upload flow specifically for `RentalInspection` evidence images
- * (requires backend M16-R2.33 `RentalInspection` enum + `rentals` RBAC contract).
+ * Unified Phase 11 secure upload flow for supported Rental entities
+ * (`RentalInspection`, `RentalHandover`, `RentalMandate`).
+ * Requires backend M16-R2.33 / M16-R2.35 entity enum + `rentals` RBAC contract.
  * - Enforces image-only JPEG/PNG validation and 25 MB limit via `validateUploadAsset`.
  * - Prevents duplicate Document creation on retry when `existingDocumentId` is provided.
  * - Attempts orphaned PENDING cleanup if byte upload fails.
  * - Never reports a document as clean (`isClean`) unless server state is strictly `ACTIVE`.
  */
-export async function uploadRentalInspectionDocument(
+export async function uploadRentalEntityDocument(
+    entityType: Phase11RentalEntityType,
     asset: {
         uri: string;
         fileName?: string | null;
@@ -157,7 +164,7 @@ export async function uploadRentalInspectionDocument(
         size?: number | null;
         fileSize?: number | null;
     },
-    inspectionId: string,
+    entityId: string,
     meta: {
         entityName?: string;
         docCategory?: string;
@@ -165,30 +172,30 @@ export async function uploadRentalInspectionDocument(
         existingDocumentId?: string | null;
     } = {}
 ): Promise<RentalInspectionDocumentUploadResult> {
-    const cleanInspectionId = String(inspectionId || '').trim();
-    if (!OBJECT_ID_HEX_RE.test(cleanInspectionId)) {
-        throw new Error('Valid RentalInspection ID is required for Phase 11 document upload.');
+    const cleanEntityId = String(entityId || '').trim();
+    if (!OBJECT_ID_HEX_RE.test(cleanEntityId)) {
+        throw new Error(`Valid ${entityType} ID is required for Phase 11 document upload.`);
     }
 
     const check = validateUploadAsset(asset, { imagesOnly: true });
     if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
-        throw new Error(check.message || 'Unsupported rental inspection image.');
+        throw new Error(check.message || 'Unsupported rental evidence image.');
     }
 
     let documentId = String(meta.existingDocumentId || '').trim();
     if (!documentId) {
         const createRes = await createDocument({
-            entityType: 'RentalInspection',
-            entityId: cleanInspectionId,
+            entityType,
+            entityId: cleanEntityId,
             metadata: {
-                documentCategory: meta.docCategory || 'InspectionPhoto',
+                documentCategory: meta.docCategory || 'Evidence',
                 documentType: meta.docType || 'Image',
                 documentName: check.normalizedFileName,
-                name: meta.entityName || 'Inspection Evidence',
+                name: meta.entityName || `${entityType} Evidence`,
             },
         });
         if (createRes.error || !createRes.data?.document?.documentId) {
-            throw new Error(createRes.error || 'Failed to initialize inspection document record.');
+            throw new Error(createRes.error || `Failed to initialize ${entityType} document record.`);
         }
         documentId = createRes.data.document.documentId;
     }
@@ -221,7 +228,7 @@ export async function uploadRentalInspectionDocument(
             }
         }
         const err: any = new Error(
-            (uploadRes.error || 'Inspection photo byte upload failed.') + cleanupNote
+            (uploadRes.error || `${entityType} photo byte upload failed.`) + cleanupNote
         );
         err.documentId = documentId;
         throw err;
@@ -239,6 +246,31 @@ export async function uploadRentalInspectionDocument(
         isScanPending: SCAN_PENDING_STATES.has(state),
         reference: `document:${uploadedDoc.documentId || documentId}`,
     };
+}
+
+export async function uploadRentalInspectionDocument(
+    asset: {
+        uri: string;
+        fileName?: string | null;
+        name?: string | null;
+        mimeType?: string | null;
+        size?: number | null;
+        fileSize?: number | null;
+    },
+    inspectionId: string,
+    meta: {
+        entityName?: string;
+        docCategory?: string;
+        docType?: string;
+        existingDocumentId?: string | null;
+    } = {}
+): Promise<RentalInspectionDocumentUploadResult> {
+    return uploadRentalEntityDocument('RentalInspection', asset, inspectionId, {
+        entityName: meta.entityName || 'Inspection Evidence',
+        docCategory: meta.docCategory || 'InspectionPhoto',
+        docType: meta.docType || 'Image',
+        existingDocumentId: meta.existingDocumentId,
+    });
 }
 
 export async function getFieldCommandSummary(): Promise<MobileFieldSummaryPayload> {

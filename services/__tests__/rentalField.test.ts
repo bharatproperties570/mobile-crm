@@ -7,6 +7,7 @@ import {
   recordMoveOutInspection,
   saveMoveInHandover,
   updateVisitStop,
+  uploadRentalEntityDocument,
   uploadRentalEvidencePhoto,
   uploadRentalInspectionDocument,
 } from '../rentalField.service';
@@ -243,6 +244,44 @@ describe('Rental Field Service & Unified Offline Queue Integration (M16-R2)', ()
       createSpy.mockRestore();
       uploadSpy.mockRestore();
       deleteSpy.mockRestore();
+    }
+  });
+
+  it('supports Phase 11 uploads for RentalHandover and RentalMandate via uploadRentalEntityDocument (M16-R2.35 WP1/WP2)', async () => {
+    const validId = '64b000000000000000000456';
+    const createSpy = jest.spyOn(documentsService, 'createDocument');
+    const uploadSpy = jest.spyOn(documentsService, 'uploadContent');
+
+    try {
+      for (const entityType of ['RentalHandover', 'RentalMandate'] as const) {
+        createSpy.mockResolvedValueOnce({
+          data: { document: { documentId: `doc-${entityType}`, entityType, entityId: validId, state: 'PENDING' } as any },
+          error: null,
+        });
+        uploadSpy.mockResolvedValueOnce({
+          data: {
+            document: { documentId: `doc-${entityType}`, entityType, entityId: validId, state: 'MALWARE_POLICY' } as any,
+            version: { versionId: `ver-${entityType}` } as any,
+          },
+          error: null,
+        });
+
+        const res = await uploadRentalEntityDocument(
+          entityType,
+          { uri: 'file:///local/proof.jpg', fileName: 'proof.jpg', mimeType: 'image/jpeg', size: 2048 },
+          validId
+        );
+        expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ entityType, entityId: validId }));
+        expect(res).toMatchObject({
+          documentId: `doc-${entityType}`,
+          isClean: false,
+          isScanPending: true,
+          reference: `document:doc-${entityType}`,
+        });
+      }
+    } finally {
+      createSpy.mockRestore();
+      uploadSpy.mockRestore();
     }
   });
 });

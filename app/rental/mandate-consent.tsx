@@ -14,7 +14,7 @@ import {
     getMandates,
     recordMandateConsent,
     revealMaskedContact,
-    uploadRentalEvidencePhoto,
+    uploadRentalEntityDocument,
 } from '@/services/rentalField.service';
 
 const CONSENT_METHODS = ['Digital', 'Physical', 'WhatsApp', 'Phone Call', 'Email'] as const;
@@ -72,13 +72,21 @@ export default function MandateConsentScreen() {
             }
             const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
             if (res.canceled || !res.assets?.[0]) return;
-            const url = await uploadRentalEvidencePhoto(res.assets[0], {
-                entityType: 'RentalMandate',
+            if (!activeMandate?._id) {
+                Alert.alert('Upload Blocked', 'Mandate record ID is missing.');
+                return;
+            }
+            const uploaded = await uploadRentalEntityDocument('RentalMandate', res.assets[0], activeMandate._id, {
                 entityName: activeMandate?.mandateCode || 'MandateConsent',
                 docCategory: 'OwnerConsent',
             });
-            setEvidenceUrl(url);
-            Alert.alert('Uploaded', 'Signed owner consent proof attached.');
+            setEvidenceUrl(uploaded.reference);
+            Alert.alert(
+                uploaded.isScanPending ? 'Security Scan Pending' : 'Uploaded',
+                uploaded.isScanPending
+                    ? 'Signed owner consent proof uploaded and queued for malware scanning.'
+                    : 'Signed owner consent proof attached.'
+            );
         } catch (err: any) {
             Alert.alert('Upload Failed', err?.message || 'Unable to upload consent photo');
         }
@@ -94,13 +102,21 @@ export default function MandateConsentScreen() {
         const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.8 });
         if (res.canceled || !res.assets?.[0]) return;
         try {
-            const url = await uploadRentalEvidencePhoto(res.assets[0], {
-                entityType: 'RentalMandate',
+            if (!activeMandate?._id) {
+                Alert.alert('Upload Blocked', 'Mandate record ID is missing.');
+                return;
+            }
+            const uploaded = await uploadRentalEntityDocument('RentalMandate', res.assets[0], activeMandate._id, {
                 entityName: activeMandate?.mandateCode || 'MandateConsent',
                 docCategory: 'OwnerConsent',
             });
-            setEvidenceUrl(url);
-            Alert.alert('Captured', 'Signed form photo uploaded.');
+            setEvidenceUrl(uploaded.reference);
+            Alert.alert(
+                uploaded.isScanPending ? 'Security Scan Pending' : 'Captured',
+                uploaded.isScanPending
+                    ? 'Signed form photo uploaded and queued for malware scanning.'
+                    : 'Signed form photo uploaded.'
+            );
         } catch (err: any) {
             Alert.alert('Upload Error', err?.message || 'Could not upload photo while offline.');
         }

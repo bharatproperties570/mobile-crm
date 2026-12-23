@@ -14,7 +14,7 @@ import {
     getTenancies,
     recordMoveOutInspection,
     saveMoveInHandover,
-    uploadRentalEvidencePhoto,
+    uploadRentalEntityDocument,
 } from '@/services/rentalField.service';
 
 const CONDITIONS = ['Excellent', 'Good', 'Fair', 'Needs Repair', 'Damaged', 'Missing'] as const;
@@ -131,13 +131,29 @@ export default function RentalHandoverScreen() {
             const asset = result.assets[0];
             let finalUrl = asset.uri;
             try {
-                finalUrl = await uploadRentalEvidencePhoto(asset, {
-                    entityType: 'RentalHandover',
-                    entityName: activeHandover?.handoverNumber || 'MoveInOut',
-                    docCategory: 'HandoverEvidence',
-                });
-            } catch {
-                // Offline fallback retains local URI until synced
+                if (activeHandover?._id) {
+                    const uploaded = await uploadRentalEntityDocument(
+                        'RentalHandover',
+                        asset,
+                        activeHandover._id,
+                        {
+                            entityName: activeHandover?.handoverNumber || 'MoveInOut',
+                            docCategory: 'HandoverEvidence',
+                        }
+                    );
+                    finalUrl = uploaded.reference;
+                    if (uploaded.isScanPending) {
+                        Alert.alert(
+                            'Security Scan Pending',
+                            'Handover photo uploaded and queued for malware scanning.'
+                        );
+                    }
+                } else {
+                    Alert.alert('Upload Blocked', 'Handover record ID is missing.');
+                    return;
+                }
+            } catch (uploadErr: any) {
+                Alert.alert('Upload Pending', uploadErr?.message || 'Photo could not be uploaded right now.');
             }
             setPhotos((prev) => [
                 ...prev,
