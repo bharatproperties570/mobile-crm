@@ -17,8 +17,11 @@ import {
     AUTH_FS_DIRTY_FILENAME,
     AUTH_FS_TX_FILENAME,
     USER_CACHE_KEY_PREFIXES,
+    classifySentinelValue,
     clearFsDirtySentinel,
     clearFsTxSentinel,
+    isSentinelBlocked,
+    isSentinelUnreadable,
     readFsDirtySentinel,
     readFsTxSentinel,
     writeFsDirtySentinel,
@@ -288,21 +291,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }
             }
 
-            const cleanupUncertain =
-                dirtyFlag === "1" ||
-                asyncDirtyFlag === "1" ||
-                fsDirtyFlag === "1" ||
-                dirtyFlag === "__READ_ERROR__" ||
-                asyncDirtyFlag === "__READ_ERROR__" ||
-                fsDirtyFlag === "__READ_ERROR__";
+            const cleanupUncertain = [dirtyFlag, asyncDirtyFlag, fsDirtyFlag].some(isSentinelBlocked);
 
-            const txIncomplete =
-                txFlag === "1" ||
-                asyncTxFlag === "1" ||
-                fsTxFlag === "1" ||
-                txFlag === "__READ_ERROR__" ||
-                asyncTxFlag === "__READ_ERROR__" ||
-                fsTxFlag === "__READ_ERROR__";
+            const txIncomplete = [txFlag, asyncTxFlag, fsTxFlag].some(isSentinelBlocked);
 
             const hasPartialCredentials =
                 (Boolean(savedToken) && (!savedUser || !restoredUserId)) ||
@@ -344,13 +335,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     }
                 }
 
-                const anySentinelUnreadable =
-                    dirtyFlag === "__READ_ERROR__" ||
-                    asyncDirtyFlag === "__READ_ERROR__" ||
-                    fsDirtyFlag === "__READ_ERROR__" ||
-                    txFlag === "__READ_ERROR__" ||
-                    asyncTxFlag === "__READ_ERROR__" ||
-                    fsTxFlag === "__READ_ERROR__";
+                const anySentinelUnreadable = [
+                    dirtyFlag,
+                    asyncDirtyFlag,
+                    fsDirtyFlag,
+                    txFlag,
+                    asyncTxFlag,
+                    fsTxFlag,
+                ].some(isSentinelUnreadable);
 
                 let clearSentinelsOk = true;
                 if (dekDestroyOk && recoveryCleanup.success && strictCredsDeletedOk && !anySentinelUnreadable) {
@@ -510,10 +502,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let priorOwner: string | null = null;
         let dirtyFlag: string | null = null;
         let asyncDirtyFlag: string | null = null;
-        let fsDirtyFlag: "1" | null | "__READ_ERROR__" = null;
+        let fsDirtyFlag: string | null = null;
         let txFlag: string | null = null;
         let asyncTxFlag: string | null = null;
-        let fsTxFlag: "1" | null | "__READ_ERROR__" = null;
+        let fsTxFlag: string | null = null;
 
         try {
             const [
@@ -549,8 +541,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             txFlag = storedTx;
             asyncTxFlag = storedAsyncTx;
             fsTxFlag = storedFsTx;
-            if (fsDirtyFlag === "__READ_ERROR__" || fsTxFlag === "__READ_ERROR__") {
-                throw new Error("Unable to verify filesystem sentinel state");
+            if (
+                [
+                    dirtyFlag,
+                    asyncDirtyFlag,
+                    fsDirtyFlag,
+                    txFlag,
+                    asyncTxFlag,
+                    fsTxFlag,
+                ].some(isSentinelUnreadable)
+            ) {
+                throw new Error("Unable to verify sentinel state");
             }
         } catch (storageErr: any) {
             setToken(null);
@@ -574,13 +575,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const effectivePriorId = priorId || priorOwner;
         const nextId = userData?._id || userData?.id ? String(userData._id || userData.id) : null;
-        const wasDirty =
-            dirtyFlag === "1" ||
-            asyncDirtyFlag === "1" ||
-            fsDirtyFlag === "1" ||
-            txFlag === "1" ||
-            asyncTxFlag === "1" ||
-            fsTxFlag === "1";
+        const wasDirty = [
+            dirtyFlag,
+            asyncDirtyFlag,
+            fsDirtyFlag,
+            txFlag,
+            asyncTxFlag,
+            fsTxFlag,
+        ].some((val) => classifySentinelValue(val) !== "clear");
         const switchedAccount = Boolean(
             effectivePriorId && (!nextId || String(effectivePriorId) !== nextId)
         );

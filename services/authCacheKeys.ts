@@ -22,14 +22,39 @@ function getFsSentinelPath(filename: string): string | null {
     return `${baseDir}${filename}`;
 }
 
-async function readFsSentinel(filename: string): Promise<"1" | null | "__READ_ERROR__"> {
+export type SentinelState = "clear" | "pending" | "unreadable" | "malformed";
+
+/**
+ * Strict sentinel classifier used across all 6 dirty/transaction sentinel sources:
+ * - null           => "clear"
+ * - "1"            => "pending" (block)
+ * - "__READ_ERROR__" => "unreadable" (block)
+ * - any other value (including "", "0", "false", whitespace, non-string) => "malformed" (block)
+ */
+export function classifySentinelValue(value: unknown): SentinelState {
+    if (value === null) return "clear";
+    if (value === "1") return "pending";
+    if (value === "__READ_ERROR__") return "unreadable";
+    return "malformed";
+}
+
+export function isSentinelBlocked(value: unknown): boolean {
+    return classifySentinelValue(value) !== "clear";
+}
+
+export function isSentinelUnreadable(value: unknown): boolean {
+    return classifySentinelValue(value) === "unreadable";
+}
+
+async function readFsSentinel(filename: string): Promise<string | null> {
     const path = getFsSentinelPath(filename);
     if (!path) return null;
     try {
         const info = await FileSystem.getInfoAsync(path);
         if (!info || !info.exists) return null;
         const content = await FileSystem.readAsStringAsync(path);
-        return content === "1" ? "1" : "1";
+        if (content === "1") return "1";
+        return typeof content === "string" ? content : "__MALFORMED__";
     } catch {
         return "__READ_ERROR__";
     }

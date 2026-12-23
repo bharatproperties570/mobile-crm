@@ -22,6 +22,8 @@ import {
   AUTH_CREDENTIAL_TX_KEY,
   AUTH_FS_DIRTY_FILENAME,
   AUTH_FS_TX_FILENAME,
+  classifySentinelValue,
+  isSentinelBlocked,
 } from '../authCacheKeys';
 import { storage } from '../storage';
 
@@ -326,5 +328,85 @@ describe('encryptedCacheAdapter — Durable Ownership, Atomicity & Isolation (M1
     await AsyncStorage.setItem('@cache_lead_master_fields', JSON.stringify({ stale: true }));
     const readAfterLogout = await readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.leadMasterFields, idB);
     expect(readAfterLogout).toEqual({ value: null, source: 'miss' });
+  });
+
+  it('strictly validates all six sentinel sources against malformed, pending, and unreadable values (M16-R2.29 WP1)', async () => {
+    expect(classifySentinelValue(null)).toBe('clear');
+    expect(classifySentinelValue('1')).toBe('pending');
+    expect(classifySentinelValue('__READ_ERROR__')).toBe('unreadable');
+    for (const bad of ['', '0', 'false', 'true', ' 1 ', 'corrupt', undefined, 1, {}]) {
+      expect(classifySentinelValue(bad)).toBe('malformed');
+      expect(isSentinelBlocked(bad)).toBe(true);
+    }
+    expect(isSentinelBlocked(null)).toBe(false);
+
+    const sessA = await EncryptedCacheService.activateSession('user-a');
+    await seedDurableOwnerSession('user-a');
+    const identity = { userId: 'user-a', sessionGeneration: sessA.sessionGeneration };
+    expect(await verifyDurableLegacyOwnership(identity)).toEqual({ ok: true });
+
+    const cases: Array<{ name: string; set: (v: string) => Promise<void>; clear: () => Promise<void> }> = [
+      {
+        name: 'SecureStore dirty',
+        set: (v) => storage.setItem(AUTH_CACHE_DIRTY_KEY, v),
+        clear: () => storage.deleteItem(AUTH_CACHE_DIRTY_KEY),
+      },
+      {
+        name: 'AsyncStorage dirty',
+        set: (v) => AsyncStorage.setItem(AUTH_ASYNC_DIRTY_KEY, v),
+        clear: () => AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
+      },
+      {
+        name: 'FS dirty',
+        set: async (v) => { mockFsFiles.set(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`, v); },
+        clear: async () => { mockFsFiles.delete(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`); },
+      },
+      {
+        name: 'SecureStore tx',
+        set: (v) => storage.setItem(AUTH_CREDENTIAL_TX_KEY, v),
+        clear: () => storage.deleteItem(AUTH_CREDENTIAL_TX_KEY),
+      },
+      {
+        name: 'AsyncStorage tx',
+        set: (v) => AsyncStorage.setItem(AUTH_ASYNC_TX_KEY, v),
+        clear: () => AsyncStorage.removeItem(AUTH_ASYNC_TX_KEY),
+      },
+      {
+        name: 'FS tx',
+        set: async (v) => { mockFsFiles.set(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`, v); },
+        clear: async () => { mockFsFiles.delete(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`); },
+      },
+    ];
+
+    const baseAsyncGetImpl = (AsyncStorage.getItem as jest.Mock).getMockImplementation();
+    for (const c of cases) {
+      for (const badVal of ['0', 'false', '', ' 1 ', '__READ_ERROR__', '1']) {
+        await c.set(badVal);
+        // Official AsyncStorage Jest mock coerces '' -> null on read; stub exact '' return to test production validation
+        const isAsyncEmpty =
+          badVal === '' && (c.name === 'AsyncStorage dirty' || c.name === 'AsyncStorage tx');
+        const targetKey = c.name === 'AsyncStorage dirty' ? AUTH_ASYNC_DIRTY_KEY : AUTH_ASYNC_TX_KEY;
+        if (isAsyncEmpty) {
+          (AsyncStorage.getItem as jest.Mock).mockImplementation(async (k: string) =>
+            k === targetKey ? '' : baseAsyncGetImpl ? baseAsyncGetImpl(k) : null
+          );
+        }
+        try {
+          const res = await verifyDurableLegacyOwnership(identity);
+          expect({ source: c.name, badVal, res }).toEqual({
+            source: c.name,
+            badVal,
+            res: { ok: false, reason: 'DIRTY_OR_TX_PENDING' },
+          });
+        } finally {
+          if (isAsyncEmpty && baseAsyncGetImpl) {
+            (AsyncStorage.getItem as jest.Mock).mockImplementation(baseAsyncGetImpl);
+          }
+        }
+      }
+      await c.clear();
+    }
+
+    expect(await verifyDurableLegacyOwnership(identity)).toEqual({ ok: true });
   });
 });

@@ -15,6 +15,7 @@ import {
   AUTH_CACHE_DIRTY_KEY,
   AUTH_CACHE_OWNER_KEY,
   AUTH_CREDENTIAL_TX_KEY,
+  isSentinelBlocked,
   readFsDirtySentinel,
   readFsTxSentinel,
 } from './authCacheKeys';
@@ -200,16 +201,15 @@ export async function verifyDurableLegacyOwnership(
       readFsTxSentinel(),
     ]);
 
-    if (
-      dirtyFlag === '1' ||
-      asyncDirtyFlag === '1' ||
-      fsDirtyFlag === '1' ||
-      fsDirtyFlag === '__READ_ERROR__' ||
-      txFlag === '1' ||
-      asyncTxFlag === '1' ||
-      fsTxFlag === '1' ||
-      fsTxFlag === '__READ_ERROR__'
-    ) {
+    const sentinelValues = [
+      dirtyFlag,
+      asyncDirtyFlag,
+      fsDirtyFlag,
+      txFlag,
+      asyncTxFlag,
+      fsTxFlag,
+    ];
+    if (sentinelValues.some(isSentinelBlocked)) {
       return { ok: false, reason: 'DIRTY_OR_TX_PENDING' };
     }
 

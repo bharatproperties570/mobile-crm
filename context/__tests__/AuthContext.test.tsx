@@ -1324,4 +1324,57 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     warnSpy.mockRestore();
     upgradeRestart.unmount();
   });
+
+  it('blocks session restore in checkAuth and enforces strict isolation in login on malformed sentinels (M16-R2.29 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // 1. Malformed SecureStore dirty sentinel on cold restart blocks session restore and scrubs cache
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('refreshToken', 'ref-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-a');
+    await storage.setItem(AUTH_CACHE_DIRTY_KEY, '0');
+    await AsyncStorage.setItem('@cache_lookups', JSON.stringify([{ _id: '1', lookup_value: 'Stale' }]));
+
+    const malformedDirty = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(malformedDirty.result.current.loading).toBe(false));
+    expect(malformedDirty.result.current.isAuthenticated).toBe(false);
+    expect(await AsyncStorage.getItem('@cache_lookups')).toBeNull();
+    expect(await storage.getItem('authToken')).toBeNull();
+    expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBeNull();
+    malformedDirty.unmount();
+
+    // 2. Malformed AsyncStorage tx sentinel on cold restart blocks session restore
+    await storage.setItem('authToken', 'jwt-a');
+    await storage.setItem('refreshToken', 'ref-a');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-a');
+    await AsyncStorage.setItem(AUTH_ASYNC_TX_KEY, 'corrupt');
+
+    const malformedTx = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(malformedTx.result.current.loading).toBe(false));
+    expect(malformedTx.result.current.isAuthenticated).toBe(false);
+    expect(await storage.getItem('authToken')).toBeNull();
+    expect(await AsyncStorage.getItem(AUTH_ASYNC_TX_KEY)).toBeNull();
+    malformedTx.unmount();
+
+    // 3. Malformed FS dirty sentinel triggers strict isolation & cache purge during login
+    await AsyncStorage.setItem('@cache_leads', JSON.stringify([{ _id: 'l-stale' }]));
+    mockFsFiles.set(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`, 'false');
+
+    const loginSession = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(loginSession.result.current.loading).toBe(false));
+    // checkAuth already scrubbed malformed FS dirty sentinel on mount; test direct malformed sentinel before login()
+    await AsyncStorage.setItem('@cache_leads', JSON.stringify([{ _id: 'l-stale-2' }]));
+    mockFsFiles.set(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`, '0');
+    await act(async () => {
+      await loginSession.result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+    });
+    expect(loginSession.result.current.isAuthenticated).toBe(true);
+    expect(await AsyncStorage.getItem('@cache_leads')).toBeNull();
+    expect(mockFsFiles.has(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`)).toBe(false);
+    loginSession.unmount();
+    warnSpy.mockRestore();
+  });
 });
