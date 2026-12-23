@@ -12,12 +12,17 @@ import api from '@/services/api';
 import * as DocumentPicker from 'expo-document-picker';
 import { safeApiCall } from '@/services/api.helpers';
 import { validateUploadAsset } from '@/utils/uploadPolicy';
+import {
+    isValidPhase11Entity,
+    Phase11EntityType,
+    uploadPhase11Document,
+} from '@/services/documents.service';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export default function ConversationScreen() {
-    const { id, participant, phone, via } = useLocalSearchParams();
+    const { id, participant, phone, via, entityType: paramEntityType, entityId: paramEntityId } = useLocalSearchParams();
     const { theme, isDarkMode } = useTheme();
     const insets = useSafeAreaInsets();
     const router = useRouter();
@@ -31,6 +36,13 @@ export default function ConversationScreen() {
     const [previewImage, setPreviewImage] = useState<string | null>(null);
     const [isActionLoading, setIsActionLoading] = useState(false);
     const [matched, setMatched] = useState(false); // Local state for match status
+    const [linkedEntity, setLinkedEntity] = useState<{ entityType: Phase11EntityType; entityId: string } | null>(() => {
+        if (isValidPhase11Entity(paramEntityType, paramEntityId)) {
+            return { entityType: paramEntityType as Phase11EntityType, entityId: String(paramEntityId) };
+        }
+        return null;
+    });
+    const pendingUploadRef = useRef<{ signature: string; documentId: string; fileName: string; type: 'image' | 'document'; idempotencyKey: string } | null>(null);
 
     const fetchMessages = useCallback(async () => {
         try {
@@ -44,6 +56,16 @@ export default function ConversationScreen() {
                     const actKey = act.phone || act.phoneNumber || act.participant || act.details?.from || '';
                     return actKey === participantKey;
                 });
+
+                if (!linkedEntity) {
+                    const linkedAct: any = thread.find((act: any) => isValidPhase11Entity(act.entityType, act.entityId));
+                    if (linkedAct) {
+                        setLinkedEntity({
+                            entityType: linkedAct.entityType as Phase11EntityType,
+                            entityId: String(linkedAct.entityId),
+                        });
+                    }
+                }
 
                 // Flatten threads if any
                 const allMsgs: any[] = [];
@@ -210,40 +232,88 @@ export default function ConversationScreen() {
             return;
         }
 
+        const resolvedEntity = isValidPhase11Entity(paramEntityType, paramEntityId)
+            ? { entityType: paramEntityType as Phase11EntityType, entityId: String(paramEntityId) }
+            : linkedEntity;
+
+        if (!resolvedEntity) {
+            Alert.alert(
+                "Entity Required",
+                "Link this conversation to a Lead or Contact before sending a secure attachment."
+            );
+            return;
+        }
+
+        const signature = `${file.uri}|${check.normalizedFileName}|${file.size ?? ''}`;
+        const existingPending = pendingUploadRef.current?.signature === signature ? pendingUploadRef.current : null;
+        const attachmentType: 'image' | 'document' = check.normalizedMimeType.startsWith('image/') ? 'image' : 'document';
+
         setSending(true);
         try {
-            // First upload to our media endpoint
-            const formData = new FormData();
-            formData.append('file', {
-                uri: file.uri,
-                name: check.normalizedFileName,
-                type: check.normalizedMimeType
-            } as any);
+            let documentId = existingPending?.documentId || '';
+            let idempotencyKey = existingPending?.idempotencyKey || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-            // Using the central api instance for upload to ensure auth headers are included
-            const uploadRes = await api.post('/upload', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-            });
-            const uploadData = uploadRes.data;
-
-            if (uploadData.success) {
-                const res = await sendReply({
-                    phoneNumber: phone as string,
-                    channel: (via as string).toLowerCase(),
-                    attachment: {
-                        type: check.normalizedMimeType.startsWith('image/') ? 'image' : 'document',
-                        url: uploadData.url,
-                        filename: check.normalizedFileName
+            if (!documentId) {
+                const uploaded = await uploadPhase11Document(
+                    resolvedEntity.entityType,
+                    resolvedEntity.entityId,
+                    file,
+                    {
+                        docCategory: 'Messaging',
+                        docType: attachmentType === 'image' ? 'Image' : 'Document',
+                        name: check.normalizedFileName,
                     }
-                });
-                if (res.success) fetchMessages();
-                else Alert.alert("Failed", "Could not send media message");
-            } else {
-                Alert.alert("Upload Failed", "Could not upload file to CRM storage.");
+                );
+                documentId = uploaded.documentId;
+                pendingUploadRef.current = {
+                    signature,
+                    documentId,
+                    fileName: check.normalizedFileName,
+                    type: attachmentType,
+                    idempotencyKey,
+                };
             }
-        } catch (e) {
-            console.error("Upload error:", e);
-            Alert.alert("Error", "Media sending failed.");
+
+            // Never send client-supplied URLs or signed URLs — backend resolves documentId strictly server-side
+            const res = await sendReply({
+                phoneNumber: phone as string,
+                channel: (via as string).toLowerCase(),
+                entityType: resolvedEntity.entityType,
+                entityId: resolvedEntity.entityId,
+                idempotencyKey,
+                attachment: {
+                    type: attachmentType,
+                    documentId,
+                    filename: check.normalizedFileName,
+                },
+            });
+
+            if (res?.success) {
+                pendingUploadRef.current = null;
+                fetchMessages();
+            } else {
+                const code = res?.code;
+                if (code === 'DOCUMENT_SECURITY_BLOCKED') {
+                    pendingUploadRef.current = null;
+                    Alert.alert("Security Blocked", "This file failed security screening and cannot be sent.");
+                } else if (code === 'DOCUMENT_SCAN_PENDING') {
+                    Alert.alert("Scan Pending", "Security scan is still in progress. Tap Send again shortly to retry without re-uploading.");
+                } else {
+                    Alert.alert("Failed", res?.error || "Could not send media message.");
+                }
+            }
+        } catch (e: any) {
+            const status = e?.response?.status;
+            const code = e?.response?.data?.code;
+            const serverError = e?.response?.data?.error;
+            if (status === 409 || code === 'DOCUMENT_SCAN_PENDING') {
+                Alert.alert("Scan Pending", serverError || "Security scan is still in progress. Retry shortly without re-uploading.");
+            } else if (status === 403 && code === 'DOCUMENT_SECURITY_BLOCKED') {
+                pendingUploadRef.current = null;
+                Alert.alert("Security Blocked", serverError || "This file failed security screening and cannot be sent.");
+            } else {
+                Alert.alert("Error", serverError || e?.message || "Media sending failed.");
+            }
         } finally {
             setSending(false);
         }

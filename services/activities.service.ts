@@ -200,19 +200,25 @@ export const getMessagingStream = async (params: any = {}) => {
     return res.data;
 };
 
-export const sendReply = async (data: { 
-    phoneNumber: string, 
-    message?: string, 
-    channel: string, 
-    entityId?: string, 
+export const sendReply = async (data: {
+    phoneNumber: string,
+    message?: string,
+    channel: string,
+    entityId?: string,
     entityType?: string,
+    idempotencyKey?: string,
     attachment?: {
         type: 'image' | 'video' | 'audio' | 'document' | 'location',
-        url: string,
+        documentId?: string,
+        url?: string,
         filename?: string,
         caption?: string
     }
 }) => {
-    const res = await api.post("/activities/messaging/reply", data);
+    const { idempotencyKey, ...payload } = data;
+    const config = idempotencyKey ? { headers: { 'X-Idempotency-Key': idempotencyKey } } : undefined;
+    const res = config
+        ? await api.post("/activities/messaging/reply", payload, config)
+        : await api.post("/activities/messaging/reply", payload);
     return res.data;
 };
