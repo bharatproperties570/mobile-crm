@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AuthProvider, useAuth } from '../AuthContext';
+import { AuthProvider, clearUserAsyncCaches, useAuth } from '../AuthContext';
 import { storage } from '@/services/storage';
 import api from '@/services/api';
 import {
@@ -329,5 +329,121 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     expect(abortedB.success).toBe(false);
     expect(abortedB.error).toMatch(/Session changed during sync/);
     expect(await storage.getItem(buildCallSyncCursorKey('user-beta'))).toBeNull();
+  });
+
+  it('removes paginated/filter-specific @contacts_list_ and @projects_list_ caches on logout while preserving unrelated keys (M16-R2.25 WP2)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'User A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', JSON.stringify([{ _id: 'c1', mobile: '9876543210' }]));
+      await AsyncStorage.setItem('@contacts_list_p2_s5', JSON.stringify([{ _id: 'c2', mobile: '9811112222' }]));
+      await AsyncStorage.setItem('@projects_list_p1_s0_f0', JSON.stringify([{ _id: 'p1', name: 'Skyline' }]));
+      await AsyncStorage.setItem('@projects_list_p3_s4_f2', JSON.stringify([{ _id: 'p2', name: 'Vista' }]));
+      await AsyncStorage.setItem('@cache_contact_detail_c1', '{"contact":{"name":"Priya"}}');
+      await AsyncStorage.setItem('@offline_cache_v2_u_user-a_/lookups', '[]');
+      // Unrelated application settings / non-user keys that must survive cleanup
+      await AsyncStorage.setItem('@samsung_recording_folder_uri', 'content://recordings/dir');
+      await AsyncStorage.setItem('app_theme_preference', 'dark');
+    });
+
+    let cleanupRes: any;
+    await act(async () => {
+      cleanupRes = await result.current.logout();
+    });
+
+    expect(cleanupRes.success).toBe(true);
+    expect(result.current.lastCacheCleanup?.success).toBe(true);
+
+    expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBeNull();
+    expect(await AsyncStorage.getItem('@contacts_list_p2_s5')).toBeNull();
+    expect(await AsyncStorage.getItem('@projects_list_p1_s0_f0')).toBeNull();
+    expect(await AsyncStorage.getItem('@projects_list_p3_s4_f2')).toBeNull();
+    expect(await AsyncStorage.getItem('@cache_contact_detail_c1')).toBeNull();
+    expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-a_/lookups')).toBeNull();
+
+    expect(await AsyncStorage.getItem('@samsung_recording_folder_uri')).toBe('content://recordings/dir');
+    expect(await AsyncStorage.getItem('app_theme_preference')).toBe('dark');
+  });
+
+  it('removes paginated/filter-specific @contacts_list_, @projects_list_, @cache_*, and @offline_cache_* caches on account switch while preserving unrelated keys (M16-R2.25 WP2)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c1"}]');
+      await AsyncStorage.setItem('@contacts_list_p4_s8', '[{"_id":"c4"}]');
+      await AsyncStorage.setItem('@projects_list_p1_s0_f0', '[{"_id":"p1"}]');
+      await AsyncStorage.setItem('@projects_list_p2_s6_f3', '[{"_id":"p2"}]');
+      await AsyncStorage.setItem('@cache_deals_list', '[{"_id":"d1"}]');
+      await AsyncStorage.setItem('@offline_cache_v2_u_user-a_/field-rules', '[]');
+      await AsyncStorage.setItem('@onboarding_completed', 'true');
+    });
+
+    await act(async () => {
+      await result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+    });
+
+    expect(result.current.user).toEqual({ _id: 'user-b', name: 'Agent B' });
+    expect(result.current.lastCacheCleanup?.success).toBe(true);
+    expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBeNull();
+    expect(await AsyncStorage.getItem('@contacts_list_p4_s8')).toBeNull();
+    expect(await AsyncStorage.getItem('@projects_list_p1_s0_f0')).toBeNull();
+    expect(await AsyncStorage.getItem('@projects_list_p2_s6_f3')).toBeNull();
+    expect(await AsyncStorage.getItem('@cache_deals_list')).toBeNull();
+    expect(await AsyncStorage.getItem('@offline_cache_v2_u_user-a_/field-rules')).toBeNull();
+    expect(await AsyncStorage.getItem('@onboarding_completed')).toBe('true');
+  });
+
+  it('does not silently report cleanup success when AsyncStorage enumeration or removal fails (M16-R2.25 WP2)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c1"}]');
+    });
+
+    jest
+      .spyOn(AsyncStorage, 'getAllKeys')
+      .mockRejectedValueOnce(new Error('Storage key enumeration failed'));
+
+    const enumFailResult = await clearUserAsyncCaches(false);
+    expect(enumFailResult.success).toBe(false);
+    expect(enumFailResult.removedKeys).toEqual([]);
+    expect(enumFailResult.error).toContain('Storage key enumeration failed');
+
+    const prevMultiRemoveImpl = (AsyncStorage.multiRemove as jest.Mock).getMockImplementation();
+    (AsyncStorage.multiRemove as jest.Mock).mockRejectedValue(new Error('Disk I/O failure'));
+
+    let logoutRes: any;
+    try {
+      await act(async () => {
+        logoutRes = await result.current.logout(true);
+      });
+    } finally {
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemoveImpl);
+      warnSpy.mockRestore();
+    }
+
+    expect(logoutRes.success).toBe(false);
+    expect(logoutRes.removedKeys).toEqual([]);
+    expect(logoutRes.error).toContain('Disk I/O failure');
+    expect(result.current.lastCacheCleanup?.success).toBe(false);
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(await storage.getItem('authToken')).toBeNull();
+    // Since multiRemove failed, contact cache was not falsely claimed as removed
+    expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBe('[{"_id":"c1"}]');
   });
 });

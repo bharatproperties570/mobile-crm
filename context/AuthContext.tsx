@@ -14,14 +14,107 @@ export interface RefreshSessionUserResult {
     status?: number;
 }
 
+export const USER_CACHE_KEY_PREFIXES = [
+    "@cache_",
+    "@offline_cache_",
+    "@contacts_list_",
+    "@projects_list_",
+] as const;
+
+export interface CacheCleanupResult {
+    success: boolean;
+    removedKeys: string[];
+    error?: string;
+}
+
+export function isUserCacheStorageKey(key: string, includeOfflineQueues = false): boolean {
+    if (typeof key !== "string" || !key) return false;
+    if (USER_CACHE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        return true;
+    }
+    if (
+        includeOfflineQueues &&
+        (key === "@offline_mutation_queue" || key === "@jarvis_offline_queue")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Enumerates and removes user-scoped AsyncStorage cache keys (and optional offline queues).
+ * Reports exact cleanup success/failure instead of swallowing storage errors silently.
+ */
+export async function clearUserAsyncCaches(
+    includeOfflineQueues = false
+): Promise<CacheCleanupResult> {
+    const errors: string[] = [];
+    let removedKeys: string[] = [];
+
+    if (includeOfflineQueues) {
+        const queueResults = await Promise.allSettled([
+            clearOfflineQueue(),
+            jarvisService.clearOfflineQueue(),
+        ]);
+        for (const res of queueResults) {
+            if (res.status === "rejected") {
+                errors.push(
+                    res.reason instanceof Error
+                        ? res.reason.message
+                        : "Failed to clear offline queue"
+                );
+            }
+        }
+    }
+
+    let cacheKeys: string[] = [];
+    try {
+        const keys = await AsyncStorage.getAllKeys();
+        if (!Array.isArray(keys)) {
+            throw new Error("AsyncStorage.getAllKeys returned an invalid key list");
+        }
+        cacheKeys = keys.filter((k) =>
+            isUserCacheStorageKey(k, includeOfflineQueues)
+        );
+    } catch (err: any) {
+        errors.push(err?.message || "Failed to enumerate AsyncStorage cache keys");
+        cacheKeys = [];
+    }
+
+    if (cacheKeys.length > 0) {
+        try {
+            await AsyncStorage.multiRemove(cacheKeys);
+            removedKeys = cacheKeys;
+        } catch (err: any) {
+            errors.push(err?.message || "Failed to remove AsyncStorage cache keys");
+            removedKeys = [];
+        }
+    }
+
+    if (errors.length > 0) {
+        console.warn(`[AuthContext] Cache cleanup incomplete (${errors.length} error(s))`);
+        return {
+            success: false,
+            removedKeys,
+            error: errors.join("; "),
+        };
+    }
+
+    return {
+        success: true,
+        removedKeys,
+    };
+}
+
 interface AuthContextType {
     token: string | null;
     refreshToken: string | null;
     user: any | null;
     isAuthenticated: boolean;
     loading: boolean;
+    lastCacheCleanup: CacheCleanupResult | null;
     login: (token: string, refreshToken: string, user: any) => Promise<void>;
-    logout: (skipServerRevoke?: boolean) => Promise<void>;
+    logout: (skipServerRevoke?: boolean) => Promise<CacheCleanupResult>;
     checkAuth: () => Promise<void>;
     refreshSessionUser: () => Promise<RefreshSessionUserResult>;
 }
@@ -35,6 +128,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // loading=true on mount — prevents redirect engine from firing before auth check
     const [loading, setLoading] = useState(true);
+    const [lastCacheCleanup, setLastCacheCleanup] = useState<CacheCleanupResult | null>(null);
 
     const router = useRouter();
     const rootNavigationState = useRootNavigationState();
@@ -221,28 +315,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // NOTE: Intentionally NOT including `segments` in deps — it causes loop
     // when navigating. token+loading is the correct minimal dependency set.
 
-    const clearUserAsyncCaches = async (includeOfflineQueues = false) => {
-        try {
-            if (includeOfflineQueues) {
-                await Promise.all([
-                    clearOfflineQueue(),
-                    jarvisService.clearOfflineQueue(),
-                ]);
-            }
-            const keys = await AsyncStorage.getAllKeys();
-            const cacheKeys = keys.filter(
-                (k) =>
-                    k.startsWith("@cache_") ||
-                    k.startsWith("@offline_cache_") ||
-                    (includeOfflineQueues &&
-                        (k === "@offline_mutation_queue" || k === "@jarvis_offline_queue"))
-            );
-            if (cacheKeys.length > 0) {
-                await AsyncStorage.multiRemove(cacheKeys);
-            }
-        } catch {}
-    };
-
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
         // Abort any in-flight call sync immediately before reading or mutating credentials
@@ -265,7 +337,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         // Purge prior AsyncStorage API/UI caches on login (and offline queues + prior call-sync cursor when switching accounts)
-        await clearUserAsyncCaches(switchedAccount);
+        const cleanupResult = await clearUserAsyncCaches(switchedAccount);
+        setLastCacheCleanup(cleanupResult);
         if (switchedAccount && priorId) {
             await CallSyncService.clearSyncCursor(priorId);
         } else {
@@ -285,7 +358,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         CallSyncService.setActiveUserId(nextUserId);
     };
 
-    const logout = async (skipServerRevoke = false) => {
+    const logout = async (skipServerRevoke = false): Promise<CacheCleanupResult> => {
         // Immediately cancel any in-flight sync and block new syncs during logout transition
         CallSyncService.setLogoutInProgress(true);
 
@@ -316,7 +389,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 storage.deleteItem("userData"),
             ]);
             // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
-            await clearUserAsyncCaches(true);
+            const cleanupResult = await clearUserAsyncCaches(true);
+            setLastCacheCleanup(cleanupResult);
+            return cleanupResult;
         } finally {
             CallSyncService.setLogoutInProgress(false);
         }
@@ -330,6 +405,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 user,
                 isAuthenticated: !!token,
                 loading,
+                lastCacheCleanup,
                 login,
                 logout,
                 checkAuth,
