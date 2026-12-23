@@ -1,7 +1,13 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import api from "@/services/api";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
+import {
+    PILOT_LOOKUP_CACHE_SPECS,
+    PilotCacheSessionInput,
+    markPilotCacheLogoutOrSwitch,
+    readPilotCacheJson,
+    writePilotCacheJson,
+} from "@/services/encryptedCacheAdapter";
 
 interface Lookup {
     _id: string;
@@ -35,58 +41,118 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const [idIndex, setIdIndex] = useState<Map<string, Lookup>>(new Map());
     const [typeIndex, setTypeIndex] = useState<Map<string, Lookup[]>>(new Map());
     const [loading, setLoading] = useState(true);
-    const { isAuthenticated } = useAuth();
+    const { isAuthenticated, user, sessionGeneration, lastCacheCleanup } = useAuth();
     const hasLookupsRef = useRef(false);
     const inFlightRef = useRef(false);
+    const sessionEpochRef = useRef(0);
+    const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const wasAuthenticatedRef = useRef(false);
+
+    const userId = user?._id || user?.id ? String(user._id || user.id) : null;
+    const cleanupUncertain = lastCacheCleanup?.success === false;
+    const pilotSession = useMemo<PilotCacheSessionInput>(
+        () => ({
+            isAuthenticated,
+            userId,
+            sessionGeneration,
+            cleanupUncertain,
+        }),
+        [isAuthenticated, userId, sessionGeneration, cleanupUncertain]
+    );
+
+    const clearInMemoryLookups = useCallback(() => {
+        hasLookupsRef.current = false;
+        inFlightRef.current = false;
+        setLookups([]);
+        setPropertyConfig(null);
+        setMasterFields(null);
+        setLeadMasterFields(null);
+        setDealMasterFields(null);
+        setIdIndex(new Map());
+        setTypeIndex(new Map());
+    }, []);
+
+    const activeIdentityKey =
+        isAuthenticated && userId && sessionGeneration > 0 && !cleanupUncertain
+            ? `${userId}:${sessionGeneration}`
+            : null;
+
+    useEffect(() => {
+        if (wasAuthenticatedRef.current && !isAuthenticated) {
+            markPilotCacheLogoutOrSwitch();
+        }
+        wasAuthenticatedRef.current = isAuthenticated;
+    }, [isAuthenticated]);
+
+    const applyLookupsState = useCallback((items: Lookup[]) => {
+        setLookups(items);
+        const newIdIndex = new Map<string, Lookup>();
+        const newTypeIndex = new Map<string, Lookup[]>();
+        items.forEach((item: Lookup) => {
+            const actualType = (item as any).type || item.lookup_type;
+            if (item && actualType) {
+                const normalizedItem: Lookup =
+                    item.lookup_type === actualType ? item : { ...item, lookup_type: actualType };
+                newIdIndex.set(normalizedItem._id, normalizedItem);
+                const type = actualType.toLowerCase().replace(/\s+/g, '');
+                if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
+                newTypeIndex.get(type)?.push(normalizedItem);
+            }
+        });
+        setIdIndex(newIdIndex);
+        setTypeIndex(newTypeIndex);
+    }, []);
 
     const refreshLookups = useCallback(async (retryCount = 2) => {
-        if (inFlightRef.current) return;
-        inFlightRef.current = true;
-        // 1. Try to load from cache first for instant UI response
-        if (!hasLookupsRef.current) {
-            try {
-                const [cachedLookups, cachedConfig, cachedMasterFields, cachedLeadFields, cachedDealFields] = await Promise.all([
-                    AsyncStorage.getItem("@cache_lookups"),
-                    AsyncStorage.getItem("@cache_property_config"),
-                    AsyncStorage.getItem("@cache_master_fields"),
-                    AsyncStorage.getItem("@cache_lead_master_fields"),
-                    AsyncStorage.getItem("@cache_deal_master_fields")
-                ]);
-
-                if (cachedLookups) {
-                    const parsed = JSON.parse(cachedLookups);
-                    if (Array.isArray(parsed)) {
-                        setLookups(parsed);
-                        
-                        const newIdIndex = new Map<string, Lookup>();
-                        const newTypeIndex = new Map<string, Lookup[]>();
-                        parsed.forEach((item: Lookup) => {
-                            const actualType = (item as any).type || item.lookup_type;
-                            if (item && actualType) {
-                                newIdIndex.set(item._id, item);
-                                const type = actualType.toLowerCase().replace(/\s+/g, '');
-                                if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
-                                newTypeIndex.get(type)?.push(item);
-                            }
-                        });
-                        setIdIndex(newIdIndex);
-                        setTypeIndex(newTypeIndex);
-                        setLoading(false); // Stop block spinner early!
-                    }
-                }
-                if (cachedConfig) setPropertyConfig(JSON.parse(cachedConfig));
-                if (cachedMasterFields) setMasterFields(JSON.parse(cachedMasterFields));
-                if (cachedLeadFields) setLeadMasterFields(JSON.parse(cachedLeadFields));
-                if (cachedDealFields) setDealMasterFields(JSON.parse(cachedDealFields));
-
-            } catch (e) { console.warn("[LookupContext] Cache read failed", e); }
-        }
-
-        if (lookups.length === 0) setLoading(true);
-        if (!isAuthenticated) {
+        if (!pilotSession.isAuthenticated) {
+            clearInMemoryLookups();
             setLoading(false);
             return;
         }
+
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
+        const callEpoch = sessionEpochRef.current;
+
+        // 1. Try to load from verified user-scoped encrypted cache first (with controlled legacy migration)
+        let loadedFromCache = hasLookupsRef.current;
+        if (!hasLookupsRef.current) {
+            try {
+                const [
+                    cachedLookups,
+                    cachedConfig,
+                    cachedMasterFields,
+                    cachedLeadFields,
+                    cachedDealFields,
+                ] = await Promise.all([
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.leadMasterFields, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.dealMasterFields, pilotSession),
+                ]);
+
+                if (sessionEpochRef.current !== callEpoch) {
+                    inFlightRef.current = false;
+                    return;
+                }
+
+                if (Array.isArray(cachedLookups.value)) {
+                    applyLookupsState(cachedLookups.value);
+                    hasLookupsRef.current = true;
+                    loadedFromCache = true;
+                    setLoading(false); // Stop block spinner early!
+                }
+                if (cachedConfig.value) setPropertyConfig(cachedConfig.value);
+                if (cachedMasterFields.value) setMasterFields(cachedMasterFields.value);
+                if (cachedLeadFields.value) setLeadMasterFields(cachedLeadFields.value);
+                if (cachedDealFields.value) setDealMasterFields(cachedDealFields.value);
+            } catch (e) {
+                console.warn("[LookupContext] Cache read failed", e);
+            }
+        }
+
+        if (!loadedFromCache) setLoading(true);
 
         try {
             const requiredTypes = [
@@ -100,6 +166,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ].join(',');
             
             const res = await api.get('/lookups', { params: { limit: 2500, lookup_type: requiredTypes } });
+            if (sessionEpochRef.current !== callEpoch) return;
 
             let data: Lookup[] = [];
             const responseData = res.data;
@@ -131,83 +198,105 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
             if (data.length > 0) {
                 hasLookupsRef.current = true;
-                setLookups(data);
-                AsyncStorage.setItem("@cache_lookups", JSON.stringify(data)).catch(() => {});
-                
-                const newIdIndex = new Map<string, Lookup>();
-                const newTypeIndex = new Map<string, Lookup[]>();
-
-                data.forEach(item => {
-                    if (item && item.lookup_type) {
-                        newIdIndex.set(item._id, item);
-                        const type = item.lookup_type.toLowerCase().replace(/\s+/g, '');
-                        if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
-                        newTypeIndex.get(type)?.push(item);
-                    }
-                });
-
-                setIdIndex(newIdIndex);
-                setTypeIndex(newTypeIndex);
+                applyLookupsState(data);
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, data, pilotSession).catch(() => {});
             }
+
+            if (sessionEpochRef.current !== callEpoch) return;
 
             // Fetch Property Config separately
             try {
                 const configRes = await api.get('/system-settings/propertyConfig');
+                if (sessionEpochRef.current !== callEpoch) return;
                 if (configRes.data?.data?.value) {
                     const val = configRes.data.data.value;
                     setPropertyConfig(val);
-                    AsyncStorage.setItem("@cache_property_config", JSON.stringify(val)).catch(() => {});
+                    await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, val, pilotSession).catch(() => {});
                 }
             } catch (err) { }
+
+            if (sessionEpochRef.current !== callEpoch) return;
 
             // Fetch Master Fields
             try {
                 const masterRes = await api.get('/system-settings/masterFields');
+                if (sessionEpochRef.current !== callEpoch) return;
                 if (masterRes.data?.data?.value) {
                     const val = masterRes.data.data.value;
                     setMasterFields(val);
-                    AsyncStorage.setItem("@cache_master_fields", JSON.stringify(val)).catch(() => {});
+                    await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, val, pilotSession).catch(() => {});
                 }
             } catch (err) { }
+
+            if (sessionEpochRef.current !== callEpoch) return;
 
             // Fetch Lead Master Fields
             try {
                 const leadRes = await api.get('/system-settings/leadMasterFields');
+                if (sessionEpochRef.current !== callEpoch) return;
                 if (leadRes.data?.data?.value) {
                     const val = leadRes.data.data.value;
                     setLeadMasterFields(val);
-                    AsyncStorage.setItem("@cache_lead_master_fields", JSON.stringify(val)).catch(() => {});
+                    await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.leadMasterFields, val, pilotSession).catch(() => {});
                 }
             } catch (err) { }
+
+            if (sessionEpochRef.current !== callEpoch) return;
 
             // Fetch Deal Master Fields
             try {
                 const dealRes = await api.get('/system-settings/dealMasterFields');
+                if (sessionEpochRef.current !== callEpoch) return;
                 if (dealRes.data?.data?.value) {
                     const val = dealRes.data.data.value;
                     setDealMasterFields(val);
-                    AsyncStorage.setItem("@cache_deal_master_fields", JSON.stringify(val)).catch(() => {});
+                    await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.dealMasterFields, val, pilotSession).catch(() => {});
                 }
             } catch (err) { }
 
-            if (data.length === 0 && retryCount > 0 && isAuthenticated) {
-                setTimeout(() => refreshLookups(retryCount - 1), 1000);
+            if (data.length === 0 && retryCount > 0 && pilotSession.isAuthenticated && sessionEpochRef.current === callEpoch) {
+                if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = setTimeout(() => {
+                    if (sessionEpochRef.current === callEpoch) {
+                        refreshLookups(retryCount - 1);
+                    }
+                }, 1000);
             }
         } catch (error: any) {
             if (error?.response?.status === 401) {
                 console.warn('[LookupContext] Session expired or unauthorized. Global handler will manage logout.');
-            } else if (retryCount > 0 && isAuthenticated) {
-                setTimeout(() => refreshLookups(retryCount - 1), 2000);
+            } else if (retryCount > 0 && pilotSession.isAuthenticated && sessionEpochRef.current === callEpoch) {
+                if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = setTimeout(() => {
+                    if (sessionEpochRef.current === callEpoch) {
+                        refreshLookups(retryCount - 1);
+                    }
+                }, 2000);
             }
         } finally {
-            inFlightRef.current = false;
-            setLoading(false);
+            if (sessionEpochRef.current === callEpoch) {
+                inFlightRef.current = false;
+                setLoading(false);
+            }
         }
-    }, [isAuthenticated]);
+    }, [pilotSession, applyLookupsState, clearInMemoryLookups]);
 
     useEffect(() => {
+        sessionEpochRef.current += 1;
+        if (retryTimerRef.current) {
+            clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = null;
+        }
+        clearInMemoryLookups();
         refreshLookups();
-    }, [refreshLookups]);
+
+        return () => {
+            if (retryTimerRef.current) {
+                clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = null;
+            }
+        };
+    }, [activeIdentityKey, refreshLookups, clearInMemoryLookups]);
 
     const getLookupsByType = useCallback((t: string, parentId?: string | null) => {
         if (!t) return [];

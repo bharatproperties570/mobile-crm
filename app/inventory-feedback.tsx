@@ -6,6 +6,12 @@ import {
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
+import { useAuth } from "@/context/AuthContext";
+import {
+    PILOT_LOOKUP_CACHE_SPECS,
+    readPilotCacheJson,
+    writePilotCacheJson,
+} from "@/services/encryptedCacheAdapter";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { addActivity } from "@/services/activities.service";
@@ -18,6 +24,9 @@ export default function InventoryFeedbackScreen() {
     const { id, initialIntent } = useLocalSearchParams<{ id: string, initialIntent?: string }>();
     const router = useRouter();
     const { theme } = useTheme();
+    const { isAuthenticated, user, sessionGeneration, lastCacheCleanup } = useAuth();
+    const userId = user?._id || user?.id ? String(user._id || user.id) : null;
+    const cleanupUncertain = lastCacheCleanup?.success === false;
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -46,17 +55,22 @@ export default function InventoryFeedbackScreen() {
         const loadData = async () => {
             if (!id) return;
             const cacheKey = `${CACHE_KEY_PREFIX}${id}`;
-            const settingsCacheKey = `@cache_master_fields`;
+            const pilotSession = {
+                isAuthenticated,
+                userId,
+                sessionGeneration,
+                cleanupUncertain,
+            };
 
             try {
-                const [cachedInv, cachedSettings] = await Promise.all([
+                const [cachedInv, cachedSettingsRes] = await Promise.all([
                     AsyncStorage.getItem(cacheKey),
-                    AsyncStorage.getItem(settingsCacheKey)
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, pilotSession),
                 ]);
 
                 if (cachedInv) setInventory(JSON.parse(cachedInv));
-                if (cachedSettings) setMasterFields(JSON.parse(cachedSettings));
-                if (cachedInv && cachedSettings) setLoading(false);
+                if (cachedSettingsRes.value) setMasterFields(cachedSettingsRes.value);
+                if (cachedInv && cachedSettingsRes.value) setLoading(false);
 
                 const [invRes, settingsRes] = await Promise.all([
                     getInventoryById(id as string),
@@ -70,7 +84,7 @@ export default function InventoryFeedbackScreen() {
                 setMasterFields(fields);
 
                 AsyncStorage.setItem(cacheKey, JSON.stringify(invData)).catch(() => {});
-                AsyncStorage.setItem(settingsCacheKey, JSON.stringify(fields)).catch(() => {});
+                writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, fields, pilotSession).catch(() => {});
 
                 // Global Triggers
                 const globalTriggers = fields?.triggers?.['Feedback Received'] || { whatsapp: true, sms: true, email: false };
@@ -114,7 +128,7 @@ export default function InventoryFeedbackScreen() {
         };
 
         loadData();
-    }, [id]);
+    }, [id, isAuthenticated, userId, sessionGeneration, cleanupUncertain]);
 
     useEffect(() => {
         if (formData.result && inventory && masterFields) {
