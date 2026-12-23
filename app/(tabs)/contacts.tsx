@@ -105,7 +105,6 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
         if (cleanPhone.length < 10) return Alert.alert("Invalid Number", "The mobile number appears to be invalid.");
         
         const url = `whatsapp://send?phone=91${cleanPhone}`;
-        console.log(`[Contact WhatsApp] Opening: ${url}`);
         Linking.openURL(url).catch(() => {
             const webUrl = `https://wa.me/91${cleanPhone}`;
             Linking.openURL(webUrl).catch(() => Alert.alert("Error", "Could not open WhatsApp."));
@@ -114,13 +113,11 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
 
     const handleSMS = (phone: string | undefined) => {
         if (!phone || phone.trim() === "") return Alert.alert("No Number", "No mobile number available.");
-        console.log(`[Contact SMS] Dialing: ${phone}`);
         Linking.openURL(`sms:${phone}`).catch(() => Alert.alert("Error", "Could not open SMS app."));
     };
 
     const handleEmail = (email: string | undefined) => {
         if (!email || email.trim() === "") return Alert.alert("No Email", "No email address available.");
-        console.log(`[Contact Email] Opening: ${email}`);
         Linking.openURL(`mailto:${email}`).catch(() => Alert.alert("Error", "Could not open Email app."));
     };
 
