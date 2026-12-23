@@ -3,9 +3,12 @@ import { renderHook, act, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   AUTH_ASYNC_DIRTY_KEY,
+  AUTH_ASYNC_TX_KEY,
   AUTH_CACHE_DIRTY_KEY,
   AUTH_CACHE_OWNER_KEY,
+  AUTH_CREDENTIAL_TX_KEY,
   AUTH_FS_DIRTY_FILENAME,
+  AUTH_FS_TX_FILENAME,
   AuthProvider,
   clearUserAsyncCaches,
   useAuth,
@@ -79,7 +82,9 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     await storage.deleteItem('userData');
     await storage.deleteItem(AUTH_CACHE_DIRTY_KEY);
     await storage.deleteItem(AUTH_CACHE_OWNER_KEY);
+    await storage.deleteItem(AUTH_CREDENTIAL_TX_KEY);
     await AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY);
+    await AsyncStorage.removeItem(AUTH_ASYNC_TX_KEY);
     mockFsFiles.clear();
     _resetEncryptedCacheForTests();
     await storage.deleteItem(buildSecureDekStorageKey('u1'));
@@ -1019,5 +1024,267 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
     expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
     unmount();
+  });
+
+  it('reproduces partial credential write + failed delete rollback on login and blocks restoration across restart (M16-R2.27-P1.1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const session1 = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(session1.result.current.loading).toBe(false));
+
+    const prevSetStrict = storage.setItemStrict;
+    const prevDeleteStrict = storage.deleteItemStrict;
+    let failMode: 'refreshToken' | 'userData' = 'refreshToken';
+
+    const setStrictSpy = jest
+      .spyOn(storage, 'setItemStrict')
+      .mockImplementation(async (key: string, value: string, timeoutMs?: number) => {
+        if (key === failMode) {
+          throw new Error(`SecureStore write failed for ${key}`);
+        }
+        return prevSetStrict(key, value, timeoutMs);
+      });
+
+    const deleteStrictSpy = jest
+      .spyOn(storage, 'deleteItemStrict')
+      .mockImplementation(async (key: string, timeoutMs?: number) => {
+        if (
+          key === 'authToken' ||
+          key === 'refreshToken' ||
+          key === 'userData' ||
+          key === buildSecureDekStorageKey('user-b')
+        ) {
+          throw new Error(`SecureStore delete failed for ${key}`);
+        }
+        return prevDeleteStrict(key, timeoutMs);
+      });
+
+    try {
+      let loginErr: Error | null = null;
+      await act(async () => {
+        try {
+          await session1.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          loginErr = err;
+        }
+      });
+
+      expect(loginErr).toBeTruthy();
+      expect(session1.result.current.isAuthenticated).toBe(false);
+      expect(session1.result.current.sessionGeneration).toBe(0);
+      expect(session1.result.current.lastCacheCleanup?.success).toBe(false);
+      expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
+      // Partial token + DEK were left in SecureStore because rollback deletion failed
+      expect(await storage.getItem('authToken')).toBe('jwt-b');
+      expect(await storage.getItem('refreshToken')).toBeNull();
+      expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeTruthy();
+      // All three transaction sentinels remain armed
+      expect(await storage.getItem(AUTH_CREDENTIAL_TX_KEY)).toBe('1');
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_TX_KEY)).toBe('1');
+      expect(mockFsFiles.get(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`)).toBe('1');
+
+      // Restore SecureStore deletes and simulate cold app restart -> checkAuth must NOT restore partial session
+      deleteStrictSpy.mockRestore();
+      setStrictSpy.mockRestore();
+      session1.unmount();
+
+      const restarted = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restarted.result.current.loading).toBe(false));
+
+      expect(restarted.result.current.isAuthenticated).toBe(false);
+      expect(restarted.result.current.user).toBeNull();
+      expect(restarted.result.current.sessionGeneration).toBe(0);
+      expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await storage.getItem('refreshToken')).toBeNull();
+      expect(await storage.getItem('userData')).toBeNull();
+      expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
+      expect(await storage.getItem(AUTH_CREDENTIAL_TX_KEY)).toBeNull();
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_TX_KEY)).toBeNull();
+      expect(mockFsFiles.has(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`)).toBe(false);
+      restarted.unmount();
+
+      // Also verify failure when userData write fails after authToken + refreshToken succeed
+      failMode = 'userData';
+      const setStrictSpy2 = jest
+        .spyOn(storage, 'setItemStrict')
+        .mockImplementation(async (key: string, value: string, timeoutMs?: number) => {
+          if (key === failMode) {
+            throw new Error(`SecureStore write failed for ${key}`);
+          }
+          return prevSetStrict(key, value, timeoutMs);
+        });
+      const deleteStrictSpy2 = jest
+        .spyOn(storage, 'deleteItemStrict')
+        .mockImplementation(async (key: string, timeoutMs?: number) => {
+          if (
+            key === 'authToken' ||
+            key === 'refreshToken' ||
+            key === buildSecureDekStorageKey('user-b')
+          ) {
+            throw new Error(`SecureStore delete failed for ${key}`);
+          }
+          return prevDeleteStrict(key, timeoutMs);
+        });
+
+      const session2 = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(session2.result.current.loading).toBe(false));
+
+      let userDataErr: Error | null = null;
+      await act(async () => {
+        try {
+          await session2.result.current.login('jwt-b2', 'ref-b2', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          userDataErr = err;
+        }
+      });
+      expect(userDataErr).toBeTruthy();
+      expect(await storage.getItem('authToken')).toBe('jwt-b2');
+      expect(await storage.getItem('refreshToken')).toBe('ref-b2');
+      expect(await storage.getItem('userData')).toBeNull();
+
+      deleteStrictSpy2.mockRestore();
+      setStrictSpy2.mockRestore();
+      session2.unmount();
+
+      const restarted2 = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restarted2.result.current.loading).toBe(false));
+      expect(restarted2.result.current.isAuthenticated).toBe(false);
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await storage.getItem('refreshToken')).toBeNull();
+      expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
+      expect(await storage.getItem(AUTH_CREDENTIAL_TX_KEY)).toBeNull();
+      restarted2.unmount();
+    } finally {
+      setStrictSpy.mockRestore();
+      deleteStrictSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('keeps tx sentinels armed if restart recovery deletion fails and stays logged out until recovery succeeds (M16-R2.27-P1.1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // Seed partial credentials + armed tx sentinel from an interrupted login
+    await storage.setItem('authToken', 'partial-jwt');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-a');
+    await storage.setItem(AUTH_CREDENTIAL_TX_KEY, '1');
+    await AsyncStorage.setItem(AUTH_ASYNC_TX_KEY, '1');
+    mockFsFiles.set(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`, '1');
+
+    const prevDeleteStrict = storage.deleteItemStrict;
+    const deleteStrictSpy = jest
+      .spyOn(storage, 'deleteItemStrict')
+      .mockImplementation(async (key: string, timeoutMs?: number) => {
+        if (key === 'authToken') {
+          throw new Error('SecureStore delete timeout on restart');
+        }
+        return prevDeleteStrict(key, timeoutMs);
+      });
+
+    try {
+      const restartedFail = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restartedFail.result.current.loading).toBe(false));
+
+      expect(restartedFail.result.current.isAuthenticated).toBe(false);
+      expect(restartedFail.result.current.sessionGeneration).toBe(0);
+      expect(restartedFail.result.current.lastCacheCleanup?.success).toBe(false);
+      // Sentinels stay armed because strict cleanup did not succeed
+      expect(await storage.getItem(AUTH_CREDENTIAL_TX_KEY)).toBe('1');
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_TX_KEY)).toBe('1');
+      expect(mockFsFiles.get(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`)).toBe('1');
+      restartedFail.unmount();
+
+      // Now restore SecureStore deletes -> next restart cleanly scrubs partial state and clears tx sentinels
+      deleteStrictSpy.mockRestore();
+      const restartedOk = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restartedOk.result.current.loading).toBe(false));
+
+      expect(restartedOk.result.current.isAuthenticated).toBe(false);
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await storage.getItem('userData')).toBeNull();
+      expect(await storage.getItem(AUTH_CREDENTIAL_TX_KEY)).toBeNull();
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_TX_KEY)).toBeNull();
+      expect(mockFsFiles.has(`file:///mock-docs/${AUTH_FS_TX_FILENAME}`)).toBe(false);
+      restartedOk.unmount();
+    } finally {
+      deleteStrictSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('fails closed before writing any credential or clearing dirty sentinels if arming transaction sentinels fails on login (M16-R2.27-P1.1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const session = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(session.result.current.loading).toBe(false));
+
+    await act(async () => {
+      await session.result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+    });
+
+    const prevSetStrict = storage.setItemStrict;
+    const setStrictSpy = jest
+      .spyOn(storage, 'setItemStrict')
+      .mockImplementation(async (key: string, value: string, timeoutMs?: number) => {
+        if (key === AUTH_CREDENTIAL_TX_KEY) {
+          throw new Error('SecureStore tx sentinel write failed');
+        }
+        return prevSetStrict(key, value, timeoutMs);
+      });
+
+    try {
+      let txErr: Error | null = null;
+      await act(async () => {
+        try {
+          await session.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          txErr = err;
+        }
+      });
+
+      expect(txErr).toBeTruthy();
+      expect(session.result.current.isAuthenticated).toBe(false);
+      expect(session.result.current.sessionGeneration).toBe(0);
+      expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await storage.getItem('refreshToken')).toBeNull();
+      expect(await storage.getItem('userData')).toBeNull();
+      expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBe('1');
+      expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
+      session.unmount();
+    } finally {
+      setStrictSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('cleans orphaned refreshToken/userData without authToken on restart (M16-R2.27-P1.1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // Simulate orphaned partial state without authToken and even without explicit tx sentinel
+    await storage.setItem('refreshToken', 'orphan-refresh');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_OWNER_KEY, 'user-a');
+    await EncryptedCacheService.activateSession('user-a');
+
+    const restarted = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(restarted.result.current.loading).toBe(false));
+
+    expect(restarted.result.current.isAuthenticated).toBe(false);
+    expect(restarted.result.current.sessionGeneration).toBe(0);
+    expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
+    expect(await storage.getItem('refreshToken')).toBeNull();
+    expect(await storage.getItem('userData')).toBeNull();
+    expect(await storage.getItem(buildSecureDekStorageKey('user-a'))).toBeNull();
+    warnSpy.mockRestore();
+    restarted.unmount();
   });
 });

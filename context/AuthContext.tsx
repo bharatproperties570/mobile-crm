@@ -27,16 +27,19 @@ export const USER_CACHE_KEY_PREFIXES = [
 export const AUTH_CACHE_DIRTY_KEY = "authCacheCleanupPending";
 export const AUTH_ASYNC_DIRTY_KEY = "@auth_cache_cleanup_pending";
 export const AUTH_FS_DIRTY_FILENAME = ".auth_cache_cleanup_pending";
+export const AUTH_CREDENTIAL_TX_KEY = "authCredentialTxPending";
+export const AUTH_ASYNC_TX_KEY = "@auth_credential_tx_pending";
+export const AUTH_FS_TX_FILENAME = ".auth_credential_tx_pending";
 export const AUTH_CACHE_OWNER_KEY = "authLastCacheOwnerUserId";
 
-function getFsDirtySentinelPath(): string | null {
+function getFsSentinelPath(filename: string): string | null {
     const baseDir = FileSystem?.documentDirectory;
     if (typeof baseDir !== "string" || !baseDir.trim()) return null;
-    return `${baseDir}${AUTH_FS_DIRTY_FILENAME}`;
+    return `${baseDir}${filename}`;
 }
 
-export async function readFsDirtySentinel(): Promise<"1" | null | "__READ_ERROR__"> {
-    const path = getFsDirtySentinelPath();
+async function readFsSentinel(filename: string): Promise<"1" | null | "__READ_ERROR__"> {
+    const path = getFsSentinelPath(filename);
     if (!path) return null;
     try {
         const info = await FileSystem.getInfoAsync(path);
@@ -48,17 +51,24 @@ export async function readFsDirtySentinel(): Promise<"1" | null | "__READ_ERROR_
     }
 }
 
-export async function writeFsDirtySentinel(): Promise<void> {
-    const path = getFsDirtySentinelPath();
+async function writeFsSentinel(filename: string): Promise<void> {
+    const path = getFsSentinelPath(filename);
     if (!path) return;
     await FileSystem.writeAsStringAsync(path, "1");
 }
 
-export async function clearFsDirtySentinel(): Promise<void> {
-    const path = getFsDirtySentinelPath();
+async function clearFsSentinel(filename: string): Promise<void> {
+    const path = getFsSentinelPath(filename);
     if (!path) return;
     await FileSystem.deleteAsync(path, { idempotent: true });
 }
+
+export const readFsDirtySentinel = () => readFsSentinel(AUTH_FS_DIRTY_FILENAME);
+export const writeFsDirtySentinel = () => writeFsSentinel(AUTH_FS_DIRTY_FILENAME);
+export const clearFsDirtySentinel = () => clearFsSentinel(AUTH_FS_DIRTY_FILENAME);
+export const readFsTxSentinel = () => readFsSentinel(AUTH_FS_TX_FILENAME);
+export const writeFsTxSentinel = () => writeFsSentinel(AUTH_FS_TX_FILENAME);
+export const clearFsTxSentinel = () => clearFsSentinel(AUTH_FS_TX_FILENAME);
 
 export interface CacheCleanupResult {
     success: boolean;
@@ -261,95 +271,142 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, 8000);
 
         try {
-            const [savedToken, savedRefreshToken, savedUser, dirtyFlag, asyncDirtyFlag, fsDirtyFlag] = await Promise.all([
+            const [
+                savedToken,
+                savedRefreshToken,
+                savedUser,
+                dirtyFlag,
+                asyncDirtyFlag,
+                fsDirtyFlag,
+                txFlag,
+                asyncTxFlag,
+                fsTxFlag,
+            ] = await Promise.all([
                 storage.getItem("authToken"),
                 storage.getItem("refreshToken"),
                 storage.getItem("userData"),
                 storage.getItemStrict(AUTH_CACHE_DIRTY_KEY).catch(() => "__READ_ERROR__"),
                 AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY).catch(() => "__READ_ERROR__"),
                 readFsDirtySentinel(),
+                storage.getItemStrict(AUTH_CREDENTIAL_TX_KEY).catch(() => "__READ_ERROR__"),
+                AsyncStorage.getItem(AUTH_ASYNC_TX_KEY).catch(() => "__READ_ERROR__"),
+                readFsTxSentinel(),
             ]);
 
-            if (savedToken) {
-                const cleanupUncertain =
-                    dirtyFlag === "1" ||
-                    asyncDirtyFlag === "1" ||
-                    fsDirtyFlag === "1" ||
+            let parsedSavedUser: any = null;
+            let restoredUserId: string | null = null;
+            if (savedUser) {
+                try {
+                    parsedSavedUser = JSON.parse(savedUser);
+                    restoredUserId =
+                        parsedSavedUser?._id || parsedSavedUser?.id
+                            ? String(parsedSavedUser._id || parsedSavedUser.id)
+                            : null;
+                } catch {
+                    parsedSavedUser = null;
+                    restoredUserId = null;
+                }
+            }
+
+            const cleanupUncertain =
+                dirtyFlag === "1" ||
+                asyncDirtyFlag === "1" ||
+                fsDirtyFlag === "1" ||
+                dirtyFlag === "__READ_ERROR__" ||
+                asyncDirtyFlag === "__READ_ERROR__" ||
+                fsDirtyFlag === "__READ_ERROR__";
+
+            const txIncomplete =
+                txFlag === "1" ||
+                asyncTxFlag === "1" ||
+                fsTxFlag === "1" ||
+                txFlag === "__READ_ERROR__" ||
+                asyncTxFlag === "__READ_ERROR__" ||
+                fsTxFlag === "__READ_ERROR__";
+
+            const hasPartialCredentials =
+                (Boolean(savedToken) && (!savedUser || !restoredUserId)) ||
+                (!savedToken && (Boolean(savedRefreshToken) || Boolean(savedUser)));
+
+            if (cleanupUncertain || txIncomplete || hasPartialCredentials) {
+                const ownerForRecovery = await storage.getItemStrict(AUTH_CACHE_OWNER_KEY).catch(() => null);
+                const candidateUids = Array.from(
+                    new Set([ownerForRecovery, restoredUserId].filter((v): v is string => Boolean(v)))
+                );
+                let dekDestroyOk = true;
+                for (const uid of candidateUids) {
+                    try {
+                        await EncryptedCacheService.destroyAccountKey(uid);
+                    } catch {
+                        dekDestroyOk = false;
+                    }
+                }
+                const recoveryCleanup = await clearUserAsyncCaches(true);
+
+                let strictCredsDeletedOk = true;
+                const credDeleteResults = await Promise.allSettled([
+                    storage.deleteItemStrict("authToken"),
+                    storage.deleteItemStrict("refreshToken"),
+                    storage.deleteItemStrict("userData"),
+                    storage.deleteItemStrict(AUTH_CACHE_OWNER_KEY),
+                ]);
+                for (const res of credDeleteResults) {
+                    if (res.status === "rejected") {
+                        strictCredsDeletedOk = false;
+                    }
+                }
+
+                const anySentinelUnreadable =
                     dirtyFlag === "__READ_ERROR__" ||
                     asyncDirtyFlag === "__READ_ERROR__" ||
-                    fsDirtyFlag === "__READ_ERROR__";
-                if (cleanupUncertain) {
-                    const ownerForRecovery = await storage.getItem(AUTH_CACHE_OWNER_KEY).catch(() => null);
-                    let dekDestroyOk = true;
-                    if (ownerForRecovery) {
-                        try {
-                            await EncryptedCacheService.destroyAccountKey(ownerForRecovery);
-                        } catch {
-                            dekDestroyOk = false;
-                        }
-                    }
-                    const recoveryCleanup = await clearUserAsyncCaches(true);
-                    let clearSentinelsOk = true;
-                    if (
-                        dekDestroyOk &&
-                        recoveryCleanup.success &&
-                        dirtyFlag !== "__READ_ERROR__" &&
-                        asyncDirtyFlag !== "__READ_ERROR__" &&
-                        fsDirtyFlag !== "__READ_ERROR__"
-                    ) {
-                        try {
-                            await Promise.all([
-                                storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY),
-                                AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
-                                clearFsDirtySentinel(),
-                            ]);
-                        } catch {
+                    fsDirtyFlag === "__READ_ERROR__" ||
+                    txFlag === "__READ_ERROR__" ||
+                    asyncTxFlag === "__READ_ERROR__" ||
+                    fsTxFlag === "__READ_ERROR__";
+
+                let clearSentinelsOk = true;
+                if (dekDestroyOk && recoveryCleanup.success && strictCredsDeletedOk && !anySentinelUnreadable) {
+                    const clearResults = await Promise.allSettled([
+                        storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY),
+                        AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
+                        clearFsDirtySentinel(),
+                        storage.deleteItemStrict(AUTH_CREDENTIAL_TX_KEY),
+                        AsyncStorage.removeItem(AUTH_ASYNC_TX_KEY),
+                        clearFsTxSentinel(),
+                    ]);
+                    for (const res of clearResults) {
+                        if (res.status === "rejected") {
                             clearSentinelsOk = false;
                         }
                     }
-                    setLastCacheCleanup(
-                        dekDestroyOk && clearSentinelsOk
-                            ? recoveryCleanup
-                            : {
-                                  success: false,
-                                  removedKeys: recoveryCleanup.removedKeys,
-                                  error: "Failed to complete pending cache/key cleanup",
-                              }
-                    );
-                    if (
-                        !dekDestroyOk ||
-                        !recoveryCleanup.success ||
-                        !clearSentinelsOk ||
-                        dirtyFlag === "__READ_ERROR__" ||
-                        asyncDirtyFlag === "__READ_ERROR__" ||
-                        fsDirtyFlag === "__READ_ERROR__"
-                    ) {
-                        await EncryptedCacheService.deactivateSession().catch(() => {});
-                        setSessionGeneration(0);
-                        await Promise.all([
-                            storage.deleteItemStrict("authToken"),
-                            storage.deleteItemStrict("refreshToken"),
-                            storage.deleteItemStrict("userData"),
-                        ]).catch(() => {});
-                        CallSyncService.invalidateSession();
-                        CallSyncService.setActiveUserId(null);
-                        console.warn("[AuthContext] Blocked session restore: pending cache cleanup incomplete");
-                        return;
-                    }
+                } else {
+                    clearSentinelsOk = false;
                 }
-                let parsedSavedUser: any = null;
-                let restoredUserId: string | null = null;
-                if (savedUser) {
-                    try {
-                        parsedSavedUser = JSON.parse(savedUser);
-                        restoredUserId =
-                            parsedSavedUser?._id || parsedSavedUser?.id
-                                ? String(parsedSavedUser._id || parsedSavedUser.id)
-                                : null;
-                    } catch {
-                        console.warn("[AuthContext] userData parse failed — ignoring cached user");
-                    }
-                }
+
+                const fullRecoveryOk =
+                    dekDestroyOk && recoveryCleanup.success && strictCredsDeletedOk && clearSentinelsOk;
+                setLastCacheCleanup(
+                    fullRecoveryOk
+                        ? recoveryCleanup
+                        : {
+                              success: false,
+                              removedKeys: recoveryCleanup.removedKeys,
+                              error: "Failed to complete pending credential/cache recovery",
+                          }
+                );
+
+                await EncryptedCacheService.deactivateSession().catch(() => {});
+                setSessionGeneration(0);
+                setToken(null);
+                setRefreshToken(null);
+                setUser(null);
+                CallSyncService.invalidateSession();
+                CallSyncService.setActiveUserId(null);
+                console.warn("[AuthContext] Blocked session restore: incomplete credential publication or pending cleanup");
+                return;
+            }
+
+            if (savedToken) {
                 let restoredGen = 0;
                 if (restoredUserId) {
                     try {
@@ -358,11 +415,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     } catch {
                         await EncryptedCacheService.deactivateSession().catch(() => {});
                         setSessionGeneration(0);
-                        await Promise.all([
+                        await Promise.allSettled([
                             storage.deleteItemStrict("authToken"),
                             storage.deleteItemStrict("refreshToken"),
                             storage.deleteItemStrict("userData"),
-                        ]).catch(() => {});
+                        ]);
                         CallSyncService.invalidateSession();
                         CallSyncService.setActiveUserId(null);
                         console.warn("[AuthContext] Blocked session restore: encrypted cache key initialization failed");
@@ -466,14 +523,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let dirtyFlag: string | null = null;
         let asyncDirtyFlag: string | null = null;
         let fsDirtyFlag: "1" | null | "__READ_ERROR__" = null;
+        let txFlag: string | null = null;
+        let asyncTxFlag: string | null = null;
+        let fsTxFlag: "1" | null | "__READ_ERROR__" = null;
 
         try {
-            const [priorRaw, storedOwner, storedDirty, storedAsyncDirty, storedFsDirty] = await Promise.all([
+            const [
+                priorRaw,
+                storedOwner,
+                storedDirty,
+                storedAsyncDirty,
+                storedFsDirty,
+                storedTx,
+                storedAsyncTx,
+                storedFsTx,
+            ] = await Promise.all([
                 storage.getItem("userData"),
                 storage.getItemStrict(AUTH_CACHE_OWNER_KEY),
                 storage.getItemStrict(AUTH_CACHE_DIRTY_KEY),
                 AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY),
                 readFsDirtySentinel(),
+                storage.getItemStrict(AUTH_CREDENTIAL_TX_KEY),
+                AsyncStorage.getItem(AUTH_ASYNC_TX_KEY),
+                readFsTxSentinel(),
             ]);
             if (priorRaw) {
                 try {
@@ -486,18 +558,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             dirtyFlag = storedDirty;
             asyncDirtyFlag = storedAsyncDirty;
             fsDirtyFlag = storedFsDirty;
-            if (fsDirtyFlag === "__READ_ERROR__") {
-                throw new Error("Unable to verify filesystem dirty sentinel state");
+            txFlag = storedTx;
+            asyncTxFlag = storedAsyncTx;
+            fsTxFlag = storedFsTx;
+            if (fsDirtyFlag === "__READ_ERROR__" || fsTxFlag === "__READ_ERROR__") {
+                throw new Error("Unable to verify filesystem sentinel state");
             }
         } catch (storageErr: any) {
             setToken(null);
             setRefreshToken(null);
             setUser(null);
-            await Promise.all([
-                storage.deleteItem("authToken"),
-                storage.deleteItem("refreshToken"),
-                storage.deleteItem("userData"),
-            ]).catch(() => {});
+            await Promise.allSettled([
+                storage.deleteItemStrict("authToken"),
+                storage.deleteItemStrict("refreshToken"),
+                storage.deleteItemStrict("userData"),
+            ]);
             const cleanupError = {
                 success: false,
                 removedKeys: [],
@@ -511,7 +586,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const effectivePriorId = priorId || priorOwner;
         const nextId = userData?._id || userData?.id ? String(userData._id || userData.id) : null;
-        const wasDirty = dirtyFlag === "1" || asyncDirtyFlag === "1" || fsDirtyFlag === "1";
+        const wasDirty =
+            dirtyFlag === "1" ||
+            asyncDirtyFlag === "1" ||
+            fsDirtyFlag === "1" ||
+            txFlag === "1" ||
+            asyncTxFlag === "1" ||
+            fsTxFlag === "1";
         const switchedAccount = Boolean(
             effectivePriorId && (!nextId || String(effectivePriorId) !== nextId)
         );
@@ -596,9 +677,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
         }
 
-        // 5. Cleanup verified: clear dirty markers, provision DEK, record cache owner, persist & publish new session
+        // 5. Cleanup verified: arm credential transaction sentinels BEFORE clearing dirty sentinels
+        // or writing credentials, then provision DEK, write credentials atomically, and disarm sentinels only on full success.
         let activatedGen = 0;
+        let txArmed = false;
         try {
+            await Promise.all([
+                storage.setItemStrict(AUTH_CREDENTIAL_TX_KEY, "1"),
+                AsyncStorage.setItem(AUTH_ASYNC_TX_KEY, "1"),
+                writeFsTxSentinel(),
+            ]);
+            txArmed = true;
+
             await Promise.all([
                 storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY),
                 AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
@@ -616,6 +706,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 storage.setItemStrict("refreshToken", newRefreshToken),
                 storage.setItemStrict("userData", JSON.stringify(userData)),
             ]);
+
+            // All credentials and DEK persisted safely -> disarm transaction pending sentinels
+            await Promise.all([
+                storage.deleteItemStrict(AUTH_CREDENTIAL_TX_KEY),
+                AsyncStorage.removeItem(AUTH_ASYNC_TX_KEY),
+                clearFsTxSentinel(),
+            ]);
         } catch (persistErr: any) {
             await EncryptedCacheService.deactivateSession().catch(() => {});
             setSessionGeneration(0);
@@ -624,11 +721,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setUser(null);
             CallSyncService.invalidateSession();
             CallSyncService.setActiveUserId(null);
-            await Promise.all([
-                storage.deleteItem("authToken"),
-                storage.deleteItem("refreshToken"),
-                storage.deleteItem("userData"),
-            ]).catch(() => {});
+
+            const rollbackErrors: string[] = [];
+            if (txArmed) {
+                const rollbackResults = await Promise.allSettled([
+                    storage.deleteItemStrict("authToken"),
+                    storage.deleteItemStrict("refreshToken"),
+                    storage.deleteItemStrict("userData"),
+                    nextId ? EncryptedCacheService.destroyAccountKey(nextId) : Promise.resolve(),
+                ]);
+                for (const res of rollbackResults) {
+                    if (res.status === "rejected") {
+                        rollbackErrors.push(
+                            res.reason instanceof Error
+                                ? res.reason.message
+                                : "Strict credential/DEK rollback failed"
+                        );
+                    }
+                }
+            }
+            setLastCacheCleanup({
+                success: false,
+                removedKeys: [],
+                error:
+                    [
+                        persistErr?.message || "Unable to persist authenticated session securely.",
+                        ...rollbackErrors,
+                    ]
+                        .filter(Boolean)
+                        .join("; "),
+            });
             throw new Error(
                 persistErr?.message || "Unable to persist authenticated session securely."
             );

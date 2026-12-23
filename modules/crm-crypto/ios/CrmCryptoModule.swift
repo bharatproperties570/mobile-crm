@@ -20,7 +20,8 @@ public final class CrmCryptoModule: Module {
 
     AsyncFunction("encryptAes256Gcm") {
       (keyBase64: String, ivBase64: String, plaintextBase64: String, aadBase64: String?) -> [String: String] in
-      let keyData = try self.decodeStrictBase64(keyBase64, field: "key")
+      var keyData = try self.decodeStrictBase64(keyBase64, field: "key")
+      defer { self.zeroData(&keyData) }
       guard keyData.count == Self.expectedKeyBytes else {
         throw CrmCryptoInvalidInputException("AES-256-GCM requires a 32-byte key")
       }
@@ -30,7 +31,8 @@ public final class CrmCryptoModule: Module {
         throw CrmCryptoInvalidInputException("AES-256-GCM requires a 12-byte IV")
       }
 
-      let plaintextData = try self.decodeStrictBase64(plaintextBase64, field: "plaintext")
+      var plaintextData = try self.decodeStrictBase64(plaintextBase64, field: "plaintext")
+      defer { self.zeroData(&plaintextData) }
       let aadData: Data? = try aadBase64.map { try self.decodeStrictBase64($0, field: "aad") }
 
       let key = SymmetricKey(data: keyData)
@@ -43,7 +45,7 @@ public final class CrmCryptoModule: Module {
 
       let sealedBox: AES.GCM.SealedBox
       do {
-        if let aad = aadData {
+        if let aad = aadData, !aad.isEmpty {
           sealedBox = try AES.GCM.seal(plaintextData, using: key, nonce: nonce, authenticating: aad)
         } else {
           sealedBox = try AES.GCM.seal(plaintextData, using: key, nonce: nonce)
@@ -64,7 +66,8 @@ public final class CrmCryptoModule: Module {
 
     AsyncFunction("decryptAes256Gcm") {
       (keyBase64: String, ivBase64: String, ciphertextBase64: String, tagBase64: String, aadBase64: String?) -> String in
-      let keyData = try self.decodeStrictBase64(keyBase64, field: "key")
+      var keyData = try self.decodeStrictBase64(keyBase64, field: "key")
+      defer { self.zeroData(&keyData) }
       guard keyData.count == Self.expectedKeyBytes else {
         throw CrmCryptoInvalidInputException("AES-256-GCM requires a 32-byte key")
       }
@@ -93,12 +96,13 @@ public final class CrmCryptoModule: Module {
       }
 
       do {
-        let plaintextData: Data
-        if let aad = aadData {
+        var plaintextData: Data
+        if let aad = aadData, !aad.isEmpty {
           plaintextData = try AES.GCM.open(sealedBox, using: key, authenticating: aad)
         } else {
           plaintextData = try AES.GCM.open(sealedBox, using: key)
         }
+        defer { self.zeroData(&plaintextData) }
         return plaintextData.base64EncodedString()
       } catch {
         throw CrmCryptoAuthFailedException("AES-256-GCM authentication tag verification failed")
@@ -107,9 +111,21 @@ public final class CrmCryptoModule: Module {
   }
 
   private func decodeStrictBase64(_ encoded: String, field: String) throws -> Data {
-    guard let data = Data(base64Encoded: encoded) else {
+    if encoded.isEmpty {
+      return Data()
+    }
+    guard encoded.count % 4 == 0,
+      let data = Data(base64Encoded: encoded),
+      data.base64EncodedString() == encoded
+    else {
       throw CrmCryptoInvalidInputException("Invalid Base64 input for \(field)")
     }
     return data
+  }
+
+  private func zeroData(_ data: inout Data) {
+    if !data.isEmpty {
+      data.resetBytes(in: 0..<data.count)
+    }
   }
 }
