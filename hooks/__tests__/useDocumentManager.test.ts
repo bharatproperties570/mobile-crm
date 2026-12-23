@@ -157,4 +157,61 @@ describe('useDocumentManager', () => {
         await waitFor(() => expect(docService.listDocuments).toHaveBeenCalledTimes(1));
         expect(result.current.documents.length).toBe(1);
     });
+
+    it('H. M16-R2.22 enforces lifecycle fail-closed preview gating: only ACTIVE invokes getDownloadUrl', async () => {
+        const docsByState = [
+            'PENDING',
+            'UPLOADING',
+            'PROCESSING',
+            'CONTENT_VALIDATION',
+            'MALWARE_POLICY',
+            'REJECTED',
+            'QUARANTINED',
+            'DELETED',
+            'PURGE_ELIGIBLE',
+            'PURGED',
+            'MIGRATING',
+            'MIGRATION_FAILED',
+            'ACTIVE',
+        ].map((state, idx) => ({
+            documentId: `doc-${state.toLowerCase()}`,
+            entityType: 'Deal',
+            entityId: 'deal-1',
+            state,
+            metadata: { name: `Doc ${state}` },
+            createdAt: `2026-02-01T00:00:0${idx % 10}.000Z`,
+            mimeType: 'application/pdf',
+            sizeBytes: 2048,
+            currentVersion: `v-${state}`,
+        }));
+
+        (docService.listDocuments as jest.Mock).mockResolvedValue({ data: docsByState, error: null });
+        (docService.getDownloadUrl as jest.Mock).mockResolvedValue({
+            data: { url: 'https://signed.example.com/active.pdf' },
+            error: null,
+        });
+
+        const { result } = renderHook(() =>
+            useDocumentManager({ entityType: 'Deal', entityId: 'deal-1', legacyDocuments: [] })
+        );
+
+        await waitFor(() => expect(result.current.documents).toHaveLength(13));
+
+        // Non-ACTIVE states MUST block preview and never request getDownloadUrl
+        for (const doc of result.current.documents.filter((d) => d.originalData.state !== 'ACTIVE')) {
+            await result.current.handlePreview(doc);
+        }
+        expect(docService.getDownloadUrl).not.toHaveBeenCalled();
+        expect(Linking.openURL).not.toHaveBeenCalled();
+        expect(Alert.alert).toHaveBeenCalledWith('Security Scan Pending', expect.stringContaining('malware'));
+        expect(Alert.alert).toHaveBeenCalledWith('Incomplete Upload', expect.stringContaining('re-upload'));
+        expect(Alert.alert).toHaveBeenCalledWith('Document Unavailable', expect.stringContaining('quarantined'));
+
+        // ACTIVE state triggers signed download URL preview normally
+        const activeDoc = result.current.documents.find((d) => d.originalData.state === 'ACTIVE')!;
+        await result.current.handlePreview(activeDoc);
+        expect(docService.getDownloadUrl).toHaveBeenCalledTimes(1);
+        expect(docService.getDownloadUrl).toHaveBeenCalledWith('doc-active', 'v-ACTIVE');
+        expect(Linking.openURL).toHaveBeenCalledWith('https://signed.example.com/active.pdf');
+    });
 });

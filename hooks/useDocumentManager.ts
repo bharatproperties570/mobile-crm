@@ -8,6 +8,7 @@ import {
     uploadContent 
 } from '../services/documents.service';
 import { Alert, Linking } from 'react-native';
+import { getDocumentLifecycleInfo } from '../utils/inventoryDocuments';
 
 export type DocumentSource = 'phase11' | 'legacy';
 
@@ -129,7 +130,7 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [] 
     };
 
     /**
-     * Preview or download handler
+     * Preview or download handler (enforces backend Phase 11 lifecycle state before requesting download-url)
      */
     const handlePreview = async (doc: NormalizedDocument) => {
         if (doc.source === 'legacy' && doc.legacyUrl) {
@@ -138,6 +139,11 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [] 
         }
 
         if (doc.source === 'phase11') {
+            const lifecycle = getDocumentLifecycleInfo(doc);
+            if (!lifecycle.previewable) {
+                Alert.alert(lifecycle.alertTitle, lifecycle.alertMessage);
+                return;
+            }
             const url = await getDocumentDownloadUrl(doc.id, doc.versionId || undefined);
             if (url) {
                 Linking.openURL(url).catch(() => Alert.alert("Error", "Cannot open link"));

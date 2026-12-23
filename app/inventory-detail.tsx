@@ -5,9 +5,9 @@ import {
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import {
+    getDocumentLifecycleInfo,
     partitionInventoryDocuments,
     isInventoryMediaVideo,
-    isIncompletePhase11Document,
     tagLegacyInventoryMedia,
 } from "@/utils/inventoryDocuments";
 import { Ionicons } from "@expo/vector-icons";
@@ -588,15 +588,26 @@ export default function InventoryDetailScreen() {
                                     const resolvedDocType = lv(rawDocType, getLookupValue);
                                     const docType = resolvedDocType !== "—" ? resolvedDocType : (doc.name || "Document");
                                     const docNo = doc.source === 'phase11' ? (meta?.documentNo || meta?.documentNumber) : doc.originalData?.documentNo;
-                                    
+                                    const lifecycle = getDocumentLifecycleInfo(doc);
+
                                     return (
                                         <View key={doc.id || i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
-                                            <Ionicons name="document-text" size={20} color={theme.primary} />
+                                            <Ionicons name={lifecycle.iconName} size={20} color={lifecycle.tintColor || theme.primary} />
                                             <View style={styles.docInfo}>
                                                 <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
-                                                {docNo && <Text style={[styles.docMeta, { color: theme.textLight }]}>{docNo}</Text>}
+                                                {(lifecycle.statusHint || docNo) && (
+                                                    <Text style={[styles.docMeta, { color: lifecycle.tintColor || theme.textLight }]}>
+                                                        {lifecycle.statusHint || docNo}
+                                                    </Text>
+                                                )}
                                             </View>
-                                            <TouchableOpacity onPress={() => handleDocPreview(doc)}><Ionicons name="eye-outline" size={20} color={theme.primary} /></TouchableOpacity>
+                                            <TouchableOpacity onPress={() => handleDocPreview(doc)}>
+                                                {lifecycle.badgeLabel ? (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
+                                                ) : (
+                                                    <Ionicons name="eye-outline" size={20} color={theme.primary} />
+                                                )}
+                                            </TouchableOpacity>
                                         </View>
                                     );
                                 })
@@ -617,7 +628,11 @@ export default function InventoryDetailScreen() {
                                 ) : (
                                     displayMedia.map((doc: NormalizedDocument, i: number) => {
                                         const isVideo = isInventoryMediaVideo(doc, getLookupValue);
-                                        const isIncomplete = isIncompletePhase11Document(doc);
+                                        const lifecycle = getDocumentLifecycleInfo(doc);
+                                        const mediaRestricted = doc.source === 'phase11' && !lifecycle.previewable;
+                                        const mediaIcon = mediaRestricted
+                                            ? lifecycle.iconName
+                                            : (isVideo ? "play-circle" : "image");
                                         const title = doc.source === 'phase11'
                                             ? (doc.originalData?.metadata?.name || doc.name || "Media")
                                             : (doc.originalData?.title || doc.name || "Media");
@@ -626,17 +641,14 @@ export default function InventoryDetailScreen() {
                                             <TouchableOpacity
                                                 key={doc.id || i}
                                                 style={styles.mediaItem}
-                                                onPress={() => isIncomplete
-                                                    ? Alert.alert("Incomplete Upload", "This media record does not have an uploaded file yet. Please re-upload it.")
-                                                    : handleDocPreview(doc)
-                                                }
+                                                onPress={() => handleDocPreview(doc)}
                                             >
-                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: isIncomplete ? '#F59E0B' : theme.border }]}>
-                                                    <Ionicons name={isIncomplete ? "warning-outline" : (isVideo ? "play-circle" : "image")} size={32} color={isIncomplete ? '#F59E0B' : theme.primary} />
+                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: mediaRestricted ? lifecycle.tintColor : theme.border }]}>
+                                                    <Ionicons name={mediaIcon} size={32} color={mediaRestricted ? lifecycle.tintColor : theme.primary} />
                                                 </View>
                                                 <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
-                                                {isIncomplete && (
-                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309', marginTop: 2 }}>Incomplete</Text>
+                                                {mediaRestricted && lifecycle.badgeLabel && (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor, marginTop: 2 }}>{lifecycle.badgeLabel}</Text>
                                                 )}
                                             </TouchableOpacity>
                                         );

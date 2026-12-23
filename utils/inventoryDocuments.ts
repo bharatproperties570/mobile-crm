@@ -122,6 +122,15 @@ export function isInventoryMediaVideo(
 }
 
 const INCOMPLETE_UPLOAD_STATES = new Set(['PENDING', 'UPLOADING']);
+const SCAN_PENDING_STATES = new Set(['PROCESSING', 'CONTENT_VALIDATION', 'MALWARE_POLICY']);
+const SECURITY_BLOCKED_STATES = new Set(['REJECTED', 'QUARANTINED']);
+const TERMINAL_UNAVAILABLE_STATES = new Set([
+    'DELETED',
+    'PURGE_ELIGIBLE',
+    'PURGED',
+    'MIGRATING',
+    'MIGRATION_FAILED',
+]);
 const UPLOADED_OR_LATER_STATES = new Set([
     'PROCESSING',
     'CONTENT_VALIDATION',
@@ -135,6 +144,137 @@ const UPLOADED_OR_LATER_STATES = new Set([
     'MIGRATING',
     'MIGRATION_FAILED',
 ]);
+
+export type Phase11LifecycleCategory =
+    | 'active'
+    | 'incomplete'
+    | 'pending_scan'
+    | 'blocked_security'
+    | 'unavailable';
+
+export interface DocumentLifecycleInfo {
+    state: string | null;
+    category: Phase11LifecycleCategory;
+    previewable: boolean;
+    badgeLabel: string | null;
+    statusHint: string | null;
+    alertTitle: string;
+    alertMessage: string;
+    iconName: 'document-text' | 'warning-outline' | 'time-outline' | 'shield-outline' | 'ban-outline';
+    tintColor: string;
+}
+
+/**
+ * Classifies Phase 11 Document lifecycle states for truthful UX presentation
+ * and fail-closed preview gating against backend DocumentAccessService policy.
+ */
+export function getDocumentLifecycleInfo(doc: NormalizedDocument): DocumentLifecycleInfo {
+    if (doc.source !== 'phase11') {
+        return {
+            state: null,
+            category: 'active',
+            previewable: Boolean(doc.legacyUrl),
+            badgeLabel: null,
+            statusHint: null,
+            alertTitle: '',
+            alertMessage: '',
+            iconName: 'document-text',
+            tintColor: '',
+        };
+    }
+
+    const rawState = doc.originalData?.state;
+    const state = typeof rawState === 'string' && rawState.trim() ? rawState.trim().toUpperCase() : null;
+
+    if (state === 'ACTIVE') {
+        return {
+            state,
+            category: 'active',
+            previewable: true,
+            badgeLabel: null,
+            statusHint: null,
+            alertTitle: '',
+            alertMessage: '',
+            iconName: 'document-text',
+            tintColor: '',
+        };
+    }
+
+    if ((state && INCOMPLETE_UPLOAD_STATES.has(state)) || (!state && isIncompletePhase11Document(doc))) {
+        return {
+            state,
+            category: 'incomplete',
+            previewable: false,
+            badgeLabel: 'Incomplete',
+            statusHint: 'Upload incomplete — please re-upload',
+            alertTitle: 'Incomplete Upload',
+            alertMessage: 'This document record does not have an uploaded file yet. Please re-upload it.',
+            iconName: 'warning-outline',
+            tintColor: '#F59E0B',
+        };
+    }
+
+    if (state && SCAN_PENDING_STATES.has(state)) {
+        return {
+            state,
+            category: 'pending_scan',
+            previewable: false,
+            badgeLabel: 'Scan Pending',
+            statusHint: 'Processing & security scan in progress',
+            alertTitle: 'Security Scan Pending',
+            alertMessage: 'This file is currently being processed and scanned for malware. Preview will become available once the scan passes.',
+            iconName: 'time-outline',
+            tintColor: '#D97706',
+        };
+    }
+
+    if (state && SECURITY_BLOCKED_STATES.has(state)) {
+        const label = state === 'QUARANTINED' ? 'Quarantined' : 'Rejected';
+        return {
+            state,
+            category: 'blocked_security',
+            previewable: false,
+            badgeLabel: label,
+            statusHint: `Unavailable — ${label.toLowerCase()} by security review`,
+            alertTitle: 'Document Unavailable',
+            alertMessage: `This file is ${label.toLowerCase()} after security review and cannot be previewed.`,
+            iconName: 'shield-outline',
+            tintColor: '#DC2626',
+        };
+    }
+
+    if (state && TERMINAL_UNAVAILABLE_STATES.has(state)) {
+        const label = state === 'MIGRATING' ? 'Migrating' : 'Unavailable';
+        return {
+            state,
+            category: 'unavailable',
+            previewable: false,
+            badgeLabel: label,
+            statusHint: state === 'MIGRATING'
+                ? 'Storage migration in progress'
+                : 'File is no longer available',
+            alertTitle: 'Document Unavailable',
+            alertMessage: state === 'MIGRATING'
+                ? 'This document is currently migrating storage providers and cannot be previewed right now.'
+                : 'This document is no longer available for preview.',
+            iconName: 'ban-outline',
+            tintColor: '#64748B',
+        };
+    }
+
+    // Fail closed for unrecognized or missing non-ACTIVE Phase 11 lifecycle states
+    return {
+        state,
+        category: 'unavailable',
+        previewable: false,
+        badgeLabel: 'Unavailable',
+        statusHint: 'Status unavailable — preview blocked',
+        alertTitle: 'Document Unavailable',
+        alertMessage: 'The security status of this document cannot be verified yet. Please refresh and try again.',
+        iconName: 'ban-outline',
+        tintColor: '#64748B',
+    };
+}
 
 /**
  * Determines whether a Phase 11 document is a metadata-only / incomplete upload

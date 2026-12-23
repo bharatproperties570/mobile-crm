@@ -12,7 +12,7 @@ import { getProjectById, deleteProject, type Project } from "@/services/projects
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
 import {
-    isIncompletePhase11Document,
+    getDocumentLifecycleInfo,
     isInventoryMediaVideo,
     partitionInventoryDocuments,
     tagLegacyInventoryMedia,
@@ -359,27 +359,28 @@ export default function ProjectDetailScreen() {
                                         : '—';
                                     const docType = resolvedFromLookup !== '—' ? resolvedFromLookup : (lv(rawDocType) !== '—' ? lv(rawDocType) : doc.name);
                                     const docNo = doc.source === 'phase11' ? (meta?.documentNo || meta?.documentNumber) : doc.originalData?.documentNo;
-                                    const isIncomplete = isIncompletePhase11Document(doc);
+                                    const lifecycle = getDocumentLifecycleInfo(doc);
 
                                     return (
                                         <TouchableOpacity
                                             key={doc.id || i}
                                             style={[styles.docRow, { borderBottomColor: theme.border }]}
-                                            onPress={() => isIncomplete
-                                                ? Alert.alert("Incomplete Upload", "This document record does not have an uploaded file yet. Please re-upload it.")
-                                                : handleDocPreview(doc)
-                                            }
+                                            onPress={() => handleDocPreview(doc)}
                                         >
-                                            <View style={[styles.docIcon, { backgroundColor: theme.primary + '10' }]}>
-                                                <Ionicons name={isIncomplete ? "warning-outline" : "document-text"} size={20} color={isIncomplete ? '#F59E0B' : theme.primary} />
+                                            <View style={[styles.docIcon, { backgroundColor: (lifecycle.tintColor || theme.primary) + '15' }]}>
+                                                <Ionicons name={lifecycle.iconName} size={20} color={lifecycle.tintColor || theme.primary} />
                                             </View>
                                             <View style={{ flex: 1 }}>
                                                 <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
-                                                <Text style={[styles.docMeta, { color: theme.textLight }]}>
-                                                    {isIncomplete ? "Incomplete upload" : (docNo ? `No: ${docNo}` : "No details")}
+                                                <Text style={[styles.docMeta, { color: lifecycle.tintColor || theme.textLight }]}>
+                                                    {lifecycle.statusHint || (docNo ? `No: ${docNo}` : "No details")}
                                                 </Text>
                                             </View>
-                                            <Ionicons name="eye-outline" size={16} color={theme.primary} />
+                                            {lifecycle.badgeLabel ? (
+                                                <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
+                                            ) : (
+                                                <Ionicons name="eye-outline" size={16} color={theme.primary} />
+                                            )}
                                         </TouchableOpacity>
                                     );
                                 })
@@ -400,7 +401,11 @@ export default function ProjectDetailScreen() {
                                 ) : (
                                     displayMedia.map((doc: NormalizedDocument, i: number) => {
                                         const isVideo = isInventoryMediaVideo(doc, getLookupValue);
-                                        const isIncomplete = isIncompletePhase11Document(doc);
+                                        const lifecycle = getDocumentLifecycleInfo(doc);
+                                        const mediaRestricted = doc.source === 'phase11' && !lifecycle.previewable;
+                                        const mediaIcon = mediaRestricted
+                                            ? lifecycle.iconName
+                                            : (isVideo ? "play-circle" : "image");
                                         const title = doc.source === 'phase11'
                                             ? (doc.originalData?.metadata?.name || doc.name || "Media")
                                             : (doc.originalData?.title || doc.name || "Media");
@@ -409,17 +414,14 @@ export default function ProjectDetailScreen() {
                                             <TouchableOpacity
                                                 key={doc.id || i}
                                                 style={styles.mediaItem}
-                                                onPress={() => isIncomplete
-                                                    ? Alert.alert("Incomplete Upload", "This media record does not have an uploaded file yet. Please re-upload it.")
-                                                    : handleDocPreview(doc)
-                                                }
+                                                onPress={() => handleDocPreview(doc)}
                                             >
-                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: isIncomplete ? '#F59E0B' : theme.border }]}>
-                                                    <Ionicons name={isIncomplete ? "warning-outline" : (isVideo ? "play-circle" : "image")} size={30} color={isIncomplete ? '#F59E0B' : theme.primary} />
+                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: mediaRestricted ? lifecycle.tintColor : theme.border }]}>
+                                                    <Ionicons name={mediaIcon} size={30} color={mediaRestricted ? lifecycle.tintColor : theme.primary} />
                                                 </View>
                                                 <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
-                                                {isIncomplete && (
-                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309', marginTop: 2, textAlign: 'center' }}>Incomplete</Text>
+                                                {mediaRestricted && lifecycle.badgeLabel && (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor, marginTop: 2, textAlign: 'center' }}>{lifecycle.badgeLabel}</Text>
                                                 )}
                                             </TouchableOpacity>
                                         );

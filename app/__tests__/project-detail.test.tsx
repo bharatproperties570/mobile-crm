@@ -150,6 +150,44 @@ describe('ProjectDetailScreen Phase 11 Documents & Site Media Parity (WP3)', () 
       createdAt: '2026-12-23T01:02:00.000Z',
       updatedAt: '2026-12-23T01:02:00.000Z',
     },
+    {
+      documentId: 'p11-proj-scan-pending-media',
+      entityType: 'Project',
+      entityId: 'proj-100',
+      state: 'MALWARE_POLICY',
+      metadata: {
+        documentCategory: MEDIA_CAT_ID,
+        documentName: 'Media',
+        documentType: IMAGE_TYPE_ID,
+        type: 'Image',
+        name: 'Scanning Aerial Photo',
+      },
+      currentVersion: 'v1',
+      versionNumber: 1,
+      mimeType: 'image/jpeg',
+      sizeBytes: 3072,
+      createdAt: '2026-12-23T01:03:00.000Z',
+      updatedAt: '2026-12-23T01:03:00.000Z',
+    },
+    {
+      documentId: 'p11-proj-quarantined-doc',
+      entityType: 'Project',
+      entityId: 'proj-100',
+      state: 'QUARANTINED',
+      metadata: {
+        documentCategory: KYC_CAT_ID,
+        documentName: 'KYC',
+        documentType: REGISTRY_TYPE_ID,
+        documentNo: 'REG-QUAR-1',
+        name: 'Quarantined KYC Scan',
+      },
+      currentVersion: 'v1',
+      versionNumber: 1,
+      mimeType: 'image/jpeg',
+      sizeBytes: 4096,
+      createdAt: '2026-12-23T01:04:00.000Z',
+      updatedAt: '2026-12-23T01:04:00.000Z',
+    },
   ];
 
   beforeEach(() => {
@@ -171,23 +209,43 @@ describe('ProjectDetailScreen Phase 11 Documents & Site Media Parity (WP3)', () 
 
     await waitFor(() => expect(getByText('Skyline Enclave')).toBeTruthy(), { timeout: 4000 });
 
-    // Site Media items: Phase 11 active media, Phase 11 pending media, deduplicated legacy image + video
+    // Site Media items: Phase 11 active media, Phase 11 pending media, scan-pending media, deduplicated legacy image + video
     expect(getByText('Phase11 Clubhouse Elevation')).toBeTruthy();
+    expect(getByText('Scanning Aerial Photo')).toBeTruthy();
+    expect(getByText('Scan Pending')).toBeTruthy();
     expect(getAllByText('Main Gate Photo')).toHaveLength(1);
     expect(getByText('Site Walkthrough')).toBeTruthy();
     expect(getByText('Incomplete Tower Shot')).toBeTruthy();
+    expect(getByText('Incomplete')).toBeTruthy();
 
-    // KYC/Registry document renders in Documents section (once) and NOT in Site Media
-    expect(getAllByText('Registry Copy')).toHaveLength(1);
+    // KYC/Registry documents render in Documents section (NOT in Site Media) including quarantined item badge
+    expect(getAllByText('Registry Copy')).toHaveLength(2);
     expect(getByText('No: REG-2026-99')).toBeTruthy();
+    expect(getByText('Quarantined')).toBeTruthy();
     expect(getAllByText('RERA Certificate')).toHaveLength(1);
 
-    // Phase 11 media opens via signed download-url endpoint
+    // Phase 11 active media opens via signed download-url endpoint
     fireEvent.press(getByText('Phase11 Clubhouse Elevation'));
     await waitFor(() => {
       expect(docService.getDownloadUrl).toHaveBeenCalledWith('p11-proj-media-1', 'v1');
       expect(Linking.openURL).toHaveBeenCalledWith('https://signed.example.com/project-media.jpg');
     });
+
+    const downloadCallsAfterActive = (docService.getDownloadUrl as jest.Mock).mock.calls.length;
+
+    // MALWARE_POLICY media blocks preview cleanly and never calls getDownloadUrl
+    fireEvent.press(getByText('Scanning Aerial Photo'));
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Security Scan Pending',
+      expect.stringContaining('malware')
+    );
+
+    // QUARANTINED document blocks preview cleanly and never calls getDownloadUrl
+    fireEvent.press(getByText('Quarantined'));
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Document Unavailable',
+      expect.stringContaining('quarantined')
+    );
 
     // Incomplete Phase 11 upload shows truthful Incomplete Upload alert rather than calling getDownloadUrl
     fireEvent.press(getByText('Incomplete Tower Shot'));
@@ -195,6 +253,7 @@ describe('ProjectDetailScreen Phase 11 Documents & Site Media Parity (WP3)', () 
       'Incomplete Upload',
       expect.stringContaining('does not have an uploaded file yet')
     );
+    expect(docService.getDownloadUrl).toHaveBeenCalledTimes(downloadCallsAfterActive);
 
     // Focus refresh fetches updated Phase 11 docs after returning from upload screen
     const callsBeforeRefocus = (docService.listDocuments as jest.Mock).mock.calls.length;

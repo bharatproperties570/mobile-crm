@@ -128,7 +128,7 @@ describe('M1.6-B3 Phase 11 Retrieval Remediation', () => {
             useDocumentManager({ entityType: 'Deal', entityId: 'deal-1', legacyDocuments: [] })
         );
 
-        const mockDoc = { id: 'doc-123', source: 'phase11', versionId: 'v1' } as any;
+        const mockDoc = { id: 'doc-123', source: 'phase11', versionId: 'v1', originalData: { state: 'ACTIVE' } } as any;
         await result.current.handlePreview(mockDoc);
         
         expect(docService.getDownloadUrl).toHaveBeenCalledWith('doc-123', 'v1');

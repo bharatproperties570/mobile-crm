@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import InventoryDetailScreen from '../inventory-detail';
@@ -165,6 +165,7 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     jest.spyOn(Linking, 'openURL').mockResolvedValue(true as any);
+    jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
     mockFocusCallbacks.length = 0;
     await AsyncStorage.clear();
     (api.get as jest.Mock).mockResolvedValue({ data: { data: sampleInventory } });
@@ -271,5 +272,81 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       expect(getByText('Unuploaded Draft Photo')).toBeTruthy();
       expect(getByText('Incomplete')).toBeTruthy();
     });
+
+    fireEvent.press(getByText('Unuploaded Draft Photo'));
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Incomplete Upload',
+      expect.stringContaining('does not have an uploaded file yet')
+    );
+    expect(docService.getDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it('blocks MALWARE_POLICY and REJECTED previews cleanly without calling getDownloadUrl (M16-R2.22)', async () => {
+    (docService.listDocuments as jest.Mock).mockResolvedValue({
+      data: [
+        {
+          documentId: 'p11-malware-policy-1',
+          entityType: 'Inventory',
+          entityId: 'inv-100',
+          state: 'MALWARE_POLICY',
+          metadata: {
+            documentCategory: MEDIA_CAT_ID,
+            documentName: 'Media',
+            documentType: IMAGE_TYPE_ID,
+            type: 'Image',
+            name: 'Scanning Kitchen Photo',
+          },
+          currentVersion: 'v1',
+          versionNumber: 1,
+          mimeType: 'image/jpeg',
+          sizeBytes: 1024,
+          createdAt: '2026-02-01T10:00:00.000Z',
+          updatedAt: '2026-02-01T10:00:00.000Z',
+        },
+        {
+          documentId: 'p11-rejected-doc-1',
+          entityType: 'Inventory',
+          entityId: 'inv-100',
+          state: 'REJECTED',
+          metadata: {
+            documentCategory: LEGAL_CAT_ID,
+            documentName: 'Legal',
+            documentType: REGISTRY_TYPE_ID,
+            name: 'Rejected Deed',
+          },
+          currentVersion: 'v1',
+          versionNumber: 1,
+          mimeType: 'application/pdf',
+          sizeBytes: 2048,
+          createdAt: '2026-02-01T10:01:00.000Z',
+          updatedAt: '2026-02-01T10:01:00.000Z',
+        },
+      ],
+      error: null,
+    });
+    (api.get as jest.Mock).mockResolvedValue({
+      data: { _id: 'inv-100', unitNumber: 'A-101', projectName: 'Skyline', inventoryDocuments: [], inventoryImages: [], inventoryVideos: [] },
+    });
+
+    const { getByText } = render(<InventoryDetailScreen />);
+    await waitFor(() => {
+      expect(getByText('Scanning Kitchen Photo')).toBeTruthy();
+      expect(getByText('Scan Pending')).toBeTruthy();
+      expect(getByText('Rejected')).toBeTruthy();
+    });
+
+    fireEvent.press(getByText('Scanning Kitchen Photo'));
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Security Scan Pending',
+      expect.stringContaining('malware')
+    );
+
+    fireEvent.press(getByText('Rejected'));
+    expect(Alert.alert).toHaveBeenCalledWith(
+      'Document Unavailable',
+      expect.stringContaining('rejected')
+    );
+
+    expect(docService.getDownloadUrl).not.toHaveBeenCalled();
   });
 });

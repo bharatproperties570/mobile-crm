@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView } from "react-native";
 import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
+import { getDocumentLifecycleInfo } from "@/utils/inventoryDocuments";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
@@ -77,26 +78,32 @@ export default function DocumentsScreen() {
 
     const renderItem = ({ item: doc }: { item: NormalizedDocument }) => {
         const isPdf = doc.mimeType?.toLowerCase().includes('pdf') || doc.legacyUrl?.toLowerCase().endsWith('.pdf') || doc.originalData.type?.toLowerCase() === 'pdf' || doc.originalData.documentType?.toLowerCase() === 'pdf';
-        
+        const lifecycle = getDocumentLifecycleInfo(doc);
+        const restricted = doc.source === 'phase11' && !lifecycle.previewable;
+
         const docName = doc.source === 'phase11' ? (doc.originalData.metadata?.name || doc.originalData.metadata?.documentName || doc.originalData.metadata?.documentNo || doc.name) : (doc.originalData.name || doc.originalData.documentNo || doc.originalData.documentNumber || doc.name);
         const docTypeStr = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type) : (doc.originalData.type || doc.originalData.documentType);
-        
+
         return (
-            <TouchableOpacity style={[styles.docItem, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => handleDocPreview(doc)}>
-                <View style={[styles.docIcon, { backgroundColor: isPdf ? '#FEE2E220' : '#EFF6FF20' }]}>
+            <TouchableOpacity style={[styles.docItem, { backgroundColor: theme.card, borderColor: restricted ? lifecycle.tintColor : theme.border }]} onPress={() => handleDocPreview(doc)}>
+                <View style={[styles.docIcon, { backgroundColor: restricted ? (lifecycle.tintColor + '20') : (isPdf ? '#FEE2E220' : '#EFF6FF20') }]}>
                     <Ionicons
-                        name={isPdf ? "document-text" : "image"}
+                        name={restricted ? lifecycle.iconName : (isPdf ? "document-text" : "image")}
                         size={24}
-                        color={isPdf ? "#EF4444" : "#3B82F6"}
+                        color={restricted ? lifecycle.tintColor : (isPdf ? "#EF4444" : "#3B82F6")}
                     />
                 </View>
                 <View style={styles.docInfo}>
                     <Text style={[styles.docName, { color: theme.text }]}>{docName || "Unnamed Document"}</Text>
-                    <Text style={[styles.docMeta, { color: theme.textSecondary }]}>
-                        {new Date(doc.createdAt).toLocaleDateString()} • {docTypeStr || "Standard"}
+                    <Text style={[styles.docMeta, { color: restricted ? lifecycle.tintColor : theme.textSecondary }]}>
+                        {lifecycle.statusHint || `${new Date(doc.createdAt).toLocaleDateString()} • ${docTypeStr || "Standard"}`}
                     </Text>
                 </View>
-                <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
+                {lifecycle.badgeLabel ? (
+                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
+                ) : (
+                    <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
+                )}
             </TouchableOpacity>
         );
     };

@@ -5,6 +5,7 @@ import {
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
+import { getDocumentLifecycleInfo } from "@/utils/inventoryDocuments";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
@@ -646,25 +647,34 @@ export default function ContactDetailScreen() {
                                     const docType = lv(meta?.documentType) || lv(meta?.documentName) || doc.name;
                                     const docNo = meta?.documentNo || meta?.documentNumber;
                                     const category = lv(meta?.documentCategory);
+                                    const lifecycle = getDocumentLifecycleInfo(doc);
 
                                     return (
-                                        <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
-                                            <View style={[styles.docIcon, { backgroundColor: theme.primary + (isDark ? '25' : '10') }]}>
-                                                <Ionicons name={isInventoryDoc ? "business" : "document-text"} size={20} color={theme.primary} />
+                                        <View key={doc.id || i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
+                                            <View style={[styles.docIcon, { backgroundColor: (lifecycle.tintColor || theme.primary) + (isDark ? '25' : '15') }]}>
+                                                <Ionicons name={lifecycle.category !== 'active' ? lifecycle.iconName : (isInventoryDoc ? "business" : "document-text")} size={20} color={lifecycle.tintColor || theme.primary} />
                                             </View>
                                             <View style={styles.docInfo}>
                                                 <Text style={[styles.docName, { color: theme.text }]}>
                                                     {docType || "Unnamed Document"}
                                                 </Text>
-                                                <Text style={[styles.docMeta, { color: theme.textLight }]}>
-                                                    {docNo ? `No: ${docNo}` : ""}
-                                                    {category ? ` • ${category}` : ""}
-                                                    {isInventoryDoc && <Text style={{ color: theme.primary, fontWeight: '700' }}> • Property Doc</Text>}
+                                                <Text style={[styles.docMeta, { color: lifecycle.tintColor || theme.textLight }]}>
+                                                    {lifecycle.statusHint ? lifecycle.statusHint : (
+                                                        <>
+                                                            {docNo ? `No: ${docNo}` : ""}
+                                                            {category ? ` • ${category}` : ""}
+                                                            {isInventoryDoc && <Text style={{ color: theme.primary, fontWeight: '700' }}> • Property Doc</Text>}
+                                                        </>
+                                                    )}
                                                 </Text>
                                                 {meta?.projectName && <Text style={[styles.docMeta, { color: theme.textLight }]}>{meta.projectName} {meta.block ? `| ${meta.block}` : ''} {meta.unitNumber ? `| Unit ${meta.unitNumber}` : ''}</Text>}
                                             </View>
                                             <TouchableOpacity onPress={() => handleDocPreview(doc)}>
-                                                <Ionicons name="eye-outline" size={20} color={theme.primary} />
+                                                {lifecycle.badgeLabel ? (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
+                                                ) : (
+                                                    <Ionicons name="eye-outline" size={20} color={theme.primary} />
+                                                )}
                                             </TouchableOpacity>
                                         </View>
                                     );

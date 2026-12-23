@@ -1,5 +1,6 @@
 import type { NormalizedDocument } from '@/hooks/useDocumentManager';
 import {
+  getDocumentLifecycleInfo,
   isIncompletePhase11Document,
   isInventoryMediaVideo,
   isPhase11MediaDocument,
@@ -246,5 +247,59 @@ describe('inventoryDocuments Phase 11 media classification', () => {
         source: 'legacy',
       })
     ).toBe(false);
+  });
+
+  it('classifies every backend Phase 11 lifecycle state distinctly and fails closed when uncertain (M16-R2.22)', () => {
+    const docWithState = (state: string | undefined, overrides: Partial<NormalizedDocument> = {}): NormalizedDocument => {
+      const doc = makePhase11Doc(overrides);
+      if (state !== undefined) {
+        doc.originalData.state = state;
+      }
+      return doc;
+    };
+
+    for (const s of ['PENDING', 'UPLOADING']) {
+      const info = getDocumentLifecycleInfo(docWithState(s, { mimeType: null, size: null }));
+      expect(info.category).toBe('incomplete');
+      expect(info.previewable).toBe(false);
+      expect(info.badgeLabel).toBe('Incomplete');
+    }
+
+    for (const s of ['PROCESSING', 'CONTENT_VALIDATION', 'MALWARE_POLICY']) {
+      const info = getDocumentLifecycleInfo(docWithState(s));
+      expect(info.category).toBe('pending_scan');
+      expect(info.previewable).toBe(false);
+      expect(info.badgeLabel).toBe('Scan Pending');
+      expect(info.alertTitle).toBe('Security Scan Pending');
+    }
+
+    const activeInfo = getDocumentLifecycleInfo(docWithState('ACTIVE'));
+    expect(activeInfo.category).toBe('active');
+    expect(activeInfo.previewable).toBe(true);
+    expect(activeInfo.badgeLabel).toBeNull();
+
+    expect(getDocumentLifecycleInfo(docWithState('REJECTED'))).toEqual(
+      expect.objectContaining({ category: 'blocked_security', previewable: false, badgeLabel: 'Rejected' })
+    );
+    expect(getDocumentLifecycleInfo(docWithState('QUARANTINED'))).toEqual(
+      expect.objectContaining({ category: 'blocked_security', previewable: false, badgeLabel: 'Quarantined' })
+    );
+
+    for (const s of ['DELETED', 'PURGE_ELIGIBLE', 'PURGED', 'MIGRATION_FAILED', 'UNKNOWN_STATE']) {
+      const info = getDocumentLifecycleInfo(docWithState(s));
+      expect(info.category).toBe('unavailable');
+      expect(info.previewable).toBe(false);
+      expect(info.badgeLabel).toBe('Unavailable');
+    }
+
+    const migratingInfo = getDocumentLifecycleInfo(docWithState('MIGRATING'));
+    expect(migratingInfo.category).toBe('unavailable');
+    expect(migratingInfo.previewable).toBe(false);
+    expect(migratingInfo.badgeLabel).toBe('Migrating');
+
+    // Missing state with populated upload evidence still fails closed rather than bypassing lifecycle
+    const missingStateInfo = getDocumentLifecycleInfo(docWithState(undefined, { mimeType: 'image/jpeg', size: 2048 }));
+    expect(missingStateInfo.category).toBe('unavailable');
+    expect(missingStateInfo.previewable).toBe(false);
   });
 });
