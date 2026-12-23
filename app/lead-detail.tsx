@@ -132,11 +132,12 @@ export default function LeadDetailScreen() {
     const [stageHistory, setStageHistory] = useState<any[]>([]);
     const [deleting, setDeleting] = useState(false);
 
-    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+    const { documents: phase11Docs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
         entityType: "Lead",
         entityId: id as string,
         legacyDocuments: lead?.documents || []
     });
+    const hasFocusedDocsRef = useRef<boolean>(false);
 
     const handleDelete = () => {
         Alert.alert(
@@ -264,6 +265,16 @@ export default function LeadDetailScreen() {
         useCallback(() => {
             fetchData();
         }, [fetchData])
+    );
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedDocsRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedDocsRef.current = true;
+            }
+        }, [refreshDocuments])
     );
 
     // Global Sync Listener

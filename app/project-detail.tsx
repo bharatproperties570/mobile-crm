@@ -7,9 +7,16 @@ import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
 import { getProjectById, deleteProject, type Project } from "@/services/projects.service";
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
+import {
+    isIncompletePhase11Document,
+    isInventoryMediaVideo,
+    partitionInventoryDocuments,
+    tagLegacyInventoryMedia,
+} from "@/utils/inventoryDocuments";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const TABS = ["Overview", "Activities", "Resources"];
@@ -51,16 +58,35 @@ export default function ProjectDetailScreen() {
     const id = params.id;
     const router = useRouter();
     const { theme } = useTheme();
+    const { getLookupValue } = useLookup();
     
     const [project, setProject] = useState<Project | null>(null);
     const [activities, setActivities] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const hasFocusedOnceRef = useRef<boolean>(false);
 
-    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+    const legacyProjectResources = (() => {
+        const tagged = [
+            ...tagLegacyInventoryMedia(project?.projectDocuments, 'doc'),
+            ...tagLegacyInventoryMedia(project?.projectImages, 'image'),
+            ...tagLegacyInventoryMedia(project?.projectVideos, 'video'),
+        ];
+        const seen = new Set<string>();
+        return tagged.filter((item: any) => {
+            const urlKey = item?.url || item?.documentPicture || '';
+            const dedupKey = `${item?._mediaLegacyType || 'doc'}:${urlKey || item?._id || JSON.stringify(item)}`;
+            if (seen.has(dedupKey)) return false;
+            seen.add(dedupKey);
+            return true;
+        });
+    })();
+
+    const { documents: allDocs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
         entityType: "Project",
         entityId: id as string,
-        legacyDocuments: project?.projectDocuments || []
+        legacyDocuments: legacyProjectResources,
     });
+    const { displayDocs, displayMedia } = partitionInventoryDocuments(allDocs, getLookupValue);
     const [refreshing, setRefreshing] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
 
@@ -95,6 +121,16 @@ export default function ProjectDetailScreen() {
         useCallback(() => {
             fetchData();
         }, [fetchData])
+    );
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedOnceRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedOnceRef.current = true;
+            }
+        }, [refreshDocuments])
     );
 
     const onTabPress = (index: number) => {
@@ -310,25 +346,38 @@ export default function ProjectDetailScreen() {
                                     <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
                                 </TouchableOpacity>
                             </View>
-                            {(!phase11Docs || phase11Docs.length === 0) ? (
+                            {(!displayDocs || displayDocs.length === 0) ? (
                                 <Text style={styles.emptyText}>No documents uploaded.</Text>
                             ) : (
-                                phase11Docs.map((doc: NormalizedDocument, i: number) => {
-                                    const docType = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type || doc.name) : (doc.originalData.documentType || doc.originalData.documentName || doc.name);
-                                    const docNo = doc.source === 'phase11' ? (doc.originalData.metadata?.documentNo || doc.originalData.metadata?.documentNumber) : doc.originalData.documentNo;
-                                    
+                                displayDocs.map((doc: NormalizedDocument, i: number) => {
+                                    const meta = doc.originalData?.metadata;
+                                    const rawDocType = doc.source === 'phase11'
+                                        ? (meta?.type || meta?.documentType || meta?.documentName || doc.name)
+                                        : (doc.originalData?.documentType || doc.originalData?.documentName || doc.name);
+                                    const resolvedFromLookup = rawDocType && typeof rawDocType === 'string'
+                                        ? getLookupValue('Document-Type', rawDocType)
+                                        : '—';
+                                    const docType = resolvedFromLookup !== '—' ? resolvedFromLookup : (lv(rawDocType) !== '—' ? lv(rawDocType) : doc.name);
+                                    const docNo = doc.source === 'phase11' ? (meta?.documentNo || meta?.documentNumber) : doc.originalData?.documentNo;
+                                    const isIncomplete = isIncompletePhase11Document(doc);
+
                                     return (
-                                        <TouchableOpacity 
-                                            key={i} 
+                                        <TouchableOpacity
+                                            key={doc.id || i}
                                             style={[styles.docRow, { borderBottomColor: theme.border }]}
-                                            onPress={() => handleDocPreview(doc)}
+                                            onPress={() => isIncomplete
+                                                ? Alert.alert("Incomplete Upload", "This document record does not have an uploaded file yet. Please re-upload it.")
+                                                : handleDocPreview(doc)
+                                            }
                                         >
                                             <View style={[styles.docIcon, { backgroundColor: theme.primary + '10' }]}>
-                                                <Ionicons name="document-text" size={20} color={theme.primary} />
+                                                <Ionicons name={isIncomplete ? "warning-outline" : "document-text"} size={20} color={isIncomplete ? '#F59E0B' : theme.primary} />
                                             </View>
                                             <View style={{ flex: 1 }}>
                                                 <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
-                                                <Text style={[styles.docMeta, { color: theme.textLight }]}>{docNo ? `No: ${docNo}` : "No details"}</Text>
+                                                <Text style={[styles.docMeta, { color: theme.textLight }]}>
+                                                    {isIncomplete ? "Incomplete upload" : (docNo ? `No: ${docNo}` : "No details")}
+                                                </Text>
                                             </View>
                                             <Ionicons name="eye-outline" size={16} color={theme.primary} />
                                         </TouchableOpacity>
@@ -346,17 +395,35 @@ export default function ProjectDetailScreen() {
                             </View>
                             
                             <View style={styles.mediaGrid}>
-                                {[...(project.projectImages || []), ...(project.projectVideos || [])].length === 0 ? (
+                                {displayMedia.length === 0 ? (
                                     <Text style={styles.emptyText}>No media uploaded.</Text>
                                 ) : (
-                                    [...(project.projectImages || []), ...(project.projectVideos || [])].map((item: any, i: number) => (
-                                        <TouchableOpacity key={i} style={styles.mediaItem} onPress={() => item.url && Linking.openURL(item.url)}>
-                                            <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: theme.border }]}>
-                                                <Ionicons name={item.type === 'video' || (item.url && (item.url.includes('.mp4') || item.url.includes('.m4v'))) ? "play-circle" : "image"} size={30} color={theme.primary} />
-                                            </View>
-                                            <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{item.title || "Media"}</Text>
-                                        </TouchableOpacity>
-                                    ))
+                                    displayMedia.map((doc: NormalizedDocument, i: number) => {
+                                        const isVideo = isInventoryMediaVideo(doc, getLookupValue);
+                                        const isIncomplete = isIncompletePhase11Document(doc);
+                                        const title = doc.source === 'phase11'
+                                            ? (doc.originalData?.metadata?.name || doc.name || "Media")
+                                            : (doc.originalData?.title || doc.name || "Media");
+
+                                        return (
+                                            <TouchableOpacity
+                                                key={doc.id || i}
+                                                style={styles.mediaItem}
+                                                onPress={() => isIncomplete
+                                                    ? Alert.alert("Incomplete Upload", "This media record does not have an uploaded file yet. Please re-upload it.")
+                                                    : handleDocPreview(doc)
+                                                }
+                                            >
+                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: isIncomplete ? '#F59E0B' : theme.border }]}>
+                                                    <Ionicons name={isIncomplete ? "warning-outline" : (isVideo ? "play-circle" : "image")} size={30} color={isIncomplete ? '#F59E0B' : theme.primary} />
+                                                </View>
+                                                <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
+                                                {isIncomplete && (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309', marginTop: 2, textAlign: 'center' }}>Incomplete</Text>
+                                                )}
+                                            </TouchableOpacity>
+                                        );
+                                    })
                                 )}
                             </View>
                         </View>

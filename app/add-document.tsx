@@ -15,6 +15,7 @@ import { getLeadById, updateLead } from "@/services/leads.service";
 import { getDealById } from "@/services/deals.service";
 import api from "@/services/api";
 import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
+import { isVideoMediaAsset, VIDEO_UPLOAD_UNAVAILABLE_MESSAGE } from "@/utils/mediaValidation";
 
 export default function AddDocumentScreen() {
     const router = useRouter();
@@ -170,10 +171,17 @@ export default function AddDocumentScreen() {
     const pickDocument = async () => {
         try {
             const result = await DocumentPicker.getDocumentAsync({
-                type: ["application/pdf", "image/*"],
+                type: mode === "upload" ? ["image/*"] : ["application/pdf", "image/*"],
                 copyToCacheDirectory: true
             });
-            if (!result.canceled) setSelectedFile(result);
+            if (!result.canceled) {
+                const pickedAsset = result.assets?.[0];
+                if (pickedAsset && isVideoMediaAsset(pickedAsset)) {
+                    Alert.alert("Video Not Supported", VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+                    return;
+                }
+                setSelectedFile(result);
+            }
         } catch (err) {
             console.error("Picker error:", err);
         }
@@ -186,6 +194,10 @@ export default function AddDocumentScreen() {
         if (!selectedType) return Alert.alert("Error", "Select Document Type");
         if (!docNumber) return Alert.alert("Error", "Provide Document Number");
         if (!selectedFile || selectedFile.canceled) return Alert.alert("Error", "Select a file");
+        const chosenAsset = selectedFile.assets?.[0];
+        if (!chosenAsset || isVideoMediaAsset(chosenAsset)) {
+            return Alert.alert("Video Not Supported", VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+        }
 
         console.log(`[AddDocument] Starting save for ${type} ID: ${id}`);
         setSaving(true);

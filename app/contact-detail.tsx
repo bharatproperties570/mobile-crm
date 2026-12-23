@@ -111,11 +111,12 @@ export default function ContactDetailScreen() {
     }, []);
     const aggregatedLegacyDocs = [...contactLegacyDocs, ...invLegacyDocs];
 
-    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+    const { documents: phase11Docs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
         entityType: "Contact",
         entityId: id as string,
         legacyDocuments: aggregatedLegacyDocs
     });
+    const hasFocusedDocsRef = useRef<boolean>(false);
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState(0);
     const lastFetchRef = useRef<number>(0);
@@ -222,6 +223,16 @@ export default function ContactDetailScreen() {
         useCallback(() => {
             fetchData();
         }, [fetchData])
+    );
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedDocsRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedDocsRef.current = true;
+            }
+        }, [refreshDocuments])
     );
 
     if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;

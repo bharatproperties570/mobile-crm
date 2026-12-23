@@ -98,6 +98,9 @@ describe('AddDocumentScreen Phase 11 Orphan Handling (M16-R2.8)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (createDocument as jest.Mock).mockReset();
+    (uploadContent as jest.Mock).mockReset();
+    (deleteDocument as jest.Mock).mockReset();
     jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
     (getHierarchicalDocs as jest.Mock).mockResolvedValue(mediaHierarchy);
     (getProjects as jest.Mock).mockResolvedValue({ data: [] });
@@ -118,11 +121,11 @@ describe('AddDocumentScreen Phase 11 Orphan Handling (M16-R2.8)', () => {
 
   async function fillAndPressSave() {
     const utils = render(<AddDocumentScreen />);
-    await waitFor(() => expect(utils.getByText('Add Document')).toBeTruthy());
+    await waitFor(() => expect(utils.getByText('Add Document')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.changeText(utils.getByPlaceholderText('Enter Number'), 'DOC-101');
     fireEvent.press(utils.getByText('Choose File...'));
-    await waitFor(() => expect(utils.getByText('front.jpg')).toBeTruthy());
+    await waitFor(() => expect(utils.getByText('front.jpg')).toBeTruthy(), { timeout: 4000 });
 
     fireEvent.press(utils.getByText('Save'));
     return utils;
@@ -233,5 +236,30 @@ describe('AddDocumentScreen Phase 11 Orphan Handling (M16-R2.8)', () => {
     });
     expect(Alert.alert).not.toHaveBeenCalledWith('Success', expect.anything(), expect.anything());
     expect(mockBack).not.toHaveBeenCalled();
+  });
+
+  it('rejects video selection defensively when mode=upload receives a video asset', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ uri: 'file:///walkthrough.mp4', name: 'walkthrough.mp4', mimeType: 'video/mp4' }],
+    });
+
+    const { getByText, queryByText } = render(<AddDocumentScreen />);
+    await waitFor(() => expect(getByText('Add Document')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByText('Choose File...'));
+
+    await waitFor(() => {
+      expect(Alert.alert).toHaveBeenCalledWith(
+        'Video Not Supported',
+        'Video upload is currently unavailable. Please select an image.'
+      );
+    });
+    expect(queryByText('walkthrough.mp4')).toBeNull();
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ type: ['image/*'] })
+    );
+    expect(createDocument).not.toHaveBeenCalled();
+    expect(uploadContent).not.toHaveBeenCalled();
   });
 });

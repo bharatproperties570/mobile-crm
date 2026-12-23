@@ -262,11 +262,12 @@ export default function DealDetailScreen() {
     const [sanitizing, setSanitizing] = useState(false);
     const [analytics, setAnalytics] = useState<any>(null);
 
-    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+    const { documents: phase11Docs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
         entityType: "Deal",
         entityId: id as string,
         legacyDocuments: deal?.documents || []
     });
+    const hasFocusedDocsRef = useRef<boolean>(false);
 
     const fetchAnalytics = async () => {
         const res = await safeApiCall(() => getDealAnalytics(id as string));
@@ -461,6 +462,16 @@ export default function DealDetailScreen() {
         useCallback(() => {
             fetchData();
         }, [fetchData])
+    );
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedDocsRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedDocsRef.current = true;
+            }
+        }, [refreshDocuments])
     );
 
     if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;

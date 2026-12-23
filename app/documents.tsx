@@ -1,6 +1,6 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
@@ -17,11 +17,12 @@ export default function DocumentsScreen() {
     const [entityData, setEntityData] = useState<any>(null);
     const [documents, setDocuments] = useState<any[]>([]);
 
-    const { documents: phase11Docs, handlePreview: handleDocPreview } = useDocumentManager({
+    const { documents: phase11Docs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
         entityType: targetType,
         entityId: targetId as string,
         legacyDocuments: documents
     });
+    const hasFocusedDocsRef = useRef<boolean>(false);
 
     const fetchDocuments = useCallback(async () => {
         if (!targetId) {
@@ -58,6 +59,17 @@ export default function DocumentsScreen() {
     useEffect(() => {
         fetchDocuments();
     }, [fetchDocuments]);
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedDocsRef.current) {
+                fetchDocuments();
+                refreshDocuments();
+            } else {
+                hasFocusedDocsRef.current = true;
+            }
+        }, [fetchDocuments, refreshDocuments])
+    );
 
     const handleAdd = () => {
         router.push(`/add-document?id=${targetId}&type=${targetType}`);
