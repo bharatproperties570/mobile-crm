@@ -889,7 +889,7 @@ export default function DealsScreen() {
         const phone = rawPhone.replace(/[^0-9]/g, "");
         const email = contact.email || "";
 
-        console.log(`[Deal Action] Type: ${type}, Contact: ${contact.name}`);
+        console.log(`[Deal Action] Type: ${type}`);
 
         switch (type) {
             case 'CALL':

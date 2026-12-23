@@ -615,7 +615,7 @@ export default function InventoryScreen() {
         const phone = rawPhone.replace(/[^0-9]/g, "");
         const email = contact.email || "";
 
-        console.log(`[Inventory Action] Type: ${type}, Contact: ${contact.name}`);
+        console.log(`[Inventory Action] Type: ${type}`);
 
         switch (type) {
             case 'CALL':

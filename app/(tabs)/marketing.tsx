@@ -200,13 +200,16 @@ export default function MarketingScreen() {
             setIsImporting(true);
 
             const file = res.assets[0];
-            console.log("[MARKETING] DocumentPicker file:", file);
+            console.log("[MARKETING] DocumentPicker file selected", {
+                mimeType: file?.mimeType || 'unknown',
+                size: file?.size ?? null,
+            });
             const formData = new FormData();
             
             if (Platform.OS === 'web') {
                 // On Web, expo-document-picker provides the native File object in the 'file' property
                 const webFile = (file as any).file;
-                console.log("[MARKETING] Web File Object:", webFile);
+                console.log("[MARKETING] Web File Object attached:", Boolean(webFile));
                 if (webFile) {
                     formData.append('file', webFile);
                 } else {
