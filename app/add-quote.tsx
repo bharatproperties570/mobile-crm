@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
     ActivityIndicator, Alert, SafeAreaView, Switch, Dimensions, Modal, Share, Linking, Platform
@@ -6,6 +6,7 @@ import {
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
+import { getDealQuoteDocument, uploadPhase11Document } from "@/services/documents.service";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import * as Print from 'expo-print';
@@ -63,6 +64,14 @@ export default function AddQuote() {
                         setSelectedLead(dealData.associatedContact);
                     }
                 }
+                    if (dealData.quoteDocumentId) {
+                        setQuoteDocumentId(String(dealData.quoteDocumentId));
+                        pendingQuoteDocIdRef.current = String(dealData.quoteDocumentId);
+                    }
+                    if (dealData.quoteUrl && !dealData.quoteDocumentId) {
+                        setGeneratedPdfUrl(String(dealData.quoteUrl));
+                        setQuoteDocStatus('legacy');
+                    }
 
                 if (ratesRes.data?.status === 'success') {
                     const rates = ratesRes.data.data.docs || [];
@@ -172,6 +181,9 @@ export default function AddQuote() {
     const [generatedPdfUri, setGeneratedPdfUri] = useState("");
     const [generatedPdfUrl, setGeneratedPdfUrl] = useState("");
 
+    const [quoteDocumentId, setQuoteDocumentId] = useState("");
+    const [quoteDocStatus, setQuoteDocStatus] = useState<'idle' | 'processing' | 'ready' | 'rejected' | 'legacy' | 'missing'>('idle');
+    const pendingQuoteDocIdRef = useRef<string | null>(null);
     const generateHTML = (data: any) => {
         const currency = (val: number) => `₹${Number(val || 0).toLocaleString('en-IN')}`;
         const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -316,92 +328,112 @@ export default function AddQuote() {
         `;
     };
 
-    const handleUploadToWeb = async (uri: string) => {
+    const handleUploadToWeb = async (uri: string): Promise<{ documentId: string; state: string } | null> => {
+        if (!uri || uri.length < 5 || !dealId) return null;
         try {
-            // Check if URI is valid blob or file path
-            if (!uri || uri.length < 5) return "";
-            
-            const fd = new FormData();
-            if (Platform.OS === 'web') {
-                // On web, uri might be a blob URL. We need the actual blob.
-                const response = await fetch(uri);
-                const blob = await response.blob();
-                fd.append('file', blob, `Quotation_${dealId}.pdf`);
-            } else {
-                fd.append('file', {
+            const uploaded = await uploadPhase11Document(
+                'Deal',
+                String(dealId),
+                {
                     uri,
-                    type: 'application/pdf',
+                    mimeType: 'application/pdf',
                     name: `Quotation_${dealId}.pdf`,
-                } as any);
-            }
-
-            const uploadRes = await api.post('/upload', fd, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-            });
-            return uploadRes.data?.url || uploadRes.data?.data?.url || "";
-        } catch (e) {
-            console.warn("PDF Upload failed:", e);
-            return "";
+                },
+                {
+                    docCategory: 'Quotation',
+                    docType: 'PDF',
+                    name: `Quotation_${dealId}.pdf`,
+                    existingDocumentId: pendingQuoteDocIdRef.current || undefined,
+                }
+            );
+            pendingQuoteDocIdRef.current = uploaded.documentId;
+            setQuoteDocumentId(uploaded.documentId);
+            setQuoteDocStatus(uploaded.isClean ? 'ready' : 'processing');
+            return { documentId: uploaded.documentId, state: uploaded.state };
+        } catch (e: any) {
+            console.warn("PDF Phase 11 Upload failed:", e?.message || e);
+            throw e;
         }
     };
+
+    const resolveQuoteDownload = async (): Promise<string | null> => {
+        if (!dealId) return null;
+        const resolved = await getDealQuoteDocument(String(dealId));
+        if (resolved.status === 'ready' && resolved.downloadUrl) {
+            setQuoteDocStatus('ready');
+            return resolved.downloadUrl;
+        }
+        if (resolved.status === 'legacy' && resolved.legacyUrl) {
+            setQuoteDocStatus('legacy');
+            return resolved.legacyUrl;
+        }
+        if (resolved.status === 'processing') {
+            setQuoteDocStatus('processing');
+            Alert.alert("Security Scan Pending", resolved.error || "Quote PDF is still being scanned. Please try again shortly.");
+            return null;
+        }
+    };
+        if (resolved.status === 'rejected') {
+            setQuoteDocStatus('rejected');
+            Alert.alert("Quote Blocked", resolved.error || "Quote PDF failed security screening and cannot be downloaded.");
+            return null;
+        }
+        Alert.alert("Unavailable", resolved.error || "Quote PDF is not available yet.");
+        return null;
 
     const handleSave = async (generatePDF = true) => {
         if (!deal || !calcs) return;
         setSaving(true);
         try {
             let pdfUri = "";
-            let publicUrl = "";
+            let uploadedQuoteDocId = quoteDocumentId;
 
             if (generatePDF) {
                 const html = generateHTML(calcs);
-                console.log("[DEBUG] Generating Professional Quote HTML...");
-                
                 try {
-                    // Expo Print Options
-                    const printOptions = {
+                    const result = await Print.printToFileAsync({
                         html,
                         base64: false,
-                    };
-                    
-                    const result = await Print.printToFileAsync(printOptions);
-                    
+                    });
+
                     if (!result || !result.uri) {
-                        // Fallback for Web if printToFileAsync is restricted
-                        if (Platform.OS === 'web') {
-                            console.warn("[DEBUG] PDF engine returned empty on Web. Attempting alternative...");
-                            // On Web, we can still save the deal data and trigger a print dialog
-                            // but we can't easily get a file for upload without a blob library.
-                            // We'll proceed with saving data and warn the user.
-                        } else {
+                        if (Platform.OS !== 'web') {
                             throw new Error("PDF engine returned an empty result.");
                         }
                     } else {
                         pdfUri = result.uri;
-                        console.log("[DEBUG] PDF Generated at:", pdfUri);
                         setGeneratedPdfUri(pdfUri);
-                        publicUrl = await handleUploadToWeb(pdfUri);
-                        setGeneratedPdfUrl(publicUrl);
+                        const uploaded = await handleUploadToWeb(pdfUri);
+                        if (uploaded?.documentId) {
+                            uploadedQuoteDocId = uploaded.documentId;
+                        }
                     }
                 } catch (pdfError: any) {
-                    console.error("[CRITICAL] PDF Generation Failed:", pdfError);
+                    console.error("[CRITICAL] PDF Generation/Upload Failed:", pdfError);
                     if (Platform.OS !== 'web') {
-                        throw new Error(`PDF Engine Error: ${pdfError.message || "Failed to initialize native print renderer"}`);
+                        throw new Error(pdfError?.message || "Failed to generate/upload quotation PDF.");
                     }
                 }
             }
 
-            const payload = {
+            const payload: any = {
                 associatedContact: selectedLead?._id || selectedLead?.id,
                 quotePrice: calcs.basePrice,
                 calculations: calcs,
                 stage: 'Quote',
-                quoteUrl: publicUrl || pdfUri || "Pending Sync",
                 tags: Array.from(new Set([...(deal?.tags || []), 'Mobile Quote Generated']))
             };
 
             const res = await api.put(`/deals/${dealId}`, payload);
+            // Persist Phase 11 quoteDocumentId only; never persist temporary signed URLs
+            if (uploadedQuoteDocId) {
+                payload.quoteDocumentId = uploadedQuoteDocId;
+            } else {
+                payload.quoteUrl = generatedPdfUrl || "Pending Sync";
+            }
+
             if (res.data && (res.data.success || res.status === 200 || res.data._id)) {
-                if (generatePDF && (publicUrl || pdfUri)) {
+                if (generatePDF && (uploadedQuoteDocId || pdfUri)) {
                     setShowShareModal(true);
                 } else {
                     Alert.alert("Success", "Quotation data saved. " + (generatePDF ? "PDF generation is pending sync." : ""));
@@ -423,7 +455,11 @@ export default function AddQuote() {
             Alert.alert("Error", "No mobile number for prospect.");
             return;
         }
-        const message = `Halo ${selectedLead.name},\n\nPlease find your property quotation for ${deal?.projectName}.\n\nView Document: ${generatedPdfUrl || 'Generating...'}\n\nThank you,\nBharat Properties`;
+        const freshUrl = quoteDocumentId ? await resolveQuoteDownload() : (generatedPdfUrl || null);
+        if (quoteDocumentId && !freshUrl) {
+            return;
+        }
+        const message = `Halo ${selectedLead.name},\n\nPlease find your property quotation for ${deal?.projectName}.\n\nView Document: ${freshUrl || 'Generating...'}\n\nThank you,\nBharat Properties`;
         const phone = selectedLead.mobile.replace(/[^\d]/g, "");
         const url = `whatsapp://send?phone=${phone.length === 10 ? "91" + phone : phone}&text=${encodeURIComponent(message)}`;
         try {
@@ -626,8 +662,14 @@ export default function AddQuote() {
                         <View style={[styles.successBadge, { backgroundColor: theme.success + '15' }]}>
                             <Ionicons name="checkmark-done-circle" size={60} color={theme.success} />
                         </View>
-                        <Text style={[styles.modalTitle, { color: theme.text }]}>Quotation Ready!</Text>
-                        <Text style={[styles.modalSub, { color: theme.textSecondary }]}>The professional quotation has been generated and synced with the cloud.</Text>
+                        <Text style={[styles.modalTitle, { color: theme.text }]}>
+                            {quoteDocStatus === 'processing' ? 'Quotation Saved (Scan Pending)' : 'Quotation Ready!'}
+                        </Text>
+                        <Text style={[styles.modalSub, { color: theme.textSecondary }]}>
+                            {quoteDocStatus === 'processing'
+                                ? 'The quotation PDF was uploaded and saved. Sharing unlocks once security scanning completes.'
+                                : 'The professional quotation has been generated and synced with the cloud.'}
+                        </Text>
 
                         <View style={styles.shareOptions}>
                             <TouchableOpacity style={styles.shareBtn} onPress={handleShareWhatsApp}>
@@ -637,7 +679,11 @@ export default function AddQuote() {
                                 <Text style={[styles.shareBtnText, { color: theme.text }]}>WhatsApp</Text>
                             </TouchableOpacity>
 
-                            <TouchableOpacity style={styles.shareBtn} onPress={() => Share.share({ url: generatedPdfUrl || generatedPdfUri, message: `Quotation for ${deal?.projectName}: ${generatedPdfUrl || 'See attachment'}` })}>
+                            <TouchableOpacity style={styles.shareBtn} onPress={async () => {
+                                const freshUrl = quoteDocumentId ? await resolveQuoteDownload() : (generatedPdfUrl || generatedPdfUri);
+                                if (!freshUrl) return;
+                                await Share.share({ url: freshUrl, message: `Quotation for ${deal?.projectName}: ${freshUrl}` });
+                            }}>
                                 <View style={[styles.shareIcon, { backgroundColor: theme.primary }]}>
                                     <Ionicons name="share-social" size={24} color="#fff" />
                                 </View>

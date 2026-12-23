@@ -10,6 +10,8 @@ import { useLookup } from "@/context/LookupContext";
 import * as ImagePicker from 'expo-image-picker';
 import { getSizeLabel } from "@/utils/format.utils";
 import api from "@/services/api";
+import { uploadPhase11Document } from "@/services/documents.service";
+import { validateUploadAsset } from "@/utils/uploadPolicy";
 
 export default function AddBuiltupDetailsScreen() {
     const router = useRouter();
@@ -71,9 +73,10 @@ export default function AddBuiltupDetailsScreen() {
                     length: row.length || '',
                     width: row.width || '',
                     totalArea: row.totalArea || '',
-                    imageUrl: row.imageUrl || ''
+                    imageUrl: row.imageUrl || '',
+                    documentId: row.documentId || ''
                 }))
-                : [{ floor: 'Ground Floor', cluster: '', length: '', width: '', totalArea: '', imageUrl: '' }];
+                : [{ floor: 'Ground Floor', cluster: '', length: '', width: '', totalArea: '', imageUrl: '', documentId: '' }];
             setBuiltupDetails(initialDetails);
             
             if (data.occupationDate) {
@@ -223,41 +226,52 @@ export default function AddBuiltupDetailsScreen() {
 
     const uploadRowImage = async (index: number, asset: any) => {
         setBuiltupDetails(prev => {
+        const check = validateUploadAsset(asset, { imagesOnly: true });
+        if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+            Alert.alert(
+                check.reason === 'VIDEO_NOT_SUPPORTED' ? "Video Unavailable" : "Unsupported Image",
+                check.message || "Only JPEG and PNG images up to 25 MB are supported."
+            );
+            return;
+        }
+
+        const targetEntityType = type === 'Deal' ? 'Deal' : 'Inventory';
+        const existingDocId = builtupDetails[index]?.documentId || null;
+
             const updated = [...prev];
             updated[index] = { ...updated[index], uploading: true };
             return updated;
         });
 
         try {
-            const formData = new FormData();
-            formData.append("file", {
-                uri: asset.uri,
-                name: asset.fileName || `upload_${Date.now()}.jpg`,
-                type: asset.mimeType || "image/jpeg"
-            } as any);
+            const uploaded = await uploadPhase11Document(
+                targetEntityType,
+                String(id || ''),
+                asset,
+                {
+                    imagesOnly: true,
+                    docCategory: 'Built-Up',
+                    docType: 'Image',
+                    name: check.normalizedFileName,
+                    existingDocumentId: existingDocId || undefined,
+                }
+            );
 
-            const res = await api.post('/upload', formData, {
-                headers: { 
-                    'Content-Type': 'multipart/form-data',
-                    'Accept': 'application/json' 
-                },
-                transformRequest: (data) => data
+            // Store logical documentId only; local preview URI is kept solely in memory for UI rendering
+            setBuiltupDetails(prev => {
+                const updated = [...prev];
+                updated[index] = {
+                    ...updated[index],
+                    documentId: uploaded.documentId,
+                    uploadState: uploaded.state,
+                    imageUrl: asset.uri,
+                    uploading: false,
+                };
+                return updated;
             });
-
-            if (res.data && res.data.success) {
-                const uploadedUrl = res.data.url;
-                setBuiltupDetails(prev => {
-                    const updated = [...prev];
-                    updated[index] = { ...updated[index], imageUrl: uploadedUrl, uploading: false };
-                    return updated;
-                });
-                if (!heroImage) setHeroImage(uploadedUrl);
-            } else {
-                throw new Error("Upload failed server side");
-            }
-        } catch (error) {
+        } catch (error: any) {
             console.error("Upload error:", error);
-            Alert.alert("Upload Failed", "Could not upload image.");
+            Alert.alert("Upload Failed", error?.message || "Could not upload image.");
             setBuiltupDetails(prev => {
                 const updated = [...prev];
                 updated[index] = { ...updated[index], uploading: false };
@@ -287,14 +301,22 @@ export default function AddBuiltupDetailsScreen() {
                 possessionStatus: possessionStatus,
                 furnishType: furnishType,
                 furnishedItems: furnishType === 'Unfurnished' ? '' : furnishedItems.join(', '),
-                builtupDetails: builtupDetails.map(row => ({
-                    floor: row.floor,
-                    cluster: row.cluster,
-                    length: row.length === '' ? null : Number(row.length),
-                    width: row.width === '' ? null : Number(row.width),
-                    totalArea: row.totalArea === '' ? null : Number(row.totalArea),
-                    imageUrl: row.imageUrl || ''
-                }))
+                builtupDetails: builtupDetails.map(row => {
+                    const baseRow: any = {
+                        floor: row.floor,
+                        cluster: row.cluster,
+                        length: row.length === '' ? null : Number(row.length),
+                        width: row.width === '' ? null : Number(row.width),
+                        totalArea: row.totalArea === '' ? null : Number(row.totalArea),
+                    };
+                    // Never send client/signed/local imageUrl when Phase 11 documentId is attached
+                    if (row.documentId) {
+                        baseRow.documentId = row.documentId;
+                    } else {
+                        baseRow.imageUrl = row.imageUrl || '';
+                    }
+                    return baseRow;
+                })
             };
 
             if (type === 'Deal') {
