@@ -525,11 +525,9 @@ export const GooglePlacesAutocomplete = forwardRef((props, ref) => {
         }
 
         setListLoaderDisplayed(false);
-        console.log('GooglePlaces Response Status:', request.status);
 
         if (request.status === 200) {
           const responseJSON = JSON.parse(request.responseText);
-          console.log('GooglePlaces Response Data:', responseJSON);
 
           if (typeof responseJSON.predictions !== 'undefined') {
             const results =
@@ -601,7 +599,14 @@ export const GooglePlacesAutocomplete = forwardRef((props, ref) => {
         );
       }
 
-      console.log('GooglePlaces Request URL:', request._url || request.responseURL || 'Check Network Tab');
+      if (typeof __DEV__ !== 'undefined' && __DEV__) {
+        const rawUrl = request._url || request.responseURL || 'Check Network Tab';
+        const redactedUrl =
+          typeof rawUrl === 'string'
+            ? rawUrl.replace(/([?&]key=)[^&]+/gi, '$1[REDACTED]')
+            : rawUrl;
+        console.log('GooglePlaces Request URL:', redactedUrl);
+      }
 
       request.withCredentials = requestShouldUseWithCredentials();
       setRequestHeaders(request, getRequestHeaders(props.requestUrl));

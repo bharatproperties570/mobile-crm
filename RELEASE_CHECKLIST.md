@@ -22,7 +22,7 @@
 
 ## 3. Security & Credential Sign-Off (Mandatory External Actions)
 - [ ] **Rotate MongoDB Atlas Password / Connection Credentials**: Legacy credential/scratch artifacts (`test_db_lookups.js`, etc.) are removed from this reconciliation branch (`HEAD`), but Git history prior to this branch still contains historical references. Rotate DB user credentials in MongoDB Atlas and backend `.env`.
-- [ ] **Restrict Google Maps API Key**: Restrict the Android Maps key configured in `app.json` (`expo.android.config.googleMaps.apiKey`) in Google Cloud Console by Android package (`com.bharatproperties.crm`) and the EAS production keystore SHA-1 fingerprint.
+- [ ] **Restrict Google Maps API Key**: Remove/rotate any previously committed key in Git history (`AIza...`), inject keys strictly via EAS Secrets / untracked `.env` (`EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_API_KEY` / `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` read by `app.config.js`), restrict the Android key in Google Cloud Console by package (`com.bharatproperties.crm`) + EAS keystore SHA-1 and `Maps SDK for Android` API, and restrict any Places/iOS key by bundle (`com.bharatproperties.crm`) + `Places API` (or proxy Places through backend).
 - [ ] **Verify Fail-Closed Production Config**: Confirm `EXPO_PUBLIC_API_BASE_URL=https://api.bharatproperties.co/api` is present in `eas.json` `build.production.env` (`services/api.ts` rejects missing env or unapproved hosts/ports/paths/credentials on startup and request interceptors, with `maxRedirects: 0`).
 - [ ] **Confirm Signing Keystore**: Validate production Android keystore via `eas credentials --platform android`.
 

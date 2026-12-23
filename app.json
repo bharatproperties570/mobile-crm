@@ -21,11 +21,6 @@
       "package": "com.bharatproperties.crm",
       "backgroundColor": "#121212",
       "softwareKeyboardLayoutMode": "resize",
-      "config": {
-        "googleMaps": {
-          "apiKey": "AIzaSyBd2gdMJVt5C_tgYqWoRbBiatzmevYdB9U"
-        }
-      },
       "permissions": [
         "READ_CALL_LOG",
         "READ_PHONE_STATE",
