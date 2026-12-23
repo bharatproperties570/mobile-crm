@@ -22,6 +22,7 @@ export const USER_CACHE_KEY_PREFIXES = [
 ] as const;
 
 export const AUTH_CACHE_DIRTY_KEY = "authCacheCleanupPending";
+export const AUTH_ASYNC_DIRTY_KEY = "@auth_cache_cleanup_pending";
 export const AUTH_CACHE_OWNER_KEY = "authLastCacheOwnerUserId";
 
 export interface CacheCleanupResult {
@@ -223,29 +224,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, 8000);
 
         try {
-            const [savedToken, savedRefreshToken, savedUser, dirtyFlag] = await Promise.all([
+            const [savedToken, savedRefreshToken, savedUser, dirtyFlag, asyncDirtyFlag] = await Promise.all([
                 storage.getItem("authToken"),
                 storage.getItem("refreshToken"),
                 storage.getItem("userData"),
                 storage.getItemStrict(AUTH_CACHE_DIRTY_KEY).catch(() => "__READ_ERROR__"),
+                AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY).catch(() => "__READ_ERROR__"),
             ]);
 
             if (savedToken) {
-                if (dirtyFlag === "1" || dirtyFlag === "__READ_ERROR__") {
+                const cleanupUncertain =
+                    dirtyFlag === "1" ||
+                    asyncDirtyFlag === "1" ||
+                    dirtyFlag === "__READ_ERROR__" ||
+                    asyncDirtyFlag === "__READ_ERROR__";
+                if (cleanupUncertain) {
                     const recoveryCleanup = await clearUserAsyncCaches(true);
-                    setLastCacheCleanup(recoveryCleanup);
-                    if (!recoveryCleanup.success || dirtyFlag === "__READ_ERROR__") {
+                    let clearSentinelsOk = true;
+                    if (recoveryCleanup.success && dirtyFlag !== "__READ_ERROR__" && asyncDirtyFlag !== "__READ_ERROR__") {
+                        try {
+                            await Promise.all([
+                                storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY),
+                                AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
+                            ]);
+                        } catch {
+                            clearSentinelsOk = false;
+                        }
+                    }
+                    setLastCacheCleanup(
+                        clearSentinelsOk
+                            ? recoveryCleanup
+                            : {
+                                  success: false,
+                                  removedKeys: recoveryCleanup.removedKeys,
+                                  error: "Failed to clear pending cache cleanup markers",
+                              }
+                    );
+                    if (
+                        !recoveryCleanup.success ||
+                        !clearSentinelsOk ||
+                        dirtyFlag === "__READ_ERROR__" ||
+                        asyncDirtyFlag === "__READ_ERROR__"
+                    ) {
                         await Promise.all([
-                            storage.deleteItem("authToken"),
-                            storage.deleteItem("refreshToken"),
-                            storage.deleteItem("userData"),
+                            storage.deleteItemStrict("authToken"),
+                            storage.deleteItemStrict("refreshToken"),
+                            storage.deleteItemStrict("userData"),
                         ]).catch(() => {});
                         CallSyncService.invalidateSession();
                         CallSyncService.setActiveUserId(null);
                         console.warn("[AuthContext] Blocked session restore: pending cache cleanup incomplete");
                         return;
                     }
-                    await storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY).catch(() => {});
                 }
                 console.log("[AuthContext] ✅ Token found — restoring session");
                 setToken(savedToken);
@@ -344,12 +374,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let priorId: string | null = user?._id || user?.id ? String(user?._id || user?.id) : null;
         let priorOwner: string | null = null;
         let dirtyFlag: string | null = null;
+        let asyncDirtyFlag: string | null = null;
 
         try {
-            const [priorRaw, storedOwner, storedDirty] = await Promise.all([
+            const [priorRaw, storedOwner, storedDirty, storedAsyncDirty] = await Promise.all([
                 storage.getItem("userData"),
                 storage.getItemStrict(AUTH_CACHE_OWNER_KEY),
                 storage.getItemStrict(AUTH_CACHE_DIRTY_KEY),
+                AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY),
             ]);
             if (priorRaw) {
                 try {
@@ -360,6 +392,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
             priorOwner = storedOwner ? String(storedOwner) : null;
             dirtyFlag = storedDirty;
+            asyncDirtyFlag = storedAsyncDirty;
         } catch (storageErr: any) {
             setToken(null);
             setRefreshToken(null);
@@ -382,7 +415,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const effectivePriorId = priorId || priorOwner;
         const nextId = userData?._id || userData?.id ? String(userData._id || userData.id) : null;
-        const wasDirty = dirtyFlag === "1";
+        const wasDirty = dirtyFlag === "1" || asyncDirtyFlag === "1";
         const switchedAccount = Boolean(
             effectivePriorId && (!nextId || String(effectivePriorId) !== nextId)
         );
@@ -400,12 +433,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     storage.deleteItemStrict("refreshToken"),
                     storage.deleteItemStrict("userData"),
                     storage.setItemStrict(AUTH_CACHE_DIRTY_KEY, "1"),
+                    AsyncStorage.setItem(AUTH_ASYNC_DIRTY_KEY, "1"),
                 ]);
             } catch (credErr: any) {
                 await Promise.all([
                     storage.deleteItem("authToken"),
                     storage.deleteItem("refreshToken"),
                     storage.deleteItem("userData"),
+                    AsyncStorage.setItem(AUTH_ASYNC_DIRTY_KEY, "1"),
                 ]).catch(() => {});
                 const cleanupError = {
                     success: false,
@@ -450,9 +485,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
         }
 
-        // 5. Cleanup verified: clear dirty marker, record new cache owner, persist & publish new session
+        // 5. Cleanup verified: clear dirty markers, record new cache owner, persist & publish new session
         try {
-            await storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY);
+            await Promise.all([
+                storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY),
+                AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
+            ]);
             if (nextId) {
                 await storage.setItemStrict(AUTH_CACHE_OWNER_KEY, nextId);
             } else {
@@ -510,24 +548,66 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setToken(null);
             setRefreshToken(null);
             setUser(null);
-            await Promise.all([
-                storage.deleteItem("authToken"),
-                storage.deleteItem("refreshToken"),
-                storage.deleteItem("userData"),
-                storage.setItemStrict(AUTH_CACHE_DIRTY_KEY, "1").catch(() =>
-                    storage.setItem(AUTH_CACHE_DIRTY_KEY, "1").catch(() => {})
-                ),
+
+            const preCleanupErrors: string[] = [];
+            const sentinelResults = await Promise.allSettled([
+                storage.setItemStrict(AUTH_CACHE_DIRTY_KEY, "1"),
+                AsyncStorage.setItem(AUTH_ASYNC_DIRTY_KEY, "1"),
+                storage.deleteItemStrict("authToken"),
+                storage.deleteItemStrict("refreshToken"),
+                storage.deleteItemStrict("userData"),
             ]);
+            for (const res of sentinelResults) {
+                if (res.status === "rejected") {
+                    preCleanupErrors.push(
+                        res.reason instanceof Error
+                            ? res.reason.message
+                            : "SecureStore/AsyncStorage logout isolation step failed"
+                    );
+                }
+            }
+
             // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
             const cleanupResult = await clearUserAsyncCaches(true);
-            if (cleanupResult.success) {
-                await Promise.all([
-                    storage.deleteItem(AUTH_CACHE_DIRTY_KEY),
-                    storage.deleteItem(AUTH_CACHE_OWNER_KEY),
-                ]).catch(() => {});
+            const postCleanupErrors: string[] = [];
+
+            if (cleanupResult.success && preCleanupErrors.length === 0) {
+                const clearResults = await Promise.allSettled([
+                    storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY),
+                    storage.deleteItemStrict(AUTH_CACHE_OWNER_KEY),
+                    AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY),
+                ]);
+                for (const res of clearResults) {
+                    if (res.status === "rejected") {
+                        postCleanupErrors.push(
+                            res.reason instanceof Error
+                                ? res.reason.message
+                                : "Failed to finalize cache cleanup state"
+                        );
+                    }
+                }
             }
-            setLastCacheCleanup(cleanupResult);
-            return cleanupResult;
+
+            const combinedErrors = [
+                ...preCleanupErrors,
+                ...(cleanupResult.error ? [cleanupResult.error] : []),
+                ...postCleanupErrors,
+            ];
+
+            const finalResult: CacheCleanupResult =
+                combinedErrors.length > 0 || !cleanupResult.success
+                    ? {
+                          success: false,
+                          removedKeys: cleanupResult.removedKeys,
+                          error: combinedErrors.join("; ") || "Logout cache cleanup incomplete",
+                      }
+                    : cleanupResult;
+
+            if (!finalResult.success) {
+                console.warn("[AuthContext] Logout cleanup completed with uncertainty");
+            }
+            setLastCacheCleanup(finalResult);
+            return finalResult;
         } finally {
             CallSyncService.setLogoutInProgress(false);
         }

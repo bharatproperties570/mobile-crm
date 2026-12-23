@@ -2,6 +2,7 @@ import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  AUTH_ASYNC_DIRTY_KEY,
   AUTH_CACHE_DIRTY_KEY,
   AUTH_CACHE_OWNER_KEY,
   AuthProvider,
@@ -53,6 +54,7 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     await storage.deleteItem('userData');
     await storage.deleteItem(AUTH_CACHE_DIRTY_KEY);
     await storage.deleteItem(AUTH_CACHE_OWNER_KEY);
+    await AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY);
   });
 
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -666,6 +668,135 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
       expect(await storage.getItem('userData')).toBeNull();
     } finally {
       (AsyncStorage.getAllKeys as jest.Mock).mockImplementation(prevGetAllKeysImpl);
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('does not silently swallow SecureStore dirty-marker write failure during logout and enforces dual-sentinel recovery across restart (M16-R2.27-P1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const session1 = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(session1.result.current.loading).toBe(false));
+
+    await act(async () => {
+      await session1.result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c-a"}]');
+    });
+
+    const prevSetStrict = storage.setItemStrict;
+    const setStrictSpy = jest
+      .spyOn(storage, 'setItemStrict')
+      .mockImplementation(async (key: string, value: string, timeoutMs?: number) => {
+        if (key === AUTH_CACHE_DIRTY_KEY) {
+          throw new Error('SecureStore dirty-marker write failed');
+        }
+        return prevSetStrict(key, value, timeoutMs);
+      });
+
+    const prevMultiRemove = (AsyncStorage.multiRemove as jest.Mock).getMockImplementation();
+    (AsyncStorage.multiRemove as jest.Mock).mockRejectedValue(new Error('AsyncStorage purge failed'));
+
+    try {
+      let logoutRes: any;
+      await act(async () => {
+        logoutRes = await session1.result.current.logout(true);
+      });
+
+      expect(logoutRes.success).toBe(false);
+      expect(logoutRes.error).toContain('SecureStore dirty-marker write failed');
+      expect(logoutRes.error).toContain('AsyncStorage purge failed');
+      expect(session1.result.current.lastCacheCleanup?.success).toBe(false);
+      // AsyncStorage fallback dirty sentinel survived even though SecureStore write failed
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY)).toBe('1');
+      expect(await storage.getItem('authToken')).toBeNull();
+
+      // App restarts while only AsyncStorage fallback dirty sentinel is present
+      session1.unmount();
+      setStrictSpy.mockRestore();
+
+      const session2 = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(session2.result.current.loading).toBe(false));
+      expect(session2.result.current.isAuthenticated).toBe(false);
+
+      // Even if storage cleanup still fails on restart, login blocks via AUTH_ASYNC_DIRTY_KEY
+      let blockedErr: Error | null = null;
+      await act(async () => {
+        try {
+          await session2.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          blockedErr = err;
+        }
+      });
+      expect(blockedErr).toBeTruthy();
+      expect(session2.result.current.isAuthenticated).toBe(false);
+      expect(await storage.getItem('authToken')).toBeNull();
+
+      // Restore AsyncStorage -> next login purges stale cache and clears both sentinels
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemove);
+      await act(async () => {
+        await session2.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+      });
+      expect(session2.result.current.isAuthenticated).toBe(true);
+      expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBeNull();
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY)).toBeNull();
+      expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBeNull();
+    } finally {
+      setStrictSpy.mockRestore();
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemove);
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('reports logout cleanup uncertainty when SecureStore deleteItemStrict fails and prevents unverified restore on restart (M16-R2.27-P1 WP1)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const session1 = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(session1.result.current.loading).toBe(false));
+
+    await act(async () => {
+      await session1.result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@cache_lead_detail_l9', '{"lead":{"mobile":"9811111111"}}');
+    });
+
+    const prevDeleteStrict = storage.deleteItemStrict;
+    const deleteStrictSpy = jest
+      .spyOn(storage, 'deleteItemStrict')
+      .mockImplementation(async (key: string, timeoutMs?: number) => {
+        if (key === AUTH_CACHE_DIRTY_KEY || key === 'authToken') {
+          throw new Error(`SecureStore delete failed for ${key}`);
+        }
+        return prevDeleteStrict(key, timeoutMs);
+      });
+
+    try {
+      let logoutRes: any;
+      await act(async () => {
+        logoutRes = await session1.result.current.logout(true);
+      });
+
+      expect(logoutRes.success).toBe(false);
+      expect(logoutRes.error).toContain('SecureStore delete failed for authToken');
+      expect(session1.result.current.lastCacheCleanup?.success).toBe(false);
+      expect(session1.result.current.isAuthenticated).toBe(false);
+      // Dirty sentinel remains set so restart recovery cannot trust lingering authToken
+      expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBe('1');
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY)).toBe('1');
+
+      // Restore SecureStore deletes, simulate app restart with stale token still left behind -> checkAuth cleans and clears sentinels
+      deleteStrictSpy.mockRestore();
+      session1.unmount();
+
+      const restarted = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restarted.result.current.loading).toBe(false));
+      expect(await AsyncStorage.getItem('@cache_lead_detail_l9')).toBeNull();
+      expect(await AsyncStorage.getItem(AUTH_ASYNC_DIRTY_KEY)).toBeNull();
+      expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBeNull();
+    } finally {
+      deleteStrictSpy.mockRestore();
       warnSpy.mockRestore();
     }
   });
