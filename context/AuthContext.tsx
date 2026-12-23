@@ -21,6 +21,9 @@ export const USER_CACHE_KEY_PREFIXES = [
     "@projects_list_",
 ] as const;
 
+export const AUTH_CACHE_DIRTY_KEY = "authCacheCleanupPending";
+export const AUTH_CACHE_OWNER_KEY = "authLastCacheOwnerUserId";
+
 export interface CacheCleanupResult {
     success: boolean;
     removedKeys: string[];
@@ -220,13 +223,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, 8000);
 
         try {
-            const [savedToken, savedRefreshToken, savedUser] = await Promise.all([
+            const [savedToken, savedRefreshToken, savedUser, dirtyFlag] = await Promise.all([
                 storage.getItem("authToken"),
                 storage.getItem("refreshToken"),
                 storage.getItem("userData"),
+                storage.getItemStrict(AUTH_CACHE_DIRTY_KEY).catch(() => "__READ_ERROR__"),
             ]);
 
             if (savedToken) {
+                if (dirtyFlag === "1" || dirtyFlag === "__READ_ERROR__") {
+                    const recoveryCleanup = await clearUserAsyncCaches(true);
+                    setLastCacheCleanup(recoveryCleanup);
+                    if (!recoveryCleanup.success || dirtyFlag === "__READ_ERROR__") {
+                        await Promise.all([
+                            storage.deleteItem("authToken"),
+                            storage.deleteItem("refreshToken"),
+                            storage.deleteItem("userData"),
+                        ]).catch(() => {});
+                        CallSyncService.invalidateSession();
+                        CallSyncService.setActiveUserId(null);
+                        console.warn("[AuthContext] Blocked session restore: pending cache cleanup incomplete");
+                        return;
+                    }
+                    await storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY).catch(() => {});
+                }
                 console.log("[AuthContext] ✅ Token found — restoring session");
                 setToken(savedToken);
                 setRefreshToken(savedRefreshToken);
@@ -317,45 +337,152 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
-        // Abort any in-flight call sync immediately before reading or mutating credentials
+        // 1. Immediately invalidate any active in-flight sync session before inspecting or mutating credentials
         CallSyncService.invalidateSession();
         CallSyncService.setActiveUserId(null);
 
-        let switchedAccount = false;
-        let priorId: string | null = user?._id || user?.id || null;
-        try {
-            const priorRaw = await storage.getItem("userData");
-            if (priorRaw) {
-                const priorUser = JSON.parse(priorRaw);
-                priorId = priorUser?._id || priorUser?.id || priorId;
-            }
-        } catch {}
+        let priorId: string | null = user?._id || user?.id ? String(user?._id || user?.id) : null;
+        let priorOwner: string | null = null;
+        let dirtyFlag: string | null = null;
 
-        const nextId = userData?._id || userData?.id;
-        if (priorId && nextId && String(priorId) !== String(nextId)) {
-            switchedAccount = true;
+        try {
+            const [priorRaw, storedOwner, storedDirty] = await Promise.all([
+                storage.getItem("userData"),
+                storage.getItemStrict(AUTH_CACHE_OWNER_KEY),
+                storage.getItemStrict(AUTH_CACHE_DIRTY_KEY),
+            ]);
+            if (priorRaw) {
+                try {
+                    const priorUser = JSON.parse(priorRaw);
+                    const parsedId = priorUser?._id || priorUser?.id;
+                    if (parsedId) priorId = String(parsedId);
+                } catch {}
+            }
+            priorOwner = storedOwner ? String(storedOwner) : null;
+            dirtyFlag = storedDirty;
+        } catch (storageErr: any) {
+            setToken(null);
+            setRefreshToken(null);
+            setUser(null);
+            await Promise.all([
+                storage.deleteItem("authToken"),
+                storage.deleteItem("refreshToken"),
+                storage.deleteItem("userData"),
+            ]).catch(() => {});
+            const cleanupError = {
+                success: false,
+                removedKeys: [],
+                error: storageErr?.message || "Unable to verify prior session cache state",
+            };
+            setLastCacheCleanup(cleanupError);
+            throw new Error(
+                "Unable to complete sign-in safely: could not verify previous session cache state."
+            );
         }
 
-        // Purge prior AsyncStorage API/UI caches on login (and offline queues + prior call-sync cursor when switching accounts)
-        const cleanupResult = await clearUserAsyncCaches(switchedAccount);
-        setLastCacheCleanup(cleanupResult);
-        if (switchedAccount && priorId) {
-            await CallSyncService.clearSyncCursor(priorId);
+        const effectivePriorId = priorId || priorOwner;
+        const nextId = userData?._id || userData?.id ? String(userData._id || userData.id) : null;
+        const wasDirty = dirtyFlag === "1";
+        const switchedAccount = Boolean(
+            effectivePriorId && (!nextId || String(effectivePriorId) !== nextId)
+        );
+        const requiresStrictIsolation = switchedAccount || wasDirty;
+
+        // 2. If switching accounts (or recovering from dirty logout), revoke prior credentials first
+        // so the previous account cannot remain active or be restored as a fallback if cleanup fails.
+        if (requiresStrictIsolation) {
+            setToken(null);
+            setRefreshToken(null);
+            setUser(null);
+            try {
+                await Promise.all([
+                    storage.deleteItemStrict("authToken"),
+                    storage.deleteItemStrict("refreshToken"),
+                    storage.deleteItemStrict("userData"),
+                    storage.setItemStrict(AUTH_CACHE_DIRTY_KEY, "1"),
+                ]);
+            } catch (credErr: any) {
+                await Promise.all([
+                    storage.deleteItem("authToken"),
+                    storage.deleteItem("refreshToken"),
+                    storage.deleteItem("userData"),
+                ]).catch(() => {});
+                const cleanupError = {
+                    success: false,
+                    removedKeys: [],
+                    error: credErr?.message || "Failed to isolate previous session credentials",
+                };
+                setLastCacheCleanup(cleanupError);
+                throw new Error(
+                    "Unable to switch accounts safely because prior credentials could not be isolated. Please try again."
+                );
+            }
+
+            if (effectivePriorId) {
+                await CallSyncService.clearSyncCursor(effectivePriorId);
+            } else {
+                await CallSyncService.retireLegacyGlobalCursor();
+            }
         } else {
             await CallSyncService.retireLegacyGlobalCursor();
         }
 
-        const nextUserId = nextId ? String(nextId) : null;
+        // 3. Purge prior AsyncStorage API/UI caches (and offline queues when switching or dirty)
+        const cleanupResult = await clearUserAsyncCaches(requiresStrictIsolation);
+        setLastCacheCleanup(cleanupResult);
+
+        // 4. Fail closed: never persist or publish the new authenticated session if cleanup failed
+        if (!cleanupResult.success) {
+            setToken(null);
+            setRefreshToken(null);
+            setUser(null);
+            CallSyncService.invalidateSession();
+            CallSyncService.setActiveUserId(null);
+            await Promise.all([
+                storage.deleteItem("authToken"),
+                storage.deleteItem("refreshToken"),
+                storage.deleteItem("userData"),
+            ]).catch(() => {});
+            throw new Error(
+                switchedAccount
+                    ? "Unable to switch accounts: previous session cache could not be cleared safely. Please try again."
+                    : "Unable to sign in safely: stale local cache cleanup failed. Please try again."
+            );
+        }
+
+        // 5. Cleanup verified: clear dirty marker, record new cache owner, persist & publish new session
+        try {
+            await storage.deleteItemStrict(AUTH_CACHE_DIRTY_KEY);
+            if (nextId) {
+                await storage.setItemStrict(AUTH_CACHE_OWNER_KEY, nextId);
+            } else {
+                await storage.deleteItemStrict(AUTH_CACHE_OWNER_KEY);
+            }
+            await Promise.all([
+                storage.setItemStrict("authToken", newToken),
+                storage.setItemStrict("refreshToken", newRefreshToken),
+                storage.setItemStrict("userData", JSON.stringify(userData)),
+            ]);
+        } catch (persistErr: any) {
+            setToken(null);
+            setRefreshToken(null);
+            setUser(null);
+            CallSyncService.invalidateSession();
+            CallSyncService.setActiveUserId(null);
+            await Promise.all([
+                storage.deleteItem("authToken"),
+                storage.deleteItem("refreshToken"),
+                storage.deleteItem("userData"),
+            ]).catch(() => {});
+            throw new Error(
+                persistErr?.message || "Unable to persist authenticated session securely."
+            );
+        }
 
         setToken(newToken);
         setRefreshToken(newRefreshToken);
         setUser(userData);
-        await Promise.all([
-            storage.setItem("authToken", newToken),
-            storage.setItem("refreshToken", newRefreshToken),
-            storage.setItem("userData", JSON.stringify(userData)),
-        ]);
-        CallSyncService.setActiveUserId(nextUserId);
+        CallSyncService.setActiveUserId(nextId);
     };
 
     const logout = async (skipServerRevoke = false): Promise<CacheCleanupResult> => {
@@ -364,7 +491,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const currentToken = token;
         const currentRefresh = refreshToken;
-        const priorUserId = user?._id || user?.id || null;
+        const priorUserId = user?._id || user?.id ? String(user._id || user.id) : null;
 
         try {
             if (!skipServerRevoke && currentToken) {
@@ -387,9 +514,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 storage.deleteItem("authToken"),
                 storage.deleteItem("refreshToken"),
                 storage.deleteItem("userData"),
+                storage.setItemStrict(AUTH_CACHE_DIRTY_KEY, "1").catch(() =>
+                    storage.setItem(AUTH_CACHE_DIRTY_KEY, "1").catch(() => {})
+                ),
             ]);
             // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
             const cleanupResult = await clearUserAsyncCaches(true);
+            if (cleanupResult.success) {
+                await Promise.all([
+                    storage.deleteItem(AUTH_CACHE_DIRTY_KEY),
+                    storage.deleteItem(AUTH_CACHE_OWNER_KEY),
+                ]).catch(() => {});
+            }
             setLastCacheCleanup(cleanupResult);
             return cleanupResult;
         } finally {

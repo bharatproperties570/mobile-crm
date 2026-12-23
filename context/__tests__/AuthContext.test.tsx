@@ -1,7 +1,13 @@
 import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AuthProvider, clearUserAsyncCaches, useAuth } from '../AuthContext';
+import {
+  AUTH_CACHE_DIRTY_KEY,
+  AUTH_CACHE_OWNER_KEY,
+  AuthProvider,
+  clearUserAsyncCaches,
+  useAuth,
+} from '../AuthContext';
 import { storage } from '@/services/storage';
 import api from '@/services/api';
 import {
@@ -45,6 +51,8 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     await storage.deleteItem('authToken');
     await storage.deleteItem('refreshToken');
     await storage.deleteItem('userData');
+    await storage.deleteItem(AUTH_CACHE_DIRTY_KEY);
+    await storage.deleteItem(AUTH_CACHE_OWNER_KEY);
   });
 
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -445,5 +453,220 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     expect(await storage.getItem('authToken')).toBeNull();
     // Since multiRemove failed, contact cache was not falsely claimed as removed
     expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBe('[{"_id":"c1"}]');
+  });
+
+  it('fails closed on getAllKeys() failure during User A -> User B switch without restoring User A or publishing User B (M16-R2.26 WP3)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const { result, unmount } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c1","mobile":"9876543210"}]');
+      await AsyncStorage.setItem('@cache_lead_detail_l1', '{"lead":{"mobile":"9999999999"}}');
+      await AsyncStorage.setItem('app_theme_preference', 'dark');
+    });
+
+    const prevGetAllKeysImpl = (AsyncStorage.getAllKeys as jest.Mock).getMockImplementation();
+    (AsyncStorage.getAllKeys as jest.Mock).mockRejectedValueOnce(
+      new Error('Enumeration unavailable')
+    );
+
+    let caughtError: Error | null = null;
+    try {
+      await act(async () => {
+        try {
+          await result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          caughtError = err;
+        }
+      });
+    } finally {
+      (AsyncStorage.getAllKeys as jest.Mock).mockImplementation(prevGetAllKeysImpl);
+      warnSpy.mockRestore();
+    }
+
+    expect(caughtError).toBeTruthy();
+    expect(caughtError!.message).toContain('Unable to switch accounts');
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(result.current.token).toBeNull();
+    expect(result.current.refreshToken).toBeNull();
+    expect(result.current.user).toBeNull();
+    expect(result.current.lastCacheCleanup?.success).toBe(false);
+
+    // Neither User A nor User B credentials remain persisted
+    expect(await storage.getItem('authToken')).toBeNull();
+    expect(await storage.getItem('refreshToken')).toBeNull();
+    expect(await storage.getItem('userData')).toBeNull();
+    expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBe('1');
+
+    // Unrelated app settings remain untouched
+    expect(await AsyncStorage.getItem('app_theme_preference')).toBe('dark');
+
+    // Simulated app restart after failed switch must remain logged out (neither User A nor User B active)
+    unmount();
+    const restarted = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(restarted.result.current.loading).toBe(false));
+    expect(restarted.result.current.isAuthenticated).toBe(false);
+    expect(restarted.result.current.token).toBeNull();
+    expect(restarted.result.current.user).toBeNull();
+
+    // Once storage recovers, User B login succeeds cleanly and purges leftover User A caches
+    await act(async () => {
+      await restarted.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+    });
+    expect(restarted.result.current.isAuthenticated).toBe(true);
+    expect(restarted.result.current.user).toEqual({ _id: 'user-b', name: 'Agent B' });
+    expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBeNull();
+    expect(await AsyncStorage.getItem('@cache_lead_detail_l1')).toBeNull();
+    expect(await AsyncStorage.getItem('app_theme_preference')).toBe('dark');
+    expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBeNull();
+    expect(await storage.getItem(AUTH_CACHE_OWNER_KEY)).toBe('user-b');
+  });
+
+  it('fails closed on multiRemove() failure during User A -> User B switch and preserves unrelated keys (M16-R2.26 WP3)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@projects_list_p1_s0_f0', '[{"_id":"p1"}]');
+      await AsyncStorage.setItem('@cache_deal_detail_d1', '{"deal":{"amount":5000000}}');
+      await AsyncStorage.setItem('@onboarding_completed', 'true');
+    });
+
+    const prevMultiRemoveImpl = (AsyncStorage.multiRemove as jest.Mock).getMockImplementation();
+    (AsyncStorage.multiRemove as jest.Mock).mockRejectedValue(new Error('Disk write error'));
+
+    let caughtError: Error | null = null;
+    try {
+      await act(async () => {
+        try {
+          await result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          caughtError = err;
+        }
+      });
+    } finally {
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemoveImpl);
+      warnSpy.mockRestore();
+    }
+
+    expect(caughtError).toBeTruthy();
+    expect(caughtError!.message).toContain('Unable to switch accounts');
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(result.current.token).toBeNull();
+    expect(result.current.user).toBeNull();
+    expect(result.current.lastCacheCleanup?.success).toBe(false);
+    expect(await storage.getItem('authToken')).toBeNull();
+    expect(await storage.getItem('refreshToken')).toBeNull();
+    expect(await storage.getItem('userData')).toBeNull();
+    expect(await AsyncStorage.getItem('@onboarding_completed')).toBe('true');
+  });
+
+  it('blocks subsequent login after logout cleanup failure (including across app restart) until stale caches are purged (M16-R2.26 WP3)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const firstSession = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(firstSession.result.current.loading).toBe(false));
+
+    await act(async () => {
+      await firstSession.result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c-a"}]');
+      await AsyncStorage.setItem('@cache_contact_detail_ca', '{"contact":{"phone":"9810000000"}}');
+      await enqueueOfflineMutation({
+        method: 'POST',
+        url: '/activities',
+        payload: { subject: 'User A offline note' },
+        idempotencyKey: 'dirty-logout-q1',
+      });
+      await AsyncStorage.setItem('@samsung_recording_folder_uri', 'content://rec/dir');
+    });
+
+    const prevMultiRemoveImpl = (AsyncStorage.multiRemove as jest.Mock).getMockImplementation();
+    (AsyncStorage.multiRemove as jest.Mock).mockRejectedValue(new Error('Persistent I/O failure'));
+
+    try {
+      let logoutRes: any;
+      await act(async () => {
+        logoutRes = await firstSession.result.current.logout(true);
+      });
+      expect(logoutRes.success).toBe(false);
+      expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBe('1');
+      expect(await storage.getItem('authToken')).toBeNull();
+
+      // Simulate cold app restart while dirty flag and stale User A AsyncStorage caches remain
+      firstSession.unmount();
+      const restartedSession = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restartedSession.result.current.loading).toBe(false));
+      expect(restartedSession.result.current.isAuthenticated).toBe(false);
+
+      // User B tries to sign in while storage cleanup still fails -> must block login!
+      let blockedErr: Error | null = null;
+      await act(async () => {
+        try {
+          await restartedSession.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          blockedErr = err;
+        }
+      });
+      expect(blockedErr).toBeTruthy();
+      expect(restartedSession.result.current.isAuthenticated).toBe(false);
+      expect(restartedSession.result.current.user).toBeNull();
+      expect(await storage.getItem('authToken')).toBeNull();
+
+      // Restore working storage, retry User B login -> purges old User A caches + queues and succeeds
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemoveImpl);
+      await act(async () => {
+        await restartedSession.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+      });
+
+      expect(restartedSession.result.current.isAuthenticated).toBe(true);
+      expect(restartedSession.result.current.user).toEqual({ _id: 'user-b', name: 'Agent B' });
+      expect(restartedSession.result.current.lastCacheCleanup?.success).toBe(true);
+      expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBeNull();
+      expect(await AsyncStorage.getItem('@cache_contact_detail_ca')).toBeNull();
+      expect(await getOfflineQueue()).toHaveLength(0);
+      expect(await AsyncStorage.getItem('@samsung_recording_folder_uri')).toBe('content://rec/dir');
+      expect(await storage.getItem(AUTH_CACHE_DIRTY_KEY)).toBeNull();
+    } finally {
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemoveImpl);
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('refuses session restore in checkAuth on restart when pending cache cleanup flag is set and cleanup fails (M16-R2.26 WP3)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await storage.setItem('authToken', 'stale-jwt');
+    await storage.setItem('refreshToken', 'stale-ref');
+    await storage.setItem('userData', JSON.stringify({ _id: 'user-a', name: 'Agent A' }));
+    await storage.setItem(AUTH_CACHE_DIRTY_KEY, '1');
+    await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c-stale"}]');
+
+    const prevGetAllKeysImpl = (AsyncStorage.getAllKeys as jest.Mock).getMockImplementation();
+    (AsyncStorage.getAllKeys as jest.Mock).mockRejectedValueOnce(new Error('Storage offline'));
+
+    try {
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      expect(result.current.isAuthenticated).toBe(false);
+      expect(result.current.token).toBeNull();
+      expect(result.current.user).toBeNull();
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await storage.getItem('userData')).toBeNull();
+    } finally {
+      (AsyncStorage.getAllKeys as jest.Mock).mockImplementation(prevGetAllKeysImpl);
+      warnSpy.mockRestore();
+    }
   });
 });

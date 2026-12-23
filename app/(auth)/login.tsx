@@ -36,7 +36,10 @@ export default function LoginScreen() {
             }
         } catch (error: any) {
             console.warn("Login attempt failed:", error?.response?.status || "NETWORK_ERROR");
-            const message = error?.response?.data?.message || "Ensure your server is reachable and try again.";
+            const message =
+                error?.response?.data?.message ||
+                error?.message ||
+                "Ensure your server is reachable and try again.";
             Alert.alert("Authentication Failed", message);
         } finally {
             setLoading(false);
