@@ -5,6 +5,7 @@ import {
   AUTH_ASYNC_DIRTY_KEY,
   AUTH_CACHE_DIRTY_KEY,
   AUTH_CACHE_OWNER_KEY,
+  AUTH_FS_DIRTY_FILENAME,
   AuthProvider,
   clearUserAsyncCaches,
   useAuth,
@@ -17,8 +18,32 @@ import {
   SECURE_QUEUE_INDEX_KEY,
 } from '@/services/offlineQueue.service';
 import jarvisService, { JARVIS_SECURE_INDEX_KEY } from '@/services/jarvis.service';
+import EncryptedCacheService, {
+  _resetEncryptedCacheForTests,
+  buildSecureDekStorageKey,
+  getActiveEncryptedCacheSessionInfo,
+} from '@/services/encryptedCache.service';
 import { PermissionsAndroid, Platform } from 'react-native';
 import CallSyncService, { buildCallSyncCursorKey, LEGACY_GLOBAL_CALL_SYNC_KEY } from '@/services/CallSyncService';
+
+const mockFsFiles = new Map<string, string>();
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///mock-docs/',
+  getInfoAsync: jest.fn(async (uri: string) => ({
+    exists: mockFsFiles.has(uri),
+    uri,
+  })),
+  readAsStringAsync: jest.fn(async (uri: string) => {
+    if (!mockFsFiles.has(uri)) throw new Error('ENOENT');
+    return mockFsFiles.get(uri)!;
+  }),
+  writeAsStringAsync: jest.fn(async (uri: string, content: string) => {
+    mockFsFiles.set(uri, String(content));
+  }),
+  deleteAsync: jest.fn(async (uri: string) => {
+    mockFsFiles.delete(uri);
+  }),
+}));
 
 const mockCallLogLoad = jest.fn();
 jest.mock('react-native-call-log', () => ({
@@ -55,6 +80,15 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
     await storage.deleteItem(AUTH_CACHE_DIRTY_KEY);
     await storage.deleteItem(AUTH_CACHE_OWNER_KEY);
     await AsyncStorage.removeItem(AUTH_ASYNC_DIRTY_KEY);
+    mockFsFiles.clear();
+    _resetEncryptedCacheForTests();
+    await storage.deleteItem(buildSecureDekStorageKey('u1'));
+    await storage.deleteItem(buildSecureDekStorageKey('user-1'));
+    await storage.deleteItem(buildSecureDekStorageKey('user-2'));
+    await storage.deleteItem(buildSecureDekStorageKey('user-a'));
+    await storage.deleteItem(buildSecureDekStorageKey('user-b'));
+    await storage.deleteItem(buildSecureDekStorageKey('user-alpha'));
+    await storage.deleteItem(buildSecureDekStorageKey('user-beta'));
   });
 
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -799,5 +833,191 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
       deleteStrictSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it('prevents unsafe session restoration or cross-account publication on combined SecureStore/AsyncStorage/credential failure across restart (M16-R2.27-P1 WP0)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const session1 = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(session1.result.current.loading).toBe(false));
+
+    await act(async () => {
+      await session1.result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      await AsyncStorage.setItem('@contacts_list_p1_s0', '[{"_id":"c-a","mobile":"9810011223"}]');
+      await AsyncStorage.setItem('@cache_deal_detail_d1', '{"deal":{"amount":2500000}}');
+      await AsyncStorage.setItem('app_theme_preference', 'dark');
+    });
+
+    const prevSetStrict = storage.setItemStrict;
+    const setStrictSpy = jest
+      .spyOn(storage, 'setItemStrict')
+      .mockImplementation(async (key: string, value: string, timeoutMs?: number) => {
+        if (key === AUTH_CACHE_DIRTY_KEY) {
+          throw new Error('SecureStore dirty write failed');
+        }
+        return prevSetStrict(key, value, timeoutMs);
+      });
+
+    const prevDeleteStrict = storage.deleteItemStrict;
+    const deleteStrictSpy = jest
+      .spyOn(storage, 'deleteItemStrict')
+      .mockImplementation(async (key: string, timeoutMs?: number) => {
+        if (key === 'authToken' || key === 'refreshToken' || key === 'userData') {
+          throw new Error(`Credential deletion failed for ${key}`);
+        }
+        return prevDeleteStrict(key, timeoutMs);
+      });
+
+    const prevAsyncSetItem = (AsyncStorage.setItem as jest.Mock).getMockImplementation();
+    (AsyncStorage.setItem as jest.Mock).mockImplementation(async (key: string, value: string) => {
+      if (key === AUTH_ASYNC_DIRTY_KEY) {
+        throw new Error('AsyncStorage dirty write failed');
+      }
+      if (prevAsyncSetItem) {
+        return prevAsyncSetItem(key, value);
+      }
+      return undefined;
+    });
+
+    const prevMultiRemove = (AsyncStorage.multiRemove as jest.Mock).getMockImplementation();
+    (AsyncStorage.multiRemove as jest.Mock).mockRejectedValue(new Error('AsyncStorage multiRemove failed'));
+
+    try {
+      let logoutRes: any;
+      await act(async () => {
+        logoutRes = await session1.result.current.logout(true);
+      });
+
+      expect(logoutRes.success).toBe(false);
+      expect(logoutRes.error).toContain('SecureStore dirty write failed');
+      expect(logoutRes.error).toContain('AsyncStorage dirty write failed');
+      expect(logoutRes.error).toContain('Credential deletion failed for authToken');
+      expect(logoutRes.error).toContain('AsyncStorage multiRemove failed');
+      expect(session1.result.current.isAuthenticated).toBe(false);
+      expect(session1.result.current.lastCacheCleanup?.success).toBe(false);
+
+      // Even though SecureStore and AsyncStorage dirty writes and credential deletion all failed,
+      // the 3rd filesystem dirty sentinel survived alongside lingering credentials/caches
+      expect(mockFsFiles.get(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`)).toBe('1');
+      expect(await storage.getItem('authToken')).toBe('jwt-a');
+
+      // Restore AsyncStorage setItem & SecureStore writes, keep multiRemove broken on cold restart
+      setStrictSpy.mockRestore();
+      deleteStrictSpy.mockRestore();
+      (AsyncStorage.setItem as jest.Mock).mockImplementation(prevAsyncSetItem);
+
+      session1.unmount();
+      const restarted = renderHook(() => useAuth(), { wrapper });
+      await waitFor(() => expect(restarted.result.current.loading).toBe(false));
+
+      // checkAuth MUST block session restoration because fs sentinel is set and cache purge still fails
+      expect(restarted.result.current.isAuthenticated).toBe(false);
+      expect(restarted.result.current.token).toBeNull();
+      expect(restarted.result.current.user).toBeNull();
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await storage.getItem('userData')).toBeNull();
+
+      // Cross-account User B login MUST also be blocked while cleanup fails
+      let crossErr: Error | null = null;
+      await act(async () => {
+        try {
+          await restarted.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+        } catch (err: any) {
+          crossErr = err;
+        }
+      });
+      expect(crossErr).toBeTruthy();
+      expect(restarted.result.current.isAuthenticated).toBe(false);
+      expect(restarted.result.current.user).toBeNull();
+      expect(await storage.getItem('authToken')).toBeNull();
+      expect(await AsyncStorage.getItem('app_theme_preference')).toBe('dark');
+
+      // Once AsyncStorage recovery works, User B can log in cleanly with all User A caches purged
+      (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemove);
+      await act(async () => {
+        await restarted.result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+      });
+      expect(restarted.result.current.isAuthenticated).toBe(true);
+      expect(restarted.result.current.user).toEqual({ _id: 'user-b', name: 'Agent B' });
+      expect(await AsyncStorage.getItem('@contacts_list_p1_s0')).toBeNull();
+      expect(await AsyncStorage.getItem('@cache_deal_detail_d1')).toBeNull();
+      expect(await AsyncStorage.getItem('app_theme_preference')).toBe('dark');
+      expect(mockFsFiles.has(`file:///mock-docs/${AUTH_FS_DIRTY_FILENAME}`)).toBe(false);
+    } finally {
+      setStrictSpy.mockRestore();
+      deleteStrictSpy.mockRestore();
+      if (prevAsyncSetItem) {
+        (AsyncStorage.setItem as jest.Mock).mockImplementation(prevAsyncSetItem);
+      }
+      if (prevMultiRemove) {
+        (AsyncStorage.multiRemove as jest.Mock).mockImplementation(prevMultiRemove);
+      }
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('provisions per-account DEK on login, shreds it on logout/switch, and blocks session publication if DEK activation fails (M16-R2.27-P1 WP3)', async () => {
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+
+    const { result, unmount } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    // 1. Login A provisions DEK and publishes sessionGeneration
+    await act(async () => {
+      await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+    });
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(result.current.sessionGeneration).toBeGreaterThan(0);
+    expect(getActiveEncryptedCacheSessionInfo()?.userId).toBe('user-a');
+    expect(await storage.getItem(buildSecureDekStorageKey('user-a'))).toBeTruthy();
+
+    // 2. Switch A -> B destroys A's DEK and provisions B's DEK
+    await act(async () => {
+      await result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+    });
+    expect(result.current.user).toEqual({ _id: 'user-b', name: 'Agent B' });
+    expect(await storage.getItem(buildSecureDekStorageKey('user-a'))).toBeNull();
+    expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeTruthy();
+    expect(getActiveEncryptedCacheSessionInfo()?.userId).toBe('user-b');
+
+    // 3. Failed DEK activation prevents publishing User A session on switch
+    const activateSpy = jest
+      .spyOn(EncryptedCacheService, 'activateSession')
+      .mockRejectedValueOnce(new Error('CSPRNG unavailable'));
+
+    let err: Error | null = null;
+    await act(async () => {
+      try {
+        await result.current.login('jwt-a', 'ref-a', { _id: 'user-a', name: 'Agent A' });
+      } catch (e: any) {
+        err = e;
+      }
+    });
+    activateSpy.mockRestore();
+
+    expect(err).toBeTruthy();
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(result.current.sessionGeneration).toBe(0);
+    expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
+    expect(await storage.getItem('authToken')).toBeNull();
+    expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
+
+    // 4. Re-login B then logout shreds DEK cleanly
+    await act(async () => {
+      await result.current.login('jwt-b', 'ref-b', { _id: 'user-b', name: 'Agent B' });
+    });
+    expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeTruthy();
+
+    await act(async () => {
+      const res = await result.current.logout();
+      expect(res.success).toBe(true);
+    });
+    expect(result.current.sessionGeneration).toBe(0);
+    expect(getActiveEncryptedCacheSessionInfo()).toBeNull();
+    expect(await storage.getItem(buildSecureDekStorageKey('user-b'))).toBeNull();
+    unmount();
   });
 });

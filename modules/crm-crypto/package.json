@@ -1,0 +1,7 @@
+{
+  "name": "crm-crypto",
+  "version": "1.0.0",
+  "description": "Local native AES-256-GCM Expo module for encrypted CRM cache",
+  "main": "index.ts",
+  "private": true
+}

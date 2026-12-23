@@ -27,6 +27,7 @@
     "expo-clipboard": "~56.0.4",
     "expo-constants": "~56.0.14",
     "expo-contacts": "~56.0.10",
+    "expo-crypto": "~56.0.4",
     "expo-dev-client": "~56.0.22",
     "expo-document-picker": "~56.0.0",
     "expo-font": "~56.0.5",
