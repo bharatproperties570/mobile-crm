@@ -2,9 +2,9 @@ import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, SafeAreaView } from 'react-native';
 import { useRouter, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-import type { RentalFieldKey } from '@/services/rbac';
+import { usePermissions } from '@/hooks/usePermissions';
+import type { RentalFieldCapability } from '@/utils/permissions';
 
 interface RentalScreenHeaderProps {
     title: string;
@@ -52,23 +52,21 @@ export function RentalScreenHeader({ title, subtitle, rightBadge, onRefresh }: R
 }
 
 interface RentalAccessGuardProps {
-    capability: RentalFieldKey;
+    capability: RentalFieldCapability;
     featureTitle: string;
     children: React.ReactNode;
 }
 
 export function RentalAccessGuard({ capability, featureTitle, children }: RentalAccessGuardProps) {
-    const { hasRentalFieldAccess, isAdmin, appMode } = useAuth();
+    const { isAdmin, hasRentalCapability } = usePermissions();
     const { theme } = useTheme();
     const router = useRouter();
 
-    const allowed = isAdmin || (appMode !== 'classic' && hasRentalFieldAccess(capability));
+    const allowed = isAdmin || hasRentalCapability(capability);
 
     if (allowed) {
         return <>{children}</>;
     }
-
-    const modeBlocked = appMode === 'classic' && (isAdmin || hasRentalFieldAccess(capability));
 
     return (
         <SafeAreaView style={[styles.guardContainer, { backgroundColor: theme.background }]}>
@@ -76,15 +74,13 @@ export function RentalAccessGuard({ capability, featureTitle, children }: Rental
             <View style={styles.guardBody}>
                 <View style={[styles.guardCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
                     <View style={styles.lockIconCircle}>
-                        <Ionicons name={modeBlocked ? 'swap-horizontal' : 'lock-closed'} size={34} color="#0F766E" />
+                        <Ionicons name="lock-closed" size={34} color="#0F766E" />
                     </View>
                     <Text style={[styles.guardTitle, { color: theme.text }]}>
-                        {modeBlocked ? 'Switch to Field Ops or Unified Mode' : 'Access Restricted by Role'}
+                        Access Restricted by Role
                     </Text>
                     <Text style={[styles.guardDesc, { color: theme.textSecondary }]}>
-                        {modeBlocked
-                            ? `${featureTitle} is hidden because Classic CRM Only mode is active in Settings.`
-                            : `Your CRM User Management role does not include "${featureTitle}" permission. Ask your administrator to enable it under Roles -> Rental Field Ops.`}
+                        {`Your CRM User Management role does not include "${featureTitle}" permission. Ask your administrator to enable it under Roles -> Rental Field Ops.`}
                     </Text>
                     <View style={{ flexDirection: 'row', gap: 10, marginTop: 18 }}>
                         <TouchableOpacity
@@ -92,12 +88,6 @@ export function RentalAccessGuard({ capability, featureTitle, children }: Rental
                             onPress={() => router.replace('/(tabs)' as any)}
                         >
                             <Text style={{ fontWeight: '700', color: theme.text }}>Go Home</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                            style={styles.primaryBtn}
-                            onPress={() => router.push('/settings' as any)}
-                        >
-                            <Text style={{ fontWeight: '800', color: '#fff' }}>Open Settings</Text>
                         </TouchableOpacity>
                     </View>
                 </View>

@@ -61,10 +61,26 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2, delay = 1000): Pr
     try {
         return await fn();
     } catch (err: any) {
-        // Don't retry on certain status codes (401, 403, 404, 400)
+        // Don't retry client errors, rate limits, inventory write locks, or committed partial responses
         const status = err?.response?.status;
-        if (status && [400, 401, 403, 404].includes(status)) {
+        const backendErrorCode = err?.response?.data?.error || err?.response?.data?.code;
+        if (status && [400, 401, 403, 404, 409, 422, 429].includes(status)) {
             throw err;
+        }
+        if (status === 503 && (backendErrorCode === 'INVENTORY_WRITE_LOCK_ACTIVE' || err?.response?.data?.activityCommitted === true)) {
+            throw err;
+        }
+
+        const method = String(err?.config?.method || '').toUpperCase();
+        if (method === 'POST' || method === 'PATCH') {
+            const headers = err?.config?.headers;
+            const idemKey =
+                typeof headers?.get === 'function'
+                    ? headers.get('X-Idempotency-Key') || headers.get('x-idempotency-key') || headers.get('idempotency-key')
+                    : headers?.['X-Idempotency-Key'] || headers?.['x-idempotency-key'] || headers?.['idempotency-key'];
+            if (!idemKey) {
+                throw err;
+            }
         }
 
         if (retries <= 0) throw err;
@@ -74,17 +90,23 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2, delay = 1000): Pr
     }
 }
 
-/**
- * Safe API call wrapper for list endpoints.
- */
-export async function safeApiCall<T>(fn: () => Promise<any>): Promise<{
+export interface SafeApiResponse<T> {
     data: T[];
     total: number;
     activeCount?: number;
     inactiveCount?: number;
     stats?: any;
-    error: string | null
-}> {
+    error: string | null;
+    httpStatus?: number;
+    backendCode?: string;
+    backendError?: string;
+    backendMessage?: string;
+}
+
+/**
+ * Safe API call wrapper for list endpoints.
+ */
+export async function safeApiCall<T>(fn: () => Promise<any>): Promise<SafeApiResponse<T>> {
     try {
         const res = await withRetry(fn);
         return {
@@ -96,41 +118,109 @@ export async function safeApiCall<T>(fn: () => Promise<any>): Promise<{
             error: null
         };
     } catch (err: any) {
-        const msg =
-            err?.response?.data?.message ||
-            err?.response?.data?.error ||
-            err?.message ||
-            "Network error — check your connection";
-        console.log("[safeApiCall] Network Alert:", msg, err?.response?.status);
-        return { data: [], total: 0, error: msg };
+        const backendMessage = err?.response?.data?.message;
+        const backendError = err?.response?.data?.error;
+        const backendCode =
+            err?.response?.data?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
+        const httpStatus = err?.response?.status;
+        const msg = backendMessage || backendError || err?.message || "Network error — check your connection";
+        
+        console.log("[safeApiCall] Network Alert:", msg, httpStatus);
+        return { 
+            data: [], 
+            total: 0, 
+            error: msg,
+            httpStatus,
+            backendCode,
+            backendError,
+            backendMessage
+        };
     }
+}
+
+export interface SafeApiSingleResponse<T> {
+    data: T | null;
+    error: string | null;
+    httpStatus?: number;
+    backendCode?: string;
+    backendError?: string;
+    backendMessage?: string;
+    activityCommitted?: boolean;
+    partial?: boolean;
+    idempotentReplay?: boolean;
+    failedRetryEffects?: string[];
 }
 
 /**
  * Safe API call wrapper for single-resource endpoints.
  */
-export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<{ data: T | null; error: string | null }> {
+export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<SafeApiSingleResponse<T>> {
     try {
         const res = await withRetry(fn);
         
-        // Axios response body
-        const body = res.data || res;
+        // Handle both raw Axios responses ({ status, data }) and unwrapped service payloads ({ success, data })
+        const body =
+            res && typeof res.success === 'boolean'
+                ? res
+                : res?.data !== undefined
+                    ? res.data
+                    : res;
 
-        // If backend returns { success: true, data: { ... } }
+        // If backend (or service reconciler) returns { success: true, data: { ... } }
         if (body && body.success === true && body.data && typeof body.data === 'object' && !Array.isArray(body.data)) {
-            return { data: body.data, error: null };
+            return {
+                data: body.data,
+                error: null,
+                ...(body.activityCommitted === true ? { activityCommitted: true } : {}),
+                ...(body.partial === true ? { partial: true } : {}),
+                ...(body.idempotentReplay === true ? { idempotentReplay: true } : {}),
+                ...(Array.isArray(body.failedRetryEffects) ? { failedRetryEffects: body.failedRetryEffects } : {}),
+            };
         }
 
         // Standard fallback (for [ ] or { ... } directly)
-        const data = res.data && !Array.isArray(res.data) ? res.data : res;
+        const data = res && typeof res.success === 'boolean'
+            ? (res.data && !Array.isArray(res.data) ? res.data : res)
+            : (res?.data && !Array.isArray(res.data) ? res.data : res);
         return { data, error: null };
     } catch (err: any) {
-        const msg =
-            err?.response?.data?.message ||
-            err?.response?.data?.error ||
-            err?.message ||
-            "Network error";
-        return { data: null, error: msg };
+        const respData = err?.response?.data;
+        const backendMessage = respData?.message;
+        const backendError = respData?.error;
+        const backendCode =
+            respData?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
+        const httpStatus = err?.response?.status;
+
+        if (httpStatus === 503 && respData?.activityCommitted === true && respData?.data) {
+            return {
+                data: respData.data,
+                error: null,
+                httpStatus,
+                backendCode,
+                backendError,
+                backendMessage,
+                activityCommitted: true,
+                partial: true,
+                failedRetryEffects: Array.isArray(respData.failedRetryEffects) ? respData.failedRetryEffects : [],
+            };
+        }
+
+        const msg = backendMessage || backendError || err?.message || "Network error";
+        
+        return { 
+            data: null, 
+            error: msg,
+            httpStatus,
+            backendCode,
+            backendError,
+            backendMessage
+        };
     }
 }
 

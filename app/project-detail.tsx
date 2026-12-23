@@ -4,11 +4,19 @@ import {
     ActivityIndicator, RefreshControl, Linking, Alert, Animated, SafeAreaView, Dimensions
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
 import { getProjectById, deleteProject, type Project } from "@/services/projects.service";
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
+import {
+    getDocumentLifecycleInfo,
+    isInventoryMediaVideo,
+    partitionInventoryDocuments,
+    tagLegacyInventoryMedia,
+} from "@/utils/inventoryDocuments";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const TABS = ["Overview", "Activities", "Resources"];
@@ -50,10 +58,35 @@ export default function ProjectDetailScreen() {
     const id = params.id;
     const router = useRouter();
     const { theme } = useTheme();
+    const { getLookupValue } = useLookup();
     
     const [project, setProject] = useState<Project | null>(null);
     const [activities, setActivities] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const hasFocusedOnceRef = useRef<boolean>(false);
+
+    const legacyProjectResources = (() => {
+        const tagged = [
+            ...tagLegacyInventoryMedia(project?.projectDocuments, 'doc'),
+            ...tagLegacyInventoryMedia(project?.projectImages, 'image'),
+            ...tagLegacyInventoryMedia(project?.projectVideos, 'video'),
+        ];
+        const seen = new Set<string>();
+        return tagged.filter((item: any) => {
+            const urlKey = item?.url || item?.documentPicture || '';
+            const dedupKey = `${item?._mediaLegacyType || 'doc'}:${urlKey || item?._id || JSON.stringify(item)}`;
+            if (seen.has(dedupKey)) return false;
+            seen.add(dedupKey);
+            return true;
+        });
+    })();
+
+    const { documents: allDocs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
+        entityType: "Project",
+        entityId: id as string,
+        legacyDocuments: legacyProjectResources,
+    });
+    const { displayDocs, displayMedia } = partitionInventoryDocuments(allDocs, getLookupValue);
     const [refreshing, setRefreshing] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
 
@@ -88,6 +121,16 @@ export default function ProjectDetailScreen() {
         useCallback(() => {
             fetchData();
         }, [fetchData])
+    );
+
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedOnceRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedOnceRef.current = true;
+            }
+        }, [refreshDocuments])
     );
 
     const onTabPress = (index: number) => {
@@ -303,25 +346,44 @@ export default function ProjectDetailScreen() {
                                     <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
                                 </TouchableOpacity>
                             </View>
-                            {(!project.projectDocuments || project.projectDocuments.length === 0) ? (
+                            {(!displayDocs || displayDocs.length === 0) ? (
                                 <Text style={styles.emptyText}>No documents uploaded.</Text>
                             ) : (
-                                project.projectDocuments.map((doc: any, i: number) => (
-                                    <TouchableOpacity 
-                                        key={i} 
-                                        style={[styles.docRow, { borderBottomColor: theme.border }]}
-                                        onPress={() => doc.url && Linking.openURL(doc.url)}
-                                    >
-                                        <View style={[styles.docIcon, { backgroundColor: theme.primary + '10' }]}>
-                                            <Ionicons name="document-text" size={20} color={theme.primary} />
-                                        </View>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={[styles.docName, { color: theme.text }]}>{doc.documentType || doc.documentName || "Document"}</Text>
-                                            <Text style={[styles.docMeta, { color: theme.textLight }]}>{doc.documentNo ? `No: ${doc.documentNo}` : "No details"}</Text>
-                                        </View>
-                                        <Ionicons name="eye-outline" size={16} color={theme.primary} />
-                                    </TouchableOpacity>
-                                ))
+                                displayDocs.map((doc: NormalizedDocument, i: number) => {
+                                    const meta = doc.originalData?.metadata;
+                                    const rawDocType = doc.source === 'phase11'
+                                        ? (meta?.type || meta?.documentType || meta?.documentName || doc.name)
+                                        : (doc.originalData?.documentType || doc.originalData?.documentName || doc.name);
+                                    const resolvedFromLookup = rawDocType && typeof rawDocType === 'string'
+                                        ? getLookupValue('Document-Type', rawDocType)
+                                        : '—';
+                                    const docType = resolvedFromLookup !== '—' ? resolvedFromLookup : (lv(rawDocType) !== '—' ? lv(rawDocType) : doc.name);
+                                    const docNo = doc.source === 'phase11' ? (meta?.documentNo || meta?.documentNumber) : doc.originalData?.documentNo;
+                                    const lifecycle = getDocumentLifecycleInfo(doc);
+
+                                    return (
+                                        <TouchableOpacity
+                                            key={doc.id || i}
+                                            style={[styles.docRow, { borderBottomColor: theme.border }]}
+                                            onPress={() => handleDocPreview(doc)}
+                                        >
+                                            <View style={[styles.docIcon, { backgroundColor: (lifecycle.tintColor || theme.primary) + '15' }]}>
+                                                <Ionicons name={lifecycle.iconName} size={20} color={lifecycle.tintColor || theme.primary} />
+                                            </View>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
+                                                <Text style={[styles.docMeta, { color: lifecycle.tintColor || theme.textLight }]}>
+                                                    {lifecycle.statusHint || (docNo ? `No: ${docNo}` : "No details")}
+                                                </Text>
+                                            </View>
+                                            {lifecycle.badgeLabel ? (
+                                                <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
+                                            ) : (
+                                                <Ionicons name="eye-outline" size={16} color={theme.primary} />
+                                            )}
+                                        </TouchableOpacity>
+                                    );
+                                })
                             )}
                         </View>
 
@@ -334,17 +396,36 @@ export default function ProjectDetailScreen() {
                             </View>
                             
                             <View style={styles.mediaGrid}>
-                                {[...(project.projectImages || []), ...(project.projectVideos || [])].length === 0 ? (
+                                {displayMedia.length === 0 ? (
                                     <Text style={styles.emptyText}>No media uploaded.</Text>
                                 ) : (
-                                    [...(project.projectImages || []), ...(project.projectVideos || [])].map((item: any, i: number) => (
-                                        <TouchableOpacity key={i} style={styles.mediaItem} onPress={() => item.url && Linking.openURL(item.url)}>
-                                            <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: theme.border }]}>
-                                                <Ionicons name={item.type === 'video' || (item.url && (item.url.includes('.mp4') || item.url.includes('.m4v'))) ? "play-circle" : "image"} size={30} color={theme.primary} />
-                                            </View>
-                                            <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{item.title || "Media"}</Text>
-                                        </TouchableOpacity>
-                                    ))
+                                    displayMedia.map((doc: NormalizedDocument, i: number) => {
+                                        const isVideo = isInventoryMediaVideo(doc, getLookupValue);
+                                        const lifecycle = getDocumentLifecycleInfo(doc);
+                                        const mediaRestricted = doc.source === 'phase11' && !lifecycle.previewable;
+                                        const mediaIcon = mediaRestricted
+                                            ? lifecycle.iconName
+                                            : (isVideo ? "play-circle" : "image");
+                                        const title = doc.source === 'phase11'
+                                            ? (doc.originalData?.metadata?.name || doc.name || "Media")
+                                            : (doc.originalData?.title || doc.name || "Media");
+
+                                        return (
+                                            <TouchableOpacity
+                                                key={doc.id || i}
+                                                style={styles.mediaItem}
+                                                onPress={() => handleDocPreview(doc)}
+                                            >
+                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: mediaRestricted ? lifecycle.tintColor : theme.border }]}>
+                                                    <Ionicons name={mediaIcon} size={30} color={mediaRestricted ? lifecycle.tintColor : theme.primary} />
+                                                </View>
+                                                <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
+                                                {mediaRestricted && lifecycle.badgeLabel && (
+                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor, marginTop: 2, textAlign: 'center' }}>{lifecycle.badgeLabel}</Text>
+                                                )}
+                                            </TouchableOpacity>
+                                        );
+                                    })
                                 )}
                             </View>
                         </View>

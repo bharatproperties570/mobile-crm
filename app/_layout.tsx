@@ -21,6 +21,8 @@ import { CallTrackingProvider } from "../context/CallTrackingContext";
 import { NotificationProvider } from "../context/NotificationContext";
 import * as SplashScreen from "expo-splash-screen";
 import { useCallMonitor } from "../utils/CallMonitor";
+import { useOfflineSync } from "../hooks/useOfflineSync";
+import { reportError } from "../services/observability.service";
 import { useFonts } from "expo-font";
 import { Ionicons } from "@expo/vector-icons";
 import Toast from "react-native-toast-message";
@@ -55,7 +57,7 @@ class ErrorBoundary extends React.Component<
         return { hasError: true, error };
     }
     componentDidCatch(error: any, errorInfo: any) {
-        console.error("[RootBoundary] Fatal:", error, errorInfo);
+        reportError('crash', error, { boundary: 'RootErrorBoundary', hasComponentStack: Boolean(errorInfo?.componentStack) });
         SplashScreen.hideAsync().catch(() => {});
     }
     render() {
@@ -68,6 +70,7 @@ class ErrorBoundary extends React.Component<
 
 function NavigatorContent() {
     useCallMonitor();
+    useOfflineSync();
     return (
         <Stack
             screenOptions={{
@@ -117,7 +120,7 @@ export default function RootLayout() {
         const ErrorUtils = (global as any).ErrorUtils;
         const previousHandler = ErrorUtils.getGlobalHandler?.();
         ErrorUtils.setGlobalHandler((error: any, isFatal: boolean) => {
-          console.error('[GlobalError] Uncaught error:', error);
+          reportError('crash', error, { globalHandler: true, isFatal: Boolean(isFatal) });
           SplashScreen.hideAsync().catch(() => {});
           if (previousHandler) previousHandler(error, isFatal);
         });

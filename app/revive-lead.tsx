@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     TextInput, ActivityIndicator, Alert, StatusBar
@@ -10,6 +10,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { getLeadById, updateLead } from "@/services/leads.service";
 import { addActivity } from "@/services/activities.service";
+import { createIdempotencyKey } from "@/services/offlineQueue.service";
 import { updateLeadStage } from "@/services/stageEngine.service";
 
 export default function ReviveLeadScreen() {
@@ -24,6 +25,7 @@ export default function ReviveLeadScreen() {
     const [saving, setSaving] = useState(false);
     const [step, setStep] = useState(1);
     const [lead, setLead] = useState<any>(null);
+    const reviveActivityKeyRef = useRef<string | null>(null);
 
     const [formData, setFormData] = useState({
         description: "",
@@ -109,7 +111,11 @@ export default function ReviveLeadScreen() {
                     direction: "Outgoing Call",
                 }
             };
-            await addActivity(activityPayload);
+            if (!reviveActivityKeyRef.current) {
+                reviveActivityKeyRef.current = createIdempotencyKey('revive_act');
+            }
+            await addActivity(activityPayload, { idempotencyKey: reviveActivityKeyRef.current });
+            reviveActivityKeyRef.current = null;
             await updateLeadStage(id, "Prospect", {
                 activityType: "Call",
                 outcome: "Interested",

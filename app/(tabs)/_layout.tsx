@@ -4,8 +4,8 @@ import { useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useDepartment } from "@/context/DepartmentContext";
 import { useTheme } from "@/context/ThemeContext";
-import { useAuth } from "@/context/AuthContext";
-import { isTabAllowed } from "@/services/rbac";
+import { usePermissions } from "@/hooks/usePermissions";
+import { JarvisOrb } from "@/components/jarvis/JarvisOrb";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -152,7 +152,7 @@ function CustomTabBar({ state, descriptors, navigation, activeColor }: any) {
 export default function TabsLayout() {
     const { config } = useDepartment();
     const { theme } = useTheme();
-    const { capabilities, appMode } = useAuth();
+    const { canAccessTab } = usePermissions();
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.background }}>
@@ -162,19 +162,16 @@ export default function TabsLayout() {
                     headerShown: false,
                 }}
             >
-                {TABS_CONFIG.map((tab) => {
-                    const allowed = isTabAllowed(tab.name, capabilities, appMode);
-                    return (
-                        <Tabs.Screen
-                            key={tab.name}
-                            name={tab.name}
-                            options={{
-                                title: tab.label,
-                                href: allowed ? undefined : null,
-                            }}
-                        />
-                    );
-                })}
+                {TABS_CONFIG.map(tab => (
+                    <Tabs.Screen
+                        key={tab.name}
+                        name={tab.name}
+                        options={{
+                            title: tab.label,
+                            href: canAccessTab(tab.name) ? undefined : null,
+                        }}
+                    />
+                ))}
                 <Tabs.Screen
                     name="more"
                     options={{
@@ -188,6 +185,8 @@ export default function TabsLayout() {
                     }}
                 />
             </Tabs>
+            {/* 🤖 JARVIS Enterprise Voice Operating System Mobile Orb */}
+            <JarvisOrb />
         </View>
     );
 }

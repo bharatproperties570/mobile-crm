@@ -14,6 +14,8 @@ import { getProjects, getProjectById, updateProject } from "@/services/projects.
 import { getLeadById, updateLead } from "@/services/leads.service";
 import { getDealById } from "@/services/deals.service";
 import api from "@/services/api";
+import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
+import { isVideoMediaAsset, VIDEO_UPLOAD_UNAVAILABLE_MESSAGE } from "@/utils/mediaValidation";
 
 export default function AddDocumentScreen() {
     const router = useRouter();
@@ -35,6 +37,8 @@ export default function AddDocumentScreen() {
 
     const [docNumber, setDocNumber] = useState("");
     const [selectedFile, setSelectedFile] = useState<DocumentPicker.DocumentPickerResult | null>(null);
+    const [recoverableDocumentIds, setRecoverableDocumentIds] = useState<string[]>([]);
+    const [uploadStatusMessage, setUploadStatusMessage] = useState<string | null>(null);
 
     // Inventory Linking State (For Contacts)
     const [linkToInventory, setLinkToInventory] = useState(false);
@@ -167,108 +171,52 @@ export default function AddDocumentScreen() {
     const pickDocument = async () => {
         try {
             const result = await DocumentPicker.getDocumentAsync({
-                type: ["application/pdf", "image/*"],
+                type: mode === "upload" ? ["image/*"] : ["application/pdf", "image/*"],
                 copyToCacheDirectory: true
             });
-            if (!result.canceled) setSelectedFile(result);
+            if (!result.canceled) {
+                const pickedAsset = result.assets?.[0];
+                if (pickedAsset && isVideoMediaAsset(pickedAsset)) {
+                    Alert.alert("Video Not Supported", VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+                    return;
+                }
+                setSelectedFile(result);
+            }
         } catch (err) {
             console.error("Picker error:", err);
         }
     };
 
-    const uploadFile = async (fileResult: any, options: any = {}) => {
-        const formData = new FormData();
-        const asset = fileResult.assets?.[0];
-
-        if (!asset) {
-            console.error("[AddDocument] No asset found in file picker result", fileResult);
-            throw new Error("No file selected or file access denied");
-        }
-
-        console.log(`[AddDocument] Preparing upload for: ${asset.name} (${asset.mimeType})`);
-
-        if (Platform.OS === 'web') {
-            const nativeFile = (asset as any).file;
-            if (nativeFile) {
-                formData.append('file', nativeFile);
-            } else {
-                try {
-                    const response = await fetch(asset.uri);
-                    const blob = await response.blob();
-                    formData.append('file', blob, asset.name || `upload_${Date.now()}`);
-                } catch (err) {
-                    console.error("[AddDocument] Web Blob Fetch failed:", err);
-                    formData.append('file', {
-                        uri: asset.uri,
-                        name: asset.name,
-                        type: asset.mimeType || 'application/octet-stream'
-                    } as any);
-                }
-            }
-        } else {
-            // On Native (iOS/Android)
-            const fileToUpload = {
-                uri: asset.uri,
-                name: asset.name || `upload_${Date.now()}`,
-                type: asset.mimeType || "application/octet-stream"
-            };
-            formData.append("file", fileToUpload as any);
-        }
-
-        if (options.entityType) formData.append("entityType", String(options.entityType));
-        if (options.entityName) formData.append("entityName", String(options.entityName));
-        if (options.docCategory) formData.append("docCategory", String(options.docCategory));
-        if (options.docType) formData.append("docType", String(options.docType));
-
-        console.log(`[AddDocument] Dispatching FormData upload...`);
-        
-        // IMPORTANT: In React Native, do NOT manually set the Content-Type header for FormData
-        // because it needs to automatically include the boundary string.
-        const res = await api.post("/upload", formData, {
-            headers: {
-                'Accept': 'application/json',
-                // 'Content-Type': 'multipart/form-data', // REMOVED: Let boundary be set automatically
-            },
-            transformRequest: (data) => data, 
-        });
-        return res.data;
-    };
-
-    const handleSave = async () => {
+        const handleSave = async () => {
         if (saving) return;
         if (!id) return Alert.alert("Error", "Entity ID is missing. Please go back and try again.");
         if (!selectedCategory) return Alert.alert("Error", "Select Document Category");
         if (!selectedType) return Alert.alert("Error", "Select Document Type");
         if (!docNumber) return Alert.alert("Error", "Provide Document Number");
         if (!selectedFile || selectedFile.canceled) return Alert.alert("Error", "Select a file");
+        const chosenAsset = selectedFile.assets?.[0];
+        if (!chosenAsset || isVideoMediaAsset(chosenAsset)) {
+            return Alert.alert("Video Not Supported", VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+        }
 
         console.log(`[AddDocument] Starting save for ${type} ID: ${id}`);
         setSaving(true);
-        try {
-            let fileUrl = "";
-            const uploadRes = await uploadFile(selectedFile, {
-                entityType: type,
-                entityName: entityName,
-                docCategory: selectedCategory.lookup_value,
-                docType: selectedType.lookup_value
-            });
-            
-            console.log("[AddDocument] Upload Response:", uploadRes?.success);
-            if (uploadRes.success) {
-                fileUrl = uploadRes.url;
-            } else {
-                throw new Error(uploadRes.error || "Upload failed");
-            }
+        setUploadStatusMessage(null);
 
-            const newDoc = {
+        let createdDocumentId: string | null = null;
+        let uploadSucceeded = false;
+        let failureMessage = "";
+        let isMaintenanceLock = false;
+
+        try {
+            const asset = selectedFile.assets[0];
+            
+            const metadata = {
                 documentCategory: selectedCategory._id,
-                documentName: selectedCategory._id,
+                documentName: selectedCategory.lookup_value,
                 documentType: selectedType._id,
                 documentNo: docNumber,
                 documentNumber: docNumber,
-                documentPicture: fileUrl,
-                url: fileUrl,
-                file: fileUrl,
                 name: selectedCategory.lookup_value,
                 type: selectedType.lookup_value,
                 projectName: type === "Contact" ? (linkToInventory ? (selectedProject?.name || "") : "") : (entityData?.projectName || ""),
@@ -278,57 +226,123 @@ export default function AddDocumentScreen() {
                 linkedContactMobile: selectedContact?.mobile || ""
             };
 
-            const updatedDocs = [...existingDocs, newDoc];
-            console.log("[AddDocument] Updating entity with new document count:", updatedDocs.length);
+            // Step 1: Create Document
+            const createRes = await createDocument({
+                entityType: type as any,
+                entityId: id,
+                metadata
+            });
 
-            const isMedia = selectedCategory.lookup_value === "Media" || mode === "upload";
-            const isImage = isMedia && (selectedType.lookup_value === "Images" || selectedType.lookup_value === "Image");
-            const isVideo = isMedia && (selectedType.lookup_value === "Videos" || selectedType.lookup_value === "Video");
-
-            if (type === "Inventory" && (isImage || isVideo)) {
-                const mediaItem = isImage ? {
-                    title: docNumber || selectedFile.assets[0].name || "Image",
-                    category: "Main",
-                    url: fileUrl
-                } : {
-                    title: docNumber || selectedFile.assets[0].name || "Video",
-                    type: "Upload",
-                    url: fileUrl
-                };
-
-                const currentImages = entityData.inventoryImages || [];
-                const currentVideos = entityData.inventoryVideos || [];
-
-                if (isImage) {
-                    await updateInventory(id, { inventoryImages: [...currentImages, mediaItem] });
-                } else {
-                    await updateInventory(id, { inventoryVideos: [...currentVideos, mediaItem] });
-                }
-            } else if (type === "Contact") {
-                await updateContact(id, { documents: updatedDocs });
-            } else if (type === "Lead") {
-                await updateLead(id, { documents: updatedDocs });
-            } else if (type === "Deal") {
-                await api.put(`/deals/${id}`, { documents: updatedDocs });
-            } else if (type === "Project") {
-                await updateProject(id, { projectDocuments: updatedDocs });
-            } else {
-                await updateInventory(id, { inventoryDocuments: updatedDocs });
+            if (createRes?.error || !createRes?.data?.document?.documentId) {
+                failureMessage = createRes?.backendMessage || createRes?.error || "Failed to create document metadata";
+                isMaintenanceLock =
+                    createRes?.httpStatus === 503 &&
+                    (createRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                        failureMessage.toLowerCase().includes('maintenance'));
+                setUploadStatusMessage(failureMessage);
+                Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Error", failureMessage);
+                return;
             }
 
+            createdDocumentId = createRes.data.document.documentId;
+
+            // Step 2: Upload File
+            const formData = new FormData();
+            
+            if (Platform.OS === 'web') {
+                const nativeFile = (asset as any).file;
+                if (nativeFile) {
+                    formData.append('file', nativeFile);
+                } else {
+                    try {
+                        const response = await fetch(asset.uri);
+                        const blob = await response.blob();
+                        formData.append('file', blob, asset.name || `upload_${Date.now()}`);
+                    } catch (err) {
+                        formData.append('file', {
+                            uri: asset.uri,
+                            name: asset.name,
+                            type: asset.mimeType || 'application/octet-stream'
+                        } as any);
+                    }
+                }
+            } else {
+                formData.append("file", {
+                    uri: asset.uri,
+                    name: asset.name || `upload_${Date.now()}`,
+                    type: asset.mimeType || "application/octet-stream"
+                } as any);
+            }
+
+            const uploadRes = await uploadContent(createdDocumentId, formData);
+            if (!uploadRes || uploadRes.error) {
+                failureMessage = uploadRes?.backendMessage || uploadRes?.error || "File upload failed";
+                isMaintenanceLock =
+                    uploadRes?.httpStatus === 503 &&
+                    (uploadRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                        failureMessage.toLowerCase().includes('maintenance'));
+            } else {
+                uploadSucceeded = true;
+            }
+        } catch (error: any) {
+            console.error("[AddDocument] Save error:", error);
+            isMaintenanceLock =
+                error?.response?.status === 503 &&
+                (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                    error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            failureMessage = isMaintenanceLock
+                ? (error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.")
+                : (error?.response?.data?.error || error?.response?.data?.message || error?.message || "Failed to add document");
+        } finally {
+            setSaving(false);
+        }
+
+        if (uploadSucceeded) {
             console.log("[AddDocument] Save successful");
-            Alert.alert("Success", "Document saved successfully", [
+            Alert.alert("Success", "Document uploaded successfully", [
                 { text: "OK", onPress: () => {
                     if (router.canGoBack()) router.back();
                     else router.replace("/(tabs)");
                 }}
             ]);
-        } catch (error: any) {
-            console.error("[AddDocument] Save error:", error);
-            const errorMsg = error.response?.data?.error || error.message || "Failed to add document";
-            Alert.alert("Error", errorMsg);
-        } finally {
-            setSaving(false);
+            return;
+        }
+
+        // Byte upload failed after metadata creation: attempt cleanup via documented DELETE /documents/:documentId
+        if (createdDocumentId) {
+            let cleanupSucceeded = false;
+            let cleanupErrorDetail = "";
+            try {
+                const cleanupRes = await deleteDocument(createdDocumentId);
+                if (cleanupRes && !cleanupRes.error) {
+                    cleanupSucceeded = true;
+                } else {
+                    cleanupErrorDetail = cleanupRes?.backendMessage || cleanupRes?.error || "Cleanup request failed";
+                    console.warn("[AddDocument] Orphaned metadata cleanup failed:", createdDocumentId, cleanupErrorDetail);
+                }
+            } catch (cleanupErr: any) {
+                cleanupErrorDetail = cleanupErr?.message || "Cleanup request failed";
+                console.warn("[AddDocument] Orphaned metadata cleanup threw:", createdDocumentId, cleanupErrorDetail);
+            }
+
+            if (cleanupSucceeded) {
+                const statusMsg = `${failureMessage || "File upload failed."} Temporary document metadata was cleaned up.`;
+                setUploadStatusMessage(statusMsg);
+                Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Upload Failed", statusMsg);
+            } else {
+                setRecoverableDocumentIds((prev) =>
+                    prev.includes(createdDocumentId!) ? prev : [...prev, createdDocumentId!]
+                );
+                const statusMsg = `${failureMessage || "File upload failed."} Incomplete metadata could not be removed automatically and requires recovery (${createdDocumentId}).${cleanupErrorDetail ? ` ${cleanupErrorDetail}` : ""}`;
+                setUploadStatusMessage(statusMsg);
+                Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Upload Failed", statusMsg);
+            }
+            return;
+        }
+
+        if (failureMessage) {
+            setUploadStatusMessage(failureMessage);
+            Alert.alert(isMaintenanceLock ? "Maintenance Mode" : "Error", failureMessage);
         }
     };
 
@@ -485,6 +499,22 @@ export default function AddDocumentScreen() {
                     </TouchableOpacity>
                 </View>
 
+                {(uploadStatusMessage || recoverableDocumentIds.length > 0) && (
+                    <View style={styles.recoveryBanner}>
+                        <Ionicons name="warning-outline" size={18} color="#B45309" />
+                        <View style={{ flex: 1, gap: 4 }}>
+                            {uploadStatusMessage ? (
+                                <Text style={styles.recoveryText}>{uploadStatusMessage}</Text>
+                            ) : null}
+                            {recoverableDocumentIds.length > 0 ? (
+                                <Text style={styles.recoveryIdText}>
+                                    Incomplete record ID(s): {recoverableDocumentIds.join(', ')}
+                                </Text>
+                            ) : null}
+                        </View>
+                    </View>
+                )}
+
                 {saving && <ActivityIndicator size="small" color={theme.primary} style={{ marginTop: 20 }} />}
             </ScrollView>
 
@@ -547,6 +577,9 @@ const styles = StyleSheet.create({
     inventoryBox: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 18 },
     uploadBtn: { height: 80, borderWidth: 2, borderRadius: 12, justifyContent: "center", alignItems: "center", gap: 8 },
     uploadText: { fontSize: 14, fontWeight: "600" },
+    recoveryBanner: { flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: "#FCD34D", backgroundColor: "#FFFBEB", marginTop: 4 },
+    recoveryText: { fontSize: 12, color: "#92400E", fontWeight: "600" },
+    recoveryIdText: { fontSize: 11, color: "#78350F", fontWeight: "700" },
     modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
     modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "80%" },
     modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 20 },

@@ -1,24 +1,110 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect } from "react";
 import { useRouter, useSegments, useRootNavigationState } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { storage } from "@/services/storage";
 import api, { set401Callback } from "@/services/api";
+import { clearOfflineQueue } from "@/services/offlineQueue.service";
+import jarvisService from "@/services/jarvis.service";
+import CallSyncService from "@/services/CallSyncService";
 import * as SplashScreen from "expo-splash-screen";
-import {
-    AppMode,
-    MobileCapabilities,
-    MobileModuleKey,
-    RentalFieldKey,
-    resolveEffectiveAppMode,
-    resolveEffectiveCapabilities,
-    hasModuleAccess as checkModuleAccess,
-    hasRentalFieldAccess as checkRentalFieldAccess,
-    canUseFieldMode,
-    canUseClassicMode,
-} from "@/services/rbac";
-import { subscribeOutboxNetworkReplay } from "@/services/offlineOutbox.service";
 
-const APP_MODE_STORAGE_KEY = "@mobile_workspace_mode_v1";
+export interface RefreshSessionUserResult {
+    success: boolean;
+    error?: string;
+    status?: number;
+}
+
+export const USER_CACHE_KEY_PREFIXES = [
+    "@cache_",
+    "@offline_cache_",
+    "@contacts_list_",
+    "@projects_list_",
+] as const;
+
+export interface CacheCleanupResult {
+    success: boolean;
+    removedKeys: string[];
+    error?: string;
+}
+
+export function isUserCacheStorageKey(key: string, includeOfflineQueues = false): boolean {
+    if (typeof key !== "string" || !key) return false;
+    if (USER_CACHE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        return true;
+    }
+    if (
+        includeOfflineQueues &&
+        (key === "@offline_mutation_queue" || key === "@jarvis_offline_queue")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Enumerates and removes user-scoped AsyncStorage cache keys (and optional offline queues).
+ * Reports exact cleanup success/failure instead of swallowing storage errors silently.
+ */
+export async function clearUserAsyncCaches(
+    includeOfflineQueues = false
+): Promise<CacheCleanupResult> {
+    const errors: string[] = [];
+    let removedKeys: string[] = [];
+
+    if (includeOfflineQueues) {
+        const queueResults = await Promise.allSettled([
+            clearOfflineQueue(),
+            jarvisService.clearOfflineQueue(),
+        ]);
+        for (const res of queueResults) {
+            if (res.status === "rejected") {
+                errors.push(
+                    res.reason instanceof Error
+                        ? res.reason.message
+                        : "Failed to clear offline queue"
+                );
+            }
+        }
+    }
+
+    let cacheKeys: string[] = [];
+    try {
+        const keys = await AsyncStorage.getAllKeys();
+        if (!Array.isArray(keys)) {
+            throw new Error("AsyncStorage.getAllKeys returned an invalid key list");
+        }
+        cacheKeys = keys.filter((k) =>
+            isUserCacheStorageKey(k, includeOfflineQueues)
+        );
+    } catch (err: any) {
+        errors.push(err?.message || "Failed to enumerate AsyncStorage cache keys");
+        cacheKeys = [];
+    }
+
+    if (cacheKeys.length > 0) {
+        try {
+            await AsyncStorage.multiRemove(cacheKeys);
+            removedKeys = cacheKeys;
+        } catch (err: any) {
+            errors.push(err?.message || "Failed to remove AsyncStorage cache keys");
+            removedKeys = [];
+        }
+    }
+
+    if (errors.length > 0) {
+        console.warn(`[AuthContext] Cache cleanup incomplete (${errors.length} error(s))`);
+        return {
+            success: false,
+            removedKeys,
+            error: errors.join("; "),
+        };
+    }
+
+    return {
+        success: true,
+        removedKeys,
+    };
+}
 
 interface AuthContextType {
     token: string | null;
@@ -26,19 +112,11 @@ interface AuthContextType {
     user: any | null;
     isAuthenticated: boolean;
     loading: boolean;
-    isAdmin: boolean;
-    capabilities: MobileCapabilities;
-    preferredAppMode: AppMode;
-    appMode: AppMode;
-    canSwitchToField: boolean;
-    canSwitchToClassic: boolean;
-    setAppMode: (mode: AppMode) => Promise<void>;
-    hasModuleAccess: (moduleKey: MobileModuleKey) => boolean;
-    hasRentalFieldAccess: (fieldKey: RentalFieldKey) => boolean;
-    refreshSessionUser: () => Promise<any | null>;
+    lastCacheCleanup: CacheCleanupResult | null;
     login: (token: string, refreshToken: string, user: any) => Promise<void>;
-    logout: () => Promise<void>;
+    logout: (skipServerRevoke?: boolean) => Promise<CacheCleanupResult>;
     checkAuth: () => Promise<void>;
+    refreshSessionUser: () => Promise<RefreshSessionUserResult>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -47,49 +125,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [token, setToken] = useState<string | null>(null);
     const [refreshToken, setRefreshToken] = useState<string | null>(null);
     const [user, setUser] = useState<any | null>(null);
-    const [preferredAppMode, setPreferredAppMode] = useState<AppMode>("both");
 
     // loading=true on mount — prevents redirect engine from firing before auth check
     const [loading, setLoading] = useState(true);
-
-    const capabilities = useMemo(() => resolveEffectiveCapabilities(user), [user]);
-    const isAdmin = capabilities.isAdmin;
-    const canSwitchToField = useMemo(() => canUseFieldMode(capabilities), [capabilities]);
-    const canSwitchToClassic = useMemo(() => canUseClassicMode(capabilities), [capabilities]);
-    const appMode = useMemo(
-        () => resolveEffectiveAppMode(preferredAppMode, capabilities),
-        [preferredAppMode, capabilities]
-    );
-
-    const refreshSessionUser = useCallback(async () => {
-        try {
-            const res = await api.get("/auth/me");
-            const freshUser = res.data?.user || res.data?.data;
-            if (freshUser) {
-                setUser(freshUser);
-                await storage.setItem("userData", JSON.stringify(freshUser));
-                return freshUser;
-            }
-        } catch (err) {
-            console.warn("[AuthContext] /auth/me capability sync failed (using cached user):", (err as any)?.message);
-        }
-        return null;
-    }, []);
-
-    const setAppMode = useCallback(async (mode: AppMode) => {
-        setPreferredAppMode(mode);
-        await storage.setItem(APP_MODE_STORAGE_KEY, mode);
-    }, []);
-
-    const hasModuleAccess = useCallback(
-        (moduleKey: MobileModuleKey) => checkModuleAccess(capabilities, moduleKey),
-        [capabilities]
-    );
-
-    const hasRentalFieldAccess = useCallback(
-        (fieldKey: RentalFieldKey) => checkRentalFieldAccess(capabilities, fieldKey),
-        [capabilities]
-    );
+    const [lastCacheCleanup, setLastCacheCleanup] = useState<CacheCleanupResult | null>(null);
 
     const router = useRouter();
     const rootNavigationState = useRootNavigationState();
@@ -107,6 +146,63 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // block. This guarantees the splash ONLY hides after auth state is resolved,
     // meaning the correct destination screen is rendered BEFORE the splash goes away.
     // This eliminates the white flash window entirely.
+    const refreshSessionUser = async (): Promise<RefreshSessionUserResult> => {
+        try {
+            const res = await api.get("/auth/me", { timeout: 10000 });
+            const httpStatus = res?.status;
+            if (typeof httpStatus === "number" && (httpStatus < 200 || httpStatus >= 300)) {
+                return {
+                    success: false,
+                    status: httpStatus,
+                    error: "Unable to refresh role permissions from server.",
+                };
+            }
+            if (!res?.data || typeof res.data !== "object" || res.data.success === false) {
+                return {
+                    success: false,
+                    status: httpStatus,
+                    error: "Server returned an invalid permissions response.",
+                };
+            }
+            const freshUser = res.data.user;
+            const hasValidUserObject =
+                Boolean(freshUser) &&
+                typeof freshUser === "object" &&
+                !Array.isArray(freshUser) &&
+                Boolean(freshUser._id || freshUser.id);
+            if (!hasValidUserObject) {
+                return {
+                    success: false,
+                    status: httpStatus,
+                    error: "Server response did not include a valid user profile.",
+                };
+            }
+            setUser(freshUser);
+            await storage.setItem("userData", JSON.stringify(freshUser));
+            const freshId = freshUser._id || freshUser.id ? String(freshUser._id || freshUser.id) : null;
+            if (freshId) {
+                CallSyncService.setActiveUserId(freshId);
+            }
+            return { success: true, status: httpStatus };
+        } catch (err: any) {
+            // 401 is handled globally by api interceptor (do not duplicate logout here)
+            const status = err?.response?.status;
+            if (status !== 401) {
+                console.warn("[AuthContext] Background /auth/me refresh skipped");
+                return {
+                    success: false,
+                    status,
+                    error: "Unable to refresh role permissions. Please check your connection and try again.",
+                };
+            }
+            return {
+                success: false,
+                status: 401,
+                error: "Session expired. Please sign in again.",
+            };
+        }
+    };
+
     const checkAuth = async () => {
         setLoading(true);
         console.log("[AuthContext] Starting auth check...");
@@ -124,31 +220,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, 8000);
 
         try {
-            const [savedToken, savedRefreshToken, savedUser, savedMode] = await Promise.all([
+            const [savedToken, savedRefreshToken, savedUser] = await Promise.all([
                 storage.getItem("authToken"),
                 storage.getItem("refreshToken"),
                 storage.getItem("userData"),
-                storage.getItem(APP_MODE_STORAGE_KEY),
             ]);
-
-            if (savedMode === "classic" || savedMode === "field" || savedMode === "both") {
-                setPreferredAppMode(savedMode);
-            }
 
             if (savedToken) {
                 console.log("[AuthContext] ✅ Token found — restoring session");
                 setToken(savedToken);
                 setRefreshToken(savedRefreshToken);
+                let restoredUserId: string | null = null;
                 if (savedUser) {
                     try {
-                        setUser(JSON.parse(savedUser));
+                        const parsed = JSON.parse(savedUser);
+                        setUser(parsed);
+                        restoredUserId = parsed?._id || parsed?.id ? String(parsed._id || parsed.id) : null;
                     } catch {
                         console.warn("[AuthContext] userData parse failed — ignoring cached user");
                     }
                 }
-                // Refresh latest role / User Management RBAC capabilities in background
+                if (restoredUserId) {
+                    CallSyncService.setActiveUserId(restoredUserId);
+                }
+                // Refresh authoritative RBAC/user state from backend in background
                 refreshSessionUser().catch(() => {});
             } else {
+                CallSyncService.invalidateSession();
+                CallSyncService.setActiveUserId(null);
                 console.log("[AuthContext] No token — user must log in");
             }
         } catch (error) {
@@ -176,7 +275,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (set401Callback) {
             set401Callback(async () => {
                 console.warn("[AuthContext] 401 detected → logout");
-                await logout();
+                await logout(true);
             });
         }
         checkAuth();
@@ -197,7 +296,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         // In production on Android, imperative routing during mount can cause black screens.
         // A short timeout ensures the navigation container is fully settled.
-        setTimeout(() => {
+        const redirectTimer = setTimeout(() => {
             if (!token) {
                 if (!inAuthGroup) {
                     console.log("[AuthContext] Redirect → /(auth)/login");
@@ -210,12 +309,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }
             }
         }, 50);
+
+        return () => clearTimeout(redirectTimer);
     }, [token, loading, rootNavigationState?.key, segments]);
     // NOTE: Intentionally NOT including `segments` in deps — it causes loop
     // when navigating. token+loading is the correct minimal dependency set.
 
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
+        // Abort any in-flight call sync immediately before reading or mutating credentials
+        CallSyncService.invalidateSession();
+        CallSyncService.setActiveUserId(null);
+
+        let switchedAccount = false;
+        let priorId: string | null = user?._id || user?.id || null;
+        try {
+            const priorRaw = await storage.getItem("userData");
+            if (priorRaw) {
+                const priorUser = JSON.parse(priorRaw);
+                priorId = priorUser?._id || priorUser?.id || priorId;
+            }
+        } catch {}
+
+        const nextId = userData?._id || userData?.id;
+        if (priorId && nextId && String(priorId) !== String(nextId)) {
+            switchedAccount = true;
+        }
+
+        // Purge prior AsyncStorage API/UI caches on login (and offline queues + prior call-sync cursor when switching accounts)
+        const cleanupResult = await clearUserAsyncCaches(switchedAccount);
+        setLastCacheCleanup(cleanupResult);
+        if (switchedAccount && priorId) {
+            await CallSyncService.clearSyncCursor(priorId);
+        } else {
+            await CallSyncService.retireLegacyGlobalCursor();
+        }
+
+        const nextUserId = nextId ? String(nextId) : null;
+
         setToken(newToken);
         setRefreshToken(newRefreshToken);
         setUser(userData);
@@ -224,34 +355,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             storage.setItem("refreshToken", newRefreshToken),
             storage.setItem("userData", JSON.stringify(userData)),
         ]);
+        CallSyncService.setActiveUserId(nextUserId);
     };
 
-    const logout = async () => {
-        setToken(null);
-        setRefreshToken(null);
-        setUser(null);
-        await Promise.all([
-            storage.deleteItem("authToken"),
-            storage.deleteItem("refreshToken"),
-            storage.deleteItem("userData"),
-        ]);
-        // Clear all caches
+    const logout = async (skipServerRevoke = false): Promise<CacheCleanupResult> => {
+        // Immediately cancel any in-flight sync and block new syncs during logout transition
+        CallSyncService.setLogoutInProgress(true);
+
+        const currentToken = token;
+        const currentRefresh = refreshToken;
+        const priorUserId = user?._id || user?.id || null;
+
         try {
-            const keys = await AsyncStorage.getAllKeys();
-            const cacheKeys = keys.filter(
-                (k) => k.startsWith("@cache_") || k.startsWith("@offline_cache_")
-            );
-            if (cacheKeys.length > 0) await AsyncStorage.multiRemove(cacheKeys);
-        } catch {}
-    };
+            if (!skipServerRevoke && currentToken) {
+                try {
+                    await api.post(
+                        "/auth/logout",
+                        { refreshToken: currentRefresh },
+                        { timeout: 3000 }
+                    );
+                } catch {
+                    // Best-effort server token revocation; proceed with local cleanup
+                }
+            }
 
-    useEffect(() => {
-        if (!token) return;
-        const unsubscribe = subscribeOutboxNetworkReplay(api, (res) => {
-            console.log(`[OfflineOutbox] Replayed: synced=${res.synced}, conflicts=${res.conflicts}, remaining=${res.remaining}`);
-        });
-        return () => unsubscribe();
-    }, [token]);
+            await CallSyncService.clearSyncCursor(priorUserId);
+            setToken(null);
+            setRefreshToken(null);
+            setUser(null);
+            await Promise.all([
+                storage.deleteItem("authToken"),
+                storage.deleteItem("refreshToken"),
+                storage.deleteItem("userData"),
+            ]);
+            // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
+            const cleanupResult = await clearUserAsyncCaches(true);
+            setLastCacheCleanup(cleanupResult);
+            return cleanupResult;
+        } finally {
+            CallSyncService.setLogoutInProgress(false);
+        }
+    };
 
     return (
         <AuthContext.Provider
@@ -261,19 +405,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 user,
                 isAuthenticated: !!token,
                 loading,
-                isAdmin,
-                capabilities,
-                preferredAppMode,
-                appMode,
-                canSwitchToField,
-                canSwitchToClassic,
-                setAppMode,
-                hasModuleAccess,
-                hasRentalFieldAccess,
-                refreshSessionUser,
+                lastCacheCleanup,
                 login,
                 logout,
                 checkAuth,
+                refreshSessionUser,
             }}
         >
             {children}

@@ -278,7 +278,8 @@ export default function ProjectsScreen() {
                 }
             }
             
-            setHasMore(pageNum < (result.data.totalPages || 1) && newRecords.length > 0);
+            const totalPages = (result as any)?.totalPages || (result as any)?.pagination?.totalPages || 1;
+            setHasMore(pageNum < totalPages && newRecords.length > 0);
             setPage(pageNum);
         } else if (result.error) {
             console.error("[Projects] Fetch error:", result.error);
@@ -397,7 +398,6 @@ export default function ProjectsScreen() {
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                    ListHeaderComponent={renderHeader()}
                     ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
                     ListEmptyComponent={
                         <View style={styles.empty}>

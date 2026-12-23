@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
     View,
     Text,
@@ -26,6 +26,7 @@ import { getProjects, type Project } from "@/services/projects.service";
 import { getCompanyById } from "@/services/companies.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
+import { createIdempotencyKey, enqueueOfflineMutation } from "@/services/offlineQueue.service";
 import api from "@/services/api";
 import { useUsers } from "@/context/UserContext";
 import { useAuth } from "@/context/AuthContext";
@@ -121,6 +122,7 @@ export default function AddActivityScreen() {
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const activeIdempotencyKeyRef = useRef<string | null>(null);
 
     // Core Form State
     const [formData, setFormData] = useState({
@@ -374,21 +376,64 @@ export default function AddActivityScreen() {
                 }
             };
 
-            console.log("[AddActivity] Dispatching payload:", JSON.stringify(payload, null, 2));
-            const res = await safeApiCallSingle(() => addActivity(payload));
+            if (__DEV__) {
+                console.log('[AddActivity] Dispatching activity type:', payload.type);
+            }
+            if (!activeIdempotencyKeyRef.current) {
+                activeIdempotencyKeyRef.current = createIdempotencyKey('act');
+            }
+            const idempotencyKey = activeIdempotencyKeyRef.current;
+            const res = await safeApiCallSingle(() => addActivity(payload, { idempotencyKey }));
 
             if (!res.error) {
+                activeIdempotencyKeyRef.current = null;
                 // Global Sync Dispatch
                 const { emitSyncEvent, SyncEvents } = require("@/utils/sync-events");
                 const activityId = (res.data as any)?.data?._id || (res.data as any)?._id;
                 emitSyncEvent(SyncEvents.ACTIVITY_COMPLETED, { id: activityId, entityId: selectedEntity.id });
                 emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: selectedEntity.id });
 
-                if (router.canGoBack()) {
-                    router.back();
+                const navigateAfterSave = () => {
+                    if (router.canGoBack()) {
+                        router.back();
+                    } else {
+                        router.replace("/(tabs)/activities");
+                    }
+                };
+
+                if (res.partial && res.activityCommitted) {
+                    Alert.alert(
+                        "Activity Saved",
+                        "Your activity was saved on the server, though background notifications were deferred.",
+                        [{ text: "OK", onPress: navigateAfterSave }]
+                    );
                 } else {
-                    router.replace("/(tabs)/activities");
+                    navigateAfterSave();
                 }
+            } else if (!res.httpStatus) {
+                await enqueueOfflineMutation({
+                    method: 'POST',
+                    url: '/activities',
+                    payload,
+                    idempotencyKey,
+                    actionType: 'CREATE_ACTIVITY',
+                    entityLabel: payload.subject || 'Activity',
+                });
+                activeIdempotencyKeyRef.current = null;
+                Alert.alert(
+                    "Saved Offline",
+                    "No network connection. Your activity has been safely queued and will sync automatically when online.",
+                    [{
+                        text: "OK",
+                        onPress: () => {
+                            if (router.canGoBack()) {
+                                router.back();
+                            } else {
+                                router.replace("/(tabs)/activities");
+                            }
+                        }
+                    }]
+                );
             } else {
                 Alert.alert("Save Failed", res.error || "The server rejected the activity record. Please check your inputs.");
             }

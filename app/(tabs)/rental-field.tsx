@@ -7,26 +7,27 @@ import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-import api from '@/services/api';
+import { usePermissions } from '@/hooks/usePermissions';
 import { getFieldCommandSummary, MobileFieldSummaryPayload } from '@/services/rentalField.service';
 import {
-    clearConflictOutboxItems,
-    flushOfflineOutbox,
-    getOutboxItems,
-    OfflineOutboxItem,
-} from '@/services/offlineOutbox.service';
+    clearConflictOfflineMutations,
+    flushOfflineQueue,
+    getOfflineQueue,
+    QueuedMutation,
+} from '@/services/offlineQueue.service';
 import { RentalAccessGuard } from '@/components/RentalAccessGuard';
 
 export default function RentalFieldWorkspaceScreen() {
     const router = useRouter();
     const { theme } = useTheme();
-    const { user, isAdmin, appMode, hasRentalFieldAccess } = useAuth();
+    const { user } = useAuth();
+    const { isAdmin, hasRentalCapability } = usePermissions();
 
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [syncing, setSyncing] = useState(false);
     const [summary, setSummary] = useState<MobileFieldSummaryPayload | null>(null);
-    const [outbox, setOutbox] = useState<OfflineOutboxItem[]>([]);
+    const [outbox, setOutbox] = useState<QueuedMutation[]>([]);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     const loadData = useCallback(async () => {
@@ -34,13 +35,13 @@ export default function RentalFieldWorkspaceScreen() {
             setErrorMsg(null);
             const [res, queue] = await Promise.all([
                 getFieldCommandSummary(),
-                getOutboxItems(),
+                getOfflineQueue(),
             ]);
             setSummary(res);
             setOutbox(queue);
         } catch (err: any) {
             setErrorMsg(err?.response?.data?.message || err?.message || 'Unable to load Rental Field summary');
-            const queue = await getOutboxItems().catch(() => []);
+            const queue = await getOfflineQueue().catch(() => []);
             setOutbox(queue);
         } finally {
             setLoading(false);
@@ -57,7 +58,7 @@ export default function RentalFieldWorkspaceScreen() {
     const handleSyncQueue = async () => {
         setSyncing(true);
         try {
-            const result = await flushOfflineOutbox(api);
+            const result = await flushOfflineQueue();
             await loadData();
             Alert.alert(
                 'Offline Outbox Sync',
@@ -68,9 +69,25 @@ export default function RentalFieldWorkspaceScreen() {
         }
     };
 
-    const handleClearConflicts = async () => {
-        await clearConflictOutboxItems();
-        await loadData();
+    const handleClearConflicts = () => {
+        Alert.alert(
+            'Clear Conflict Records?',
+            'This permanently removes locally stored conflict records from this device. Server-side resolution is not verified by this action.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Clear Conflicts',
+                    style: 'destructive',
+                    onPress: () => {
+                        clearConflictOfflineMutations()
+                            .then(() => loadData())
+                            .catch((err: any) => {
+                                Alert.alert('Error', err?.message || 'Unable to clear conflict records.');
+                            });
+                    },
+                },
+            ]
+        );
     };
 
     const inspections = summary?.pendingInspections || [];
@@ -83,7 +100,7 @@ export default function RentalFieldWorkspaceScreen() {
     const pendingItems = outbox.filter((i) => i.status !== 'conflict');
 
     const roleActions = [
-        hasRentalFieldAccess('inspections') && {
+        hasRentalCapability('inspections') && {
             key: 'inspections',
             title: 'Physical Inspections',
             count: inspections.length,
@@ -92,7 +109,7 @@ export default function RentalFieldWorkspaceScreen() {
             color: '#7C3AED',
             route: '/rental/inspection',
         },
-        hasRentalFieldAccess('mandatesConsent') && {
+        hasRentalCapability('mandatesConsent') && {
             key: 'mandates',
             title: 'Mandate Consent & Heartbeat',
             count: mandates.length,
@@ -101,7 +118,7 @@ export default function RentalFieldWorkspaceScreen() {
             color: '#0F766E',
             route: '/rental/mandate-consent',
         },
-        hasRentalFieldAccess('visitTours') && {
+        hasRentalCapability('visitTours') && {
             key: 'visits',
             title: 'RM Multi-Property Visit Tours',
             count: batches.length,
@@ -110,7 +127,7 @@ export default function RentalFieldWorkspaceScreen() {
             color: '#2563EB',
             route: '/rental/visit-tours',
         },
-        hasRentalFieldAccess('handovers') && {
+        hasRentalCapability('handovers') && {
             key: 'handovers',
             title: 'Move-In / Move-Out Handovers',
             count: handovers.length,
@@ -119,7 +136,7 @@ export default function RentalFieldWorkspaceScreen() {
             color: '#D97706',
             route: '/rental/handover',
         },
-        hasRentalFieldAccess('incentives') && {
+        hasRentalCapability('incentives') && {
             key: 'incentives',
             title: 'My Incentives Wallet',
             count: `₹${Number(wallet.eligible || 0).toLocaleString('en-IN')}`,
@@ -145,15 +162,18 @@ export default function RentalFieldWorkspaceScreen() {
                     <View>
                         <Text style={[styles.title, { color: theme.text }]}>Rental Field Command</Text>
                         <Text style={[styles.subtitle, { color: theme.textMuted }]}>
-                            {isAdmin ? 'Admin Full Field Access' : user?.role?.name || 'Field Role'} • Mode: {appMode.toUpperCase()}
+                            {isAdmin ? 'Admin Full Field Access' : user?.role?.name || 'Field Role'}
                         </Text>
                     </View>
                     <TouchableOpacity
                         style={[styles.modeBtn, { backgroundColor: '#0F766E18' }]}
-                        onPress={() => router.push('/settings' as any)}
+                        onPress={() => {
+                            setRefreshing(true);
+                            loadData();
+                        }}
                     >
-                        <Ionicons name="options-outline" size={16} color="#0F766E" />
-                        <Text style={{ color: '#0F766E', fontSize: 12, fontWeight: '800' }}>Mode</Text>
+                        <Ionicons name="refresh-outline" size={16} color="#0F766E" />
+                        <Text style={{ color: '#0F766E', fontSize: 12, fontWeight: '800' }}>Refresh</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -193,9 +213,9 @@ export default function RentalFieldWorkspaceScreen() {
                             {outbox.slice(0, 4).map((item) => (
                                 <View key={item.id} style={[styles.outboxRow, { borderTopColor: theme.border }]}>
                                     <View style={{ flex: 1 }}>
-                                        <Text style={{ fontSize: 13, fontWeight: '700', color: theme.text }}>{item.entityLabel}</Text>
+                                        <Text style={{ fontSize: 13, fontWeight: '700', color: theme.text }}>{item.entityLabel || item.url}</Text>
                                         <Text style={{ fontSize: 11, color: item.status === 'conflict' ? '#DC2626' : theme.textMuted }}>
-                                            {item.actionType} • {item.lastError || 'Queued offline'}
+                                            {item.actionType || item.method} • {item.lastError || 'Queued offline'}
                                         </Text>
                                     </View>
                                     <View style={[styles.statusPill, { backgroundColor: item.status === 'conflict' ? '#FEE2E2' : '#FEF3C7' }]}>
@@ -256,7 +276,7 @@ export default function RentalFieldWorkspaceScreen() {
                             ))}
 
                             {/* Live Assigned Priority Queues Preview */}
-                            {hasRentalFieldAccess('inspections') && inspections.length > 0 ? (
+                            {hasRentalCapability('inspections') && inspections.length > 0 ? (
                                 <View style={styles.queueSection}>
                                     <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>NEXT INSPECTIONS</Text>
                                     {inspections.slice(0, 3).map((insp: any) => (
@@ -279,7 +299,7 @@ export default function RentalFieldWorkspaceScreen() {
                                 </View>
                             ) : null}
 
-                            {hasRentalFieldAccess('visitTours') && batches.length > 0 ? (
+                            {hasRentalCapability('visitTours') && batches.length > 0 ? (
                                 <View style={styles.queueSection}>
                                     <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>ACTIVE VISIT TOURS</Text>
                                     {batches.slice(0, 3).map((batch: any) => (

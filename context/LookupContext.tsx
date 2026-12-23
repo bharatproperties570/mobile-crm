@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
@@ -36,11 +36,14 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const [typeIndex, setTypeIndex] = useState<Map<string, Lookup[]>>(new Map());
     const [loading, setLoading] = useState(true);
     const { isAuthenticated } = useAuth();
+    const hasLookupsRef = useRef(false);
+    const inFlightRef = useRef(false);
 
     const refreshLookups = useCallback(async (retryCount = 2) => {
-        console.log(`[LookupContext] refreshLookups starting (isAuthenticated=${isAuthenticated})...`);
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
         // 1. Try to load from cache first for instant UI response
-        if (lookups.length === 0) {
+        if (!hasLookupsRef.current) {
             try {
                 const [cachedLookups, cachedConfig, cachedMasterFields, cachedLeadFields, cachedDealFields] = await Promise.all([
                     AsyncStorage.getItem("@cache_lookups"),
@@ -127,6 +130,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
 
             if (data.length > 0) {
+                hasLookupsRef.current = true;
                 setLookups(data);
                 AsyncStorage.setItem("@cache_lookups", JSON.stringify(data)).catch(() => {});
                 
@@ -196,9 +200,10 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 setTimeout(() => refreshLookups(retryCount - 1), 2000);
             }
         } finally {
+            inFlightRef.current = false;
             setLoading(false);
         }
-    }, [lookups.length, isAuthenticated]); // Fixed: Added isAuthenticated to re-trigger fetch on login
+    }, [isAuthenticated]);
 
     useEffect(() => {
         refreshLookups();

@@ -7,7 +7,7 @@ import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
-import { safeApiCall } from "@/services/api.helpers";
+import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import * as Print from "expo-print";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 
@@ -243,7 +243,7 @@ export default function BookingsScreen() {
                 setBookings(resData?.data || resData?.records || resData || []);
             }
 
-            const statsResult = await safeApiCall<any>(() => api.get("/bookings/dashboard/stats"));
+            const statsResult = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
             if (!statsResult.error && statsResult.data) {
                 const sData: any = statsResult.data;
                 setStats(sData?.data || sData);
@@ -264,7 +264,7 @@ export default function BookingsScreen() {
         setLedgerLoading(true);
         setViewState('Ledger');
         try {
-            const res = await safeApiCall<any>(() => api.get(`/bookings/${bookingId}`));
+            const res = await safeApiCallSingle<any>(() => api.get(`/bookings/${bookingId}`));
             if (!res.error && res.data) {
                 const lData: any = res.data;
                 setLedgerData(lData?.data || lData);
@@ -290,14 +290,19 @@ export default function BookingsScreen() {
                 totalPaidAmount: currentPaid + amountNum
             };
             
-            const res = await safeApiCall<any>(() => api.put(`/bookings/${selectedBookingForLedger._id}/payment`, payload));
+            const idempotencyKey = `pay_${selectedBookingForLedger._id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            const res = await safeApiCallSingle<any>(() =>
+                api.post(`/bookings/${selectedBookingForLedger._id}/payments`, payload, {
+                    headers: { "X-Idempotency-Key": idempotencyKey }
+                })
+            );
             if (!res.error) {
                 setPaymentModalVisible(false);
                 setPaymentAmount('');
                 fetchData();
                 if (viewState === 'Ledger') fetchLedger(selectedBookingForLedger._id);
             } else {
-                alert("Payment Failed");
+                alert(res.backendMessage || res.error || "Payment Failed");
             }
         } catch (e) {
             alert("Error submitting payment");

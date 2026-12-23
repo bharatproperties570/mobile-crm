@@ -105,7 +105,6 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
         if (cleanPhone.length < 10) return Alert.alert("Invalid Number", "The mobile number appears to be invalid.");
         
         const url = `whatsapp://send?phone=91${cleanPhone}`;
-        console.log(`[Contact WhatsApp] Opening: ${url}`);
         Linking.openURL(url).catch(() => {
             const webUrl = `https://wa.me/91${cleanPhone}`;
             Linking.openURL(webUrl).catch(() => Alert.alert("Error", "Could not open WhatsApp."));
@@ -114,13 +113,11 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
 
     const handleSMS = (phone: string | undefined) => {
         if (!phone || phone.trim() === "") return Alert.alert("No Number", "No mobile number available.");
-        console.log(`[Contact SMS] Dialing: ${phone}`);
         Linking.openURL(`sms:${phone}`).catch(() => Alert.alert("Error", "Could not open SMS app."));
     };
 
     const handleEmail = (email: string | undefined) => {
         if (!email || email.trim() === "") return Alert.alert("No Email", "No email address available.");
-        console.log(`[Contact Email] Opening: ${email}`);
         Linking.openURL(`mailto:${email}`).catch(() => Alert.alert("Error", "Could not open Email app."));
     };
 
@@ -180,7 +177,7 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
             <Pressable 
                 onPressIn={() => animatePress(0.97)}
                 onPressOut={() => animatePress(1)}
-                delayPressIn={50}
+                unstable_pressDelay={50}
                 onPress={onPress}
             >
                 <Animated.View style={[
@@ -195,7 +192,6 @@ const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen 
                             <Text style={[styles.cardName, { color: theme.text }]} numberOfLines={1}>{name}</Text>
                             <View style={[styles.stageDot, { backgroundColor: stageColor }]} />
                         </View>
-                        {name.toLowerCase().includes("salinder") && console.log("[DEBUG] Salinder Contact:", { designation: contact.designation, company: contact.company, profCat: contact.professionCategory })}
                         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
                             {phone ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -461,7 +457,7 @@ export default function ContactsScreen() {
                 </TouchableOpacity>
             </View>
             <View style={{ paddingHorizontal: 16, paddingBottom: 16 }}>
-                <View style={[styles.searchBar, { backgroundColor: theme.background, borderColor: theme.border, borderWidth: 1, borderRadius: 12, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, height: 44 }]}>
+                <View style={[styles.searchBox, { backgroundColor: theme.background, borderColor: theme.border, borderWidth: 1, borderRadius: 12, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, height: 44 }]}>
                     <Ionicons name="search" size={18} color={theme.textMuted} />
                     <TextInput
                         style={[styles.searchInput, { color: theme.text, flex: 1, marginLeft: 8 }]}

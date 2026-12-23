@@ -9,13 +9,23 @@ import * as DocumentPicker from "expo-document-picker";
 import { useTheme } from "@/context/ThemeContext";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import api from "@/services/api";
+import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
+import { getHierarchicalDocs } from "@/services/lookups.service";
+import {
+    VIDEO_UPLOAD_UNAVAILABLE_MESSAGE,
+    isVideoMediaAsset,
+    inferImageMimeType,
+} from "@/utils/mediaValidation";
+
+export { VIDEO_UPLOAD_UNAVAILABLE_MESSAGE, isVideoMediaAsset };
 
 const { width } = Dimensions.get("window");
 const GRID_SIZE = (width - 60) / 3;
 
 export default function UploadMediaScreen() {
     const router = useRouter();
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const params = useLocalSearchParams<{ id?: string; inventoryId?: string }>();
+    const id = params.id || params.inventoryId;
     const { theme } = useTheme();
 
     const [loading, setLoading] = useState(true);
@@ -44,7 +54,7 @@ export default function UploadMediaScreen() {
     const pickMedia = async () => {
         try {
             const result = await DocumentPicker.getDocumentAsync({
-                type: ["image/*", "video/*"],
+                type: ["image/*"],
                 multiple: true,
                 copyToCacheDirectory: true
             });
@@ -59,59 +69,182 @@ export default function UploadMediaScreen() {
     };
 
     const handleUploads = async (assets: any[]) => {
+        if (!Array.isArray(assets) || assets.length === 0) return;
+        if (!id || id === 'undefined') {
+            Alert.alert("Error", "Inventory ID is missing. Upload cannot proceed.");
+            return;
+        }
+
+        const validImageAssets = assets.filter((asset) => !isVideoMediaAsset(asset));
+        const rejectedVideoCount = assets.length - validImageAssets.length;
+        if (validImageAssets.length === 0) {
+            Alert.alert("Video Not Supported", VIDEO_UPLOAD_UNAVAILABLE_MESSAGE);
+            return;
+        }
+
         setUploading(true);
         try {
-            const uploadedUrls = [];
-            for (const asset of assets) {
-                const formData = new FormData();
-                
-                if (Platform.OS === 'web') {
-                    const response = await fetch(asset.uri);
-                    const blob = await response.blob();
-                    formData.append('file', blob, asset.name || asset.fileName || `upload_${Date.now()}`);
-                } else {
-                    const fileUri = Platform.OS === "android" ? asset.uri : asset.uri.replace("file://", "");
-                    formData.append("file", {
-                        uri: fileUri,
+            const catRes = await getHierarchicalDocs();
+            const cats = catRes?.data || (Array.isArray(catRes) ? catRes : []);
+            const mediaCat = cats.find((c: any) => c.lookup_value === "Media");
+
+            if (!mediaCat || !mediaCat._id) {
+                Alert.alert("Error", "Media category configuration is missing from backend. Upload cannot proceed.");
+                setUploading(false);
+                return;
+            }
+
+            let successCount = 0;
+            let failedCount = 0;
+            const incompleteDocumentIds: string[] = [];
+            let lastErrorMessage = "";
+            let sawMaintenanceLock = false;
+
+            const imageType = (mediaCat.subCategories || []).find((s: any) => s.lookup_value === "Image" || s.lookup_value === "Images");
+
+            for (const asset of validImageAssets) {
+                let createdDocumentId: string | null = null;
+                let uploadSucceeded = false;
+                let assetErrorMessage = "";
+                let assetIsMaintenanceLock = false;
+
+                try {
+                    const matchedType = imageType;
+
+                    const metadata: any = {
+                        documentCategory: mediaCat._id,
+                        documentName: mediaCat.lookup_value,
                         name: asset.name || asset.fileName || `upload_${Date.now()}`,
-                        type: asset.mimeType || "image/jpeg"
-                    } as any);
+                        type: matchedType ? matchedType.lookup_value : "Image"
+                    };
+
+                    if (matchedType && matchedType._id) {
+                        metadata.documentType = matchedType._id;
+                    }
+
+                    // Step 1: Create Document
+                    const createRes = await createDocument({
+                        entityType: "Inventory",
+                        entityId: id as string,
+                        metadata
+                    });
+
+                    if (createRes?.error || !createRes?.data?.document?.documentId) {
+                        assetErrorMessage = createRes?.backendMessage || createRes?.error || "Failed to create media metadata.";
+                        assetIsMaintenanceLock =
+                            createRes?.httpStatus === 503 &&
+                            (createRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                                assetErrorMessage.toLowerCase().includes('maintenance'));
+                        console.warn("[WARN] File upload metadata creation failed:", assetErrorMessage);
+                    } else {
+                        createdDocumentId = createRes.data.document.documentId;
+
+                        // Step 2: Upload File
+                        const formData = new FormData();
+                        if (Platform.OS === 'web') {
+                            const nativeFile = asset.file;
+                            if (nativeFile) {
+                                formData.append('file', nativeFile);
+                            } else {
+                                const response = await fetch(asset.uri);
+                                const blob = await response.blob();
+                                formData.append('file', blob, asset.name || asset.fileName || `upload_${Date.now()}`);
+                            }
+                        } else {
+                            const fileUri = Platform.OS === "android" ? asset.uri : asset.uri.replace("file://", "");
+                            formData.append("file", {
+                                uri: fileUri,
+                                name: asset.name || asset.fileName || `upload_${Date.now()}`,
+                                type: inferImageMimeType(asset)
+                            } as any);
+                        }
+
+                        const uploadRes = await uploadContent(createdDocumentId, formData);
+
+                        if (!uploadRes || uploadRes.error) {
+                            assetErrorMessage = uploadRes?.backendMessage || uploadRes?.error || "File upload failed.";
+                            assetIsMaintenanceLock =
+                                uploadRes?.httpStatus === 503 &&
+                                (uploadRes?.backendError === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                                    assetErrorMessage.toLowerCase().includes('maintenance'));
+                            console.warn("[WARN] File byte upload failed:", assetErrorMessage, createdDocumentId);
+                        } else {
+                            uploadSucceeded = true;
+                        }
+                    }
+                } catch (assetErr: any) {
+                    assetIsMaintenanceLock =
+                        assetErr?.response?.status === 503 &&
+                        (assetErr?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' ||
+                            assetErr?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+                    assetErrorMessage =
+                        assetErr?.response?.data?.error ||
+                        assetErr?.response?.data?.message ||
+                        assetErr?.message ||
+                        "File upload failed.";
                 }
 
-                // Add GDrive metadata
-                formData.append("entityType", "Inventory");
-                formData.append("entityName", entityName);
-                formData.append("docCategory", "Media");
-                formData.append("docType", asset.mimeType?.startsWith('video') ? "Video" : "Image");
-
-                console.log("[DEBUG] Uploading file:", asset.name, "Type:", asset.mimeType);
-
-                const res = await api.post("/upload", formData, {
-                    headers: { 'Accept': 'application/json' },
-                    transformRequest: (data) => data, 
-                });
-
-                console.log("[DEBUG] Upload Response:", res.status, res.data?.success);
-
-                if (res.data?.success) {
-                    uploadedUrls.push({
-                        url: res.data.url,
-                        type: asset.mimeType?.startsWith('video') ? 'video' : 'image',
-                        thumbnail: res.data.thumbnail || res.data.url
-                    });
+                // Account each asset outcome EXACTLY ONCE, separate from metadata cleanup
+                if (uploadSucceeded) {
+                    successCount++;
                 } else {
-                    console.warn("[WARN] File upload failed:", res.data?.error || "Unknown error");
+                    failedCount++;
+                    lastErrorMessage = assetErrorMessage;
+                    if (assetIsMaintenanceLock) sawMaintenanceLock = true;
+
+                    // Attempt cleanup of unuploaded Phase 11 document metadata via documented DELETE /documents/:id
+                    if (createdDocumentId) {
+                        try {
+                            const cleanupRes = await deleteDocument(createdDocumentId);
+                            if (!cleanupRes || cleanupRes.error) {
+                                incompleteDocumentIds.push(createdDocumentId);
+                                console.warn("[WARN] Orphaned media metadata cleanup failed:", createdDocumentId);
+                            }
+                        } catch (cleanupErr: any) {
+                            incompleteDocumentIds.push(createdDocumentId);
+                            console.warn(
+                                "[WARN] Orphaned media metadata cleanup threw:",
+                                createdDocumentId,
+                                cleanupErr?.message || cleanupErr
+                            );
+                        }
+                    }
                 }
             }
 
-            const updatedMedia = [...media, ...uploadedUrls];
-            setMedia(updatedMedia);
-            await updateInventory(id!, { media: updatedMedia });
-            Alert.alert("Success", `${uploadedUrls.length} file(s) uploaded successfully`);
+            // DO NOT manually push the resulting document URL into inventory.media
+            // Legacy arrays remain untouched. Phase 11 Media is served via useDocumentManager.
+            const totalCount = assets.length;
+            const rejectedVideoNote = rejectedVideoCount > 0 ? `\n${VIDEO_UPLOAD_UNAVAILABLE_MESSAGE}` : "";
+            const recoveryNote = incompleteDocumentIds.length > 0
+                ? `\n\n${incompleteDocumentIds.length} incomplete record(s) could not be removed automatically and require recovery (${incompleteDocumentIds.join(', ')}).`
+                : "";
+
+            if (successCount === totalCount && failedCount === 0 && rejectedVideoCount === 0) {
+                Alert.alert("Success", `${successCount} file(s) uploaded successfully`, [
+                    { text: "OK", onPress: () => router.back() }
+                ]);
+            } else if (successCount > 0) {
+                const outcomeDetails = [
+                    failedCount > 0 ? `${failedCount} failed.` : "",
+                    rejectedVideoCount > 0 ? `${rejectedVideoCount} skipped.` : "",
+                ].filter(Boolean).join(" ");
+                Alert.alert(
+                    "Partial Upload",
+                    `${successCount} of ${totalCount} file(s) uploaded.${outcomeDetails ? ` ${outcomeDetails}` : ""}${lastErrorMessage ? `\n${lastErrorMessage}` : ""}${rejectedVideoNote}${recoveryNote}`,
+                    [{ text: "OK", onPress: () => router.back() }]
+                );
+            } else {
+                Alert.alert(
+                    sawMaintenanceLock ? "Maintenance Mode" : "Upload Failed",
+                    `${failedCount + rejectedVideoCount} of ${totalCount} file(s) failed to upload.${lastErrorMessage ? `\n${lastErrorMessage}` : ""}${rejectedVideoNote}${recoveryNote}`
+                );
+            }
         } catch (error: any) {
             console.error("[CRITICAL] Upload error:", error.response?.data || error.message);
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
             const serverError = error.response?.data?.error || error.response?.data?.message || error.message;
-            Alert.alert("Upload Failed", serverError);
+            Alert.alert(isLock ? "Maintenance Mode" : "Upload Failed", isLock ? serverError : serverError);
         } finally {
             setUploading(false);
         }
@@ -123,8 +256,12 @@ export default function UploadMediaScreen() {
         setMedia(updatedMedia);
         try {
             await updateInventory(id!, { media: updatedMedia });
-        } catch (error) {
+        } catch (error: any) {
             console.error("Remove error:", error);
+            const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
+            if (isLock) {
+                Alert.alert("Maintenance Mode", error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.");
+            }
         }
     };
 

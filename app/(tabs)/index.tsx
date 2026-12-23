@@ -17,11 +17,12 @@ import { useUsers } from "@/context/UserContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Modal } from "react-native";
 import { useAuth } from "@/context/AuthContext";
+import { usePermissions } from "@/hooks/usePermissions";
 import { useNotifications } from "@/context/NotificationContext";
 import { NotificationListModal } from "@/components/NotificationListModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getFieldCommandSummary, MobileFieldSummaryPayload } from "@/services/rentalField.service";
-import { getOutboxItems } from "@/services/offlineOutbox.service";
+import { useOfflineSync } from "@/hooks/useOfflineSync";
 
 const CACHE_KEY_DASHBOARD = "@cache_dashboard_stats";
 
@@ -432,14 +433,20 @@ export default function MissionControlScreen() {
     const isDark = theme.background === '#0F172A';
     const { getLookupValue } = useLookup();
     const { simulateIncomingCall } = useCallTracking();
-    const { isAuthenticated, user, appMode, hasModuleAccess, hasRentalFieldAccess } = useAuth();
+    const { isAuthenticated, user } = useAuth();
+    const { canView, hasRentalCapability } = usePermissions();
     const { unreadCount } = useNotifications();
     const [dashboardData, setDashboardData] = useState<DashboardStats | null>(null);
     const [stats, setStats] = useState<any>({});
     const [activities, setActivities] = useState<any[]>([]);
     const [fieldSummary, setFieldSummary] = useState<MobileFieldSummaryPayload | null>(null);
-    const [outboxPending, setOutboxPending] = useState(0);
-    const [outboxConflicts, setOutboxConflicts] = useState(0);
+    const {
+        pendingCount,
+        failedCount,
+        conflictCount,
+        migrationError,
+        refreshQueueStats,
+    } = useOfflineSync();
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const { notifications, unreadCount: nc, loading: nl, markAsRead: mr, markAllAsRead: mar, fetchNotifications: fn } = useNotifications();
@@ -482,29 +489,26 @@ export default function MissionControlScreen() {
                 else params.userId = selectedFilter;
             }
 
-            const wantClassic = appMode !== 'field' && (
-                hasModuleAccess('leads') ||
-                hasModuleAccess('deals') ||
-                hasModuleAccess('inventory') ||
-                hasModuleAccess('projects') ||
-                hasModuleAccess('activities')
+            const wantClassic = (
+                canView('leads') ||
+                canView('deals') ||
+                canView('inventory') ||
+                canView('projects') ||
+                canView('activities')
             );
-            const wantField = appMode !== 'classic' && hasRentalFieldAccess('view');
+            const wantField = hasRentalCapability('view');
 
             // 2. Parallel Fetching for Fresh Data
-            const [actvRes, dsRes, rfRes, outboxItems] = await Promise.all([
+            const [actvRes, dsRes, rfRes] = await Promise.all([
                 wantClassic ? getActivities({ status: 'Pending', limit: 5 }).catch(() => null) : Promise.resolve(null),
                 wantClassic ? getDashboardStats(params).catch(() => null) : Promise.resolve(null),
                 wantField ? getFieldCommandSummary().catch(() => null) : Promise.resolve(null),
-                wantField ? getOutboxItems().catch(() => []) : Promise.resolve([]),
             ]);
 
-            if (wantField) {
-                if (rfRes) setFieldSummary(rfRes);
-                const list = Array.isArray(outboxItems) ? outboxItems : [];
-                setOutboxPending(list.filter((i: any) => i.status !== 'conflict').length);
-                setOutboxConflicts(list.filter((i: any) => i.status === 'conflict').length);
+            if (wantField && rfRes) {
+                setFieldSummary(rfRes);
             }
+            refreshQueueStats().catch(() => {});
 
             if (actvRes) {
                 const actData = actvRes?.data ?? actvRes?.records ?? [];
@@ -541,7 +545,7 @@ export default function MissionControlScreen() {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [fadeAnim, selectedFilter, isAuthenticated, appMode, hasModuleAccess, hasRentalFieldAccess]);
+    }, [fadeAnim, selectedFilter, isAuthenticated, canView, hasRentalCapability, refreshQueueStats]);
 
     useFocusEffect(
         useCallback(() => {
@@ -942,10 +946,10 @@ export default function MissionControlScreen() {
     };
 
     const renderRentalFieldSection = () => {
-        if (appMode === 'classic' || !hasRentalFieldAccess('view')) return null;
+        if (!hasRentalCapability('view')) return null;
 
         const fieldCards = [
-            hasRentalFieldAccess('inspections') && {
+            hasRentalCapability('inspections') && {
                 key: 'inspections',
                 label: 'Inspections',
                 value: String(fieldSummary?.pendingInspections?.length ?? 0),
@@ -954,7 +958,7 @@ export default function MissionControlScreen() {
                 color: '#7C3AED',
                 route: '/rental/inspection',
             },
-            hasRentalFieldAccess('mandatesConsent') && {
+            hasRentalCapability('mandatesConsent') && {
                 key: 'mandates',
                 label: 'Mandates & Heartbeat',
                 value: String(fieldSummary?.mandatesForConsentAndHeartbeat?.length ?? 0),
@@ -963,7 +967,7 @@ export default function MissionControlScreen() {
                 color: '#0F766E',
                 route: '/rental/mandate-consent',
             },
-            hasRentalFieldAccess('visitTours') && {
+            hasRentalCapability('visitTours') && {
                 key: 'visits',
                 label: 'RM Visit Tours',
                 value: String(fieldSummary?.todayVisitBatches?.length ?? 0),
@@ -972,7 +976,7 @@ export default function MissionControlScreen() {
                 color: '#2563EB',
                 route: '/rental/visit-tours',
             },
-            hasRentalFieldAccess('handovers') && {
+            hasRentalCapability('handovers') && {
                 key: 'handovers',
                 label: 'Handovers (In/Out)',
                 value: String(fieldSummary?.pendingHandovers?.length ?? 0),
@@ -981,7 +985,7 @@ export default function MissionControlScreen() {
                 color: '#D97706',
                 route: '/rental/handover',
             },
-            hasRentalFieldAccess('incentives') && {
+            hasRentalCapability('incentives') && {
                 key: 'incentives',
                 label: 'Incentives Wallet',
                 value: `₹${Number(fieldSummary?.incentiveWallet?.eligible || 0).toLocaleString('en-IN')}`,
@@ -1006,20 +1010,20 @@ export default function MissionControlScreen() {
                     <View>
                         <Text style={[styles.sectionHeader, { color: theme.textMuted, marginBottom: 2 }]}>RENTAL & FIELD OPS</Text>
                         <Text style={{ fontSize: 16, fontWeight: '800', color: theme.text }}>
-                            {appMode === 'field' ? 'Dedicated Field Command' : 'Field Operations Suite'}
+                            Field Operations Suite
                         </Text>
                     </View>
                     <TouchableOpacity
                         style={{ backgroundColor: '#0F766E18', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 }}
-                        onPress={() => router.push('/settings' as any)}
+                        onPress={() => router.push('/(tabs)/rental-field' as any)}
                     >
                         <Text style={{ color: '#0F766E', fontSize: 11, fontWeight: '800' }}>
-                            {appMode === 'field' ? 'FIELD MODE' : 'UNIFIED MODE'}
+                            OPEN HUB
                         </Text>
                     </TouchableOpacity>
                 </View>
 
-                {(outboxPending > 0 || outboxConflicts > 0) && (
+                {(pendingCount > 0 || failedCount > 0 || conflictCount > 0 || Boolean(migrationError)) && (
                     <TouchableOpacity
                         style={{
                             flexDirection: 'row',
@@ -1028,19 +1032,21 @@ export default function MissionControlScreen() {
                             padding: 10,
                             borderRadius: 12,
                             marginBottom: 12,
-                            backgroundColor: outboxConflicts > 0 ? '#FEF2F2' : '#FFFBEB',
+                            backgroundColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FEF2F2' : '#FFFBEB',
                             borderWidth: 1,
-                            borderColor: outboxConflicts > 0 ? '#FCA5A5' : '#FCD34D',
+                            borderColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FCA5A5' : '#FCD34D',
                         }}
-                        onPress={() => router.push('/settings' as any)}
+                        onPress={() => router.push('/(tabs)/rental-field' as any)}
                     >
                         <Ionicons
-                            name={outboxConflicts > 0 ? 'alert-circle' : 'cloud-upload-outline'}
+                            name={(conflictCount > 0 || failedCount > 0 || migrationError) ? 'alert-circle' : 'cloud-upload-outline'}
                             size={16}
-                            color={outboxConflicts > 0 ? '#DC2626' : '#D97706'}
+                            color={(conflictCount > 0 || failedCount > 0 || migrationError) ? '#DC2626' : '#D97706'}
                         />
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: outboxConflicts > 0 ? '#991B1B' : '#92400E', flex: 1 }}>
-                            Offline Queue: {outboxPending} pending • {outboxConflicts} conflicts
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#991B1B' : '#92400E', flex: 1 }}>
+                            {migrationError
+                                ? 'Offline Queue issue detected · Tap to inspect & sync'
+                                : `Offline Queue: ${pendingCount} pending · ${failedCount} failed · ${conflictCount} conflicts`}
                         </Text>
                         <Text style={{ fontSize: 11, fontWeight: '800', color: '#2563EB' }}>Sync</Text>
                     </TouchableOpacity>
@@ -1148,14 +1154,6 @@ export default function MissionControlScreen() {
                                     <View style={[styles.versionBadge, { backgroundColor: theme.primary + '20' }]}>
                                         <Text style={[styles.versionText, { color: theme.primary }]}>v3.1 ENTERPRISE</Text>
                                     </View>
-                                    <TouchableOpacity
-                                        style={[styles.autoPilotBadge, { backgroundColor: appMode === 'field' ? 'rgba(124, 58, 237, 0.14)' : 'rgba(53, 185, 122, 0.1)' }]}
-                                        onPress={() => router.push('/settings' as any)}
-                                    >
-                                        <Text style={[styles.autoPilotText, { color: appMode === 'field' ? '#7C3AED' : '#35B97A' }]}>
-                                            {appMode === 'field' ? '🔑 FIELD OPS' : appMode === 'classic' ? '⚡ CLASSIC CRM' : '⚡ HYBRID'}
-                                        </Text>
-                                    </TouchableOpacity>
                                 </View>
                                 <TouchableOpacity 
                                     style={[styles.filterSelector, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)' }]}
@@ -1219,8 +1217,8 @@ export default function MissionControlScreen() {
                         onClose={() => setIsNotificationModalOpen(false)} 
                     />
                     
-                    {/* Performance Index Header Component (Classic / Both Mode Only) */}
-                    {appMode !== 'field' && (hasModuleAccess('leads') || hasModuleAccess('deals') || hasModuleAccess('bookings')) && (
+                    {/* Performance Index Header Component */}
+                    {(canView('leads') || canView('deals') || canView('bookings')) && (
                         <View style={[styles.performanceRow, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <View style={styles.perfInfo}>
                                 <View style={styles.perfHeaderRow}>
@@ -1254,14 +1252,14 @@ export default function MissionControlScreen() {
                     )}
 
                 {/* 2. Smart KPI Horizontal Scroll Row (RBAC Filtered) */}
-                {appMode !== 'field' && (
+                {(
                     <View style={styles.kpiContainer}>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
-                            {hasModuleAccess('leads') && <KPIItem label="Leads" value={stats.leads || 0} icon="people" color="#3B82F6" delay={0} />}
-                            {hasModuleAccess('deals') && <KPIItem label="Deals" value={stats.deals || 0} icon="briefcase" color="#F59E0B" delay={100} />}
-                            {hasModuleAccess('inventory') && <KPIItem label="Inv." value={stats.inventory || 0} icon="cube" color="#8B5CF6" delay={200} />}
-                            {hasModuleAccess('projects') && <KPIItem label="Proj." value={dashboardData?.projects || 0} icon="business" color="#4F46E5" delay={300} />}
-                            {(hasModuleAccess('bookings') || hasModuleAccess('reports')) && (
+                            {canView('leads') && <KPIItem label="Leads" value={stats.leads || 0} icon="people" color="#3B82F6" delay={0} />}
+                            {canView('deals') && <KPIItem label="Deals" value={stats.deals || 0} icon="briefcase" color="#F59E0B" delay={100} />}
+                            {canView('inventory') && <KPIItem label="Inv." value={stats.inventory || 0} icon="cube" color="#8B5CF6" delay={200} />}
+                            {canView('projects') && <KPIItem label="Proj." value={dashboardData?.projects || 0} icon="business" color="#4F46E5" delay={300} />}
+                            {(canView('bookings') || canView('reports')) && (
                                 <KPIItem label="Revenue" value={Math.round((dashboardData?.performance?.revenue || 0) / 1000)} icon="wallet" color="#10B981" delay={400} trend="up" />
                             )}
                         </ScrollView>
@@ -1269,25 +1267,51 @@ export default function MissionControlScreen() {
                 )}
 
                 <View style={styles.content}>
+                    {!hasRentalCapability('view') && (pendingCount > 0 || failedCount > 0 || conflictCount > 0 || Boolean(migrationError)) && (
+                        <TouchableOpacity
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: 12,
+                                borderRadius: 14,
+                                marginBottom: 14,
+                                backgroundColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FEF2F2' : '#FFFBEB',
+                                borderWidth: 1,
+                                borderColor: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#FCA5A5' : '#FCD34D',
+                            }}
+                            onPress={() => router.push('/settings' as any)}
+                        >
+                            <Ionicons
+                                name={(conflictCount > 0 || failedCount > 0 || migrationError) ? 'alert-circle' : 'cloud-upload-outline'}
+                                size={18}
+                                color={(conflictCount > 0 || failedCount > 0 || migrationError) ? '#DC2626' : '#D97706'}
+                            />
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: (conflictCount > 0 || failedCount > 0 || migrationError) ? '#991B1B' : '#92400E', flex: 1 }}>
+                                {migrationError
+                                    ? 'Offline Queue issue detected · Tap to inspect & sync'
+                                    : `Offline Queue: ${pendingCount} pending · ${failedCount} failed · ${conflictCount} conflicts`}
+                            </Text>
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#2563EB' }}>Manage</Text>
+                        </TouchableOpacity>
+                    )}
                     {renderRentalFieldSection()}
 
-                    {appMode !== 'field' && (
-                        loading ? (
-                            <ActivityIndicator size="large" color={config.color} style={{ marginTop: 60 }} />
-                        ) : (
-                            <>
-                                {currentDept === 'Sales' && (hasModuleAccess('leads') || hasModuleAccess('deals') || hasModuleAccess('activities')) && renderSalesDashboard()}
-                                {currentDept === 'Inventory' && (hasModuleAccess('inventory') || hasModuleAccess('projects')) && renderInventoryDashboard()}
-                                {currentDept === 'Post-Sales' && (hasModuleAccess('bookings') || hasModuleAccess('deals')) && renderPostSalesDashboard()}
-                            </>
-                        )
+                    {loading ? (
+                        <ActivityIndicator size="large" color={config.color} style={{ marginTop: 60 }} />
+                    ) : (
+                        <>
+                            {currentDept === 'Sales' && (canView('leads') || canView('deals') || canView('activities')) && renderSalesDashboard()}
+                            {currentDept === 'Inventory' && (canView('inventory') || canView('projects')) && renderInventoryDashboard()}
+                            {currentDept === 'Post-Sales' && (canView('bookings') || canView('deals')) && renderPostSalesDashboard()}
+                        </>
                     )}
 
-                    {/* 8. Smart Insight Card (Classic / Both Mode Only) */}
-                    {appMode !== 'field' && <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} />}
+                    {/* 8. Smart Insight Card */}
+                    <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} />
 
-                    {/* 9. Command Log (Timeline View - Classic / Both Mode & Activities RBAC) */}
-                    {appMode !== 'field' && (hasModuleAccess('activities') || hasModuleAccess('leads')) && (
+                    {/* 9. Command Log (Timeline View - Activities RBAC) */}
+                    {(canView('activities') || canView('leads')) && (
                         <View style={[styles.activityBox, { paddingBottom: 10, marginBottom: 30 }]}>
                             <Text style={styles.sectionTitle}>Command Log (Recent Events)</Text>
                             {dashboardData?.recentActivityFeed?.length ? (
@@ -1316,7 +1340,7 @@ export default function MissionControlScreen() {
                     {/* System Message */}
                     <View style={styles.systemNote}>
                         <Text style={styles.systemNoteText}>
-                            💡 Active mode: {appMode === 'field' ? 'Rental & Field Ops' : appMode === 'classic' ? `Classic ${currentDept}` : `Unified Hybrid (${currentDept} + Rental Field)`}.
+                            💡 Active department: {currentDept}.
                         </Text>
                     </View>
                 </View>

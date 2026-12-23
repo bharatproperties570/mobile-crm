@@ -1,6 +1,8 @@
-import React, { useEffect, useState, useCallback } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView, Linking } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import React, { useEffect, useState, useCallback, useRef } from "react";
+import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView } from "react-native";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
+import { getDocumentLifecycleInfo } from "@/utils/inventoryDocuments";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
@@ -9,34 +11,46 @@ export default function DocumentsScreen() {
     const router = useRouter();
     const { id, dealId, type = "Deal" } = useLocalSearchParams<{ id: string; dealId: string; type: string }>();
     const { theme } = useTheme();
+    const targetId = id || dealId;
+    const targetType = dealId ? "Deal" : type;
+
     const [loading, setLoading] = useState(true);
     const [entityData, setEntityData] = useState<any>(null);
     const [documents, setDocuments] = useState<any[]>([]);
 
-    const targetId = id || dealId;
-    const targetType = dealId ? "Deal" : type;
+    const { documents: phase11Docs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
+        entityType: targetType,
+        entityId: targetId as string,
+        legacyDocuments: documents
+    });
+    const hasFocusedDocsRef = useRef<boolean>(false);
 
     const fetchDocuments = useCallback(async () => {
-        if (!targetId) return;
+        if (!targetId) {
+            setLoading(false);
+            return;
+        }
         setLoading(true);
         try {
             const endpoint = targetType === "Deal" ? `/deals/${targetId}` : 
                            targetType === "Lead" ? `/leads/${targetId}` :
-                           targetType === "Contact" ? `/contacts/${targetId}` : `/inventory/${targetId}`;
+                           targetType === "Contact" ? `/contacts/${targetId}` :
+                           targetType === "Project" ? `/projects/${targetId}` :
+                           `/inventory/${targetId}`;
             
             const res = await api.get(endpoint);
-            const data = res.data?.data || res.data;
+            const data = res.data?.data || res.data?.records?.[0] || res.data;
             setEntityData(data);
             
             // Map different document field names across models
-            let docs = [];
-            if (targetType === "Deal") docs = data.documents || [];
-            else if (targetType === "Inventory") docs = data.inventoryDocuments || [];
-            else docs = data.documents || [];
+            let docs: any[] = [];
+            if (targetType === "Inventory") docs = data?.inventoryDocuments || [];
+            else if (targetType === "Project") docs = data?.projectDocuments || [];
+            else docs = data?.documents || [];
             
             setDocuments(docs);
-        } catch (error) {
-            console.error("Fetch documents error:", error);
+        } catch (error: any) {
+            console.error("Fetch documents error:", error?.response?.status || error?.message);
             Alert.alert("Error", "Failed to load documents");
         } finally {
             setLoading(false);
@@ -47,36 +61,49 @@ export default function DocumentsScreen() {
         fetchDocuments();
     }, [fetchDocuments]);
 
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedDocsRef.current) {
+                fetchDocuments();
+                refreshDocuments();
+            } else {
+                hasFocusedDocsRef.current = true;
+            }
+        }, [fetchDocuments, refreshDocuments])
+    );
+
     const handleAdd = () => {
         router.push(`/add-document?id=${targetId}&type=${targetType}`);
     };
 
-    const openDocument = (url: string) => {
-        if (!url) return;
-        Linking.openURL(url).catch(err => {
-            console.error("Failed to open URL:", err);
-            Alert.alert("Error", "Could not open document");
-        });
-    };
+    const renderItem = ({ item: doc }: { item: NormalizedDocument }) => {
+        const isPdf = doc.mimeType?.toLowerCase().includes('pdf') || doc.legacyUrl?.toLowerCase().endsWith('.pdf') || doc.originalData.type?.toLowerCase() === 'pdf' || doc.originalData.documentType?.toLowerCase() === 'pdf';
+        const lifecycle = getDocumentLifecycleInfo(doc);
+        const restricted = doc.source === 'phase11' && !lifecycle.previewable;
 
-    const renderItem = ({ item }: any) => {
-        const isPdf = item.url?.toLowerCase().endsWith('.pdf') || item.type?.toLowerCase() === 'pdf' || item.documentType?.toLowerCase() === 'pdf';
+        const docName = doc.source === 'phase11' ? (doc.originalData.metadata?.name || doc.originalData.metadata?.documentName || doc.originalData.metadata?.documentNo || doc.name) : (doc.originalData.name || doc.originalData.documentNo || doc.originalData.documentNumber || doc.name);
+        const docTypeStr = doc.source === 'phase11' ? (doc.originalData.metadata?.documentType || doc.originalData.metadata?.type) : (doc.originalData.type || doc.originalData.documentType);
+
         return (
-            <TouchableOpacity style={[styles.docItem, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => openDocument(item.url || item.documentPicture)}>
-                <View style={[styles.docIcon, { backgroundColor: isPdf ? '#FEE2E220' : '#EFF6FF20' }]}>
+            <TouchableOpacity style={[styles.docItem, { backgroundColor: theme.card, borderColor: restricted ? lifecycle.tintColor : theme.border }]} onPress={() => handleDocPreview(doc)}>
+                <View style={[styles.docIcon, { backgroundColor: restricted ? (lifecycle.tintColor + '20') : (isPdf ? '#FEE2E220' : '#EFF6FF20') }]}>
                     <Ionicons
-                        name={isPdf ? "document-text" : "image"}
+                        name={restricted ? lifecycle.iconName : (isPdf ? "document-text" : "image")}
                         size={24}
-                        color={isPdf ? "#EF4444" : "#3B82F6"}
+                        color={restricted ? lifecycle.tintColor : (isPdf ? "#EF4444" : "#3B82F6")}
                     />
                 </View>
                 <View style={styles.docInfo}>
-                    <Text style={[styles.docName, { color: theme.text }]}>{item.name || item.documentNo || item.documentNumber || "Unnamed Document"}</Text>
-                    <Text style={[styles.docMeta, { color: theme.textSecondary }]}>
-                        {item.uploadedAt ? new Date(item.uploadedAt).toLocaleDateString() : "No Date"} • {item.type || item.documentType || "Standard"}
+                    <Text style={[styles.docName, { color: theme.text }]}>{docName || "Unnamed Document"}</Text>
+                    <Text style={[styles.docMeta, { color: restricted ? lifecycle.tintColor : theme.textSecondary }]}>
+                        {lifecycle.statusHint || `${new Date(doc.createdAt).toLocaleDateString()} • ${docTypeStr || "Standard"}`}
                     </Text>
                 </View>
-                <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
+                {lifecycle.badgeLabel ? (
+                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
+                ) : (
+                    <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
+                )}
             </TouchableOpacity>
         );
     };
@@ -102,7 +129,7 @@ export default function DocumentsScreen() {
                 <View style={styles.center}><ActivityIndicator color={theme.primary} size="large" /></View>
             ) : (
                 <FlatList
-                    data={documents}
+                    data={phase11Docs}
                     renderItem={renderItem}
                     keyExtractor={(item, index) => index.toString()}
                     contentContainerStyle={styles.list}

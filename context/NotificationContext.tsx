@@ -1,8 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { AppState, AppStateStatus } from 'react-native';
+import { AppState } from 'react-native';
 import { Audio } from 'expo-av';
+import { useRouter } from 'expo-router';
 import api from '../services/api';
 import { useAuth } from './AuthContext';
+import {
+  addNotificationResponseListener,
+  registerDeviceForPushNotifications,
+} from '../services/notifications.service';
 
 interface Notification {
   _id: string;
@@ -34,10 +39,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const { isAuthenticated } = useAuth();
+  const router = useRouter();
   const soundRef = useRef<Audio.Sound | null>(null);
   const knownIdsRef = useRef<Set<string>>(new Set());
   const isInitialLoad = useRef(true);
   const appState = useRef(AppState.currentState);
+  const pushRegisteredRef = useRef(false);
 
   const loadSound = async () => {
     try {
@@ -48,8 +55,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       });
       const { sound } = await Audio.Sound.createAsync({ uri: NOTIF_SOUND_URL });
       soundRef.current = sound;
-    } catch (error) {
-      console.warn('Failed to load notification sound', error);
+    } catch {
+      // Optional audio cue; fail silently when offline or restricted
     }
   };
 
@@ -61,8 +68,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         await loadSound();
         await (soundRef.current as any)?.playAsync();
       }
-    } catch (error: any) {
-      console.log('Error playing notification sound:', error);
+    } catch {
+      // Ignore playback errors cleanly
     }
   };
 
@@ -137,12 +144,49 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     });
 
     if (isAuthenticated) {
-      loadSound();
+      if (!pushRegisteredRef.current) {
+        pushRegisteredRef.current = true;
+        registerDeviceForPushNotifications().catch(() => {});
+      }
+
+      const responseSub = addNotificationResponseListener((data) => {
+        try {
+          if (typeof data?.link === 'string' && data.link.startsWith('/')) {
+            router.push(data.link as any);
+          } else if (data?.entityType && data?.entityId) {
+            const type = String(data.entityType).toLowerCase();
+            const map: Record<string, string> = {
+              lead: '/lead-detail',
+              deal: '/deal-detail',
+              contact: '/contact-detail',
+              project: '/project-detail',
+              inventory: '/inventory-detail',
+              company: '/company-detail',
+              activity: '/outcome',
+            };
+            const pathname = map[type];
+            if (type === 'activity') {
+              router.push(`/activity/${String(data.entityId)}` as any);
+            } else if (pathname) {
+              router.push({ pathname: pathname as any, params: { id: String(data.entityId) } });
+            }
+          }
+        } catch {
+          // Ignore invalid navigation payload
+        }
+      });
+
       fetchNotifications();
-      const interval = setInterval(() => fetchNotifications(true), 5000); // 5s polling for live feel
-      
+      // Active-only 60s refresh interval (plus immediate sync on foreground resume)
+      const interval = setInterval(() => {
+        if (appState.current === 'active') {
+          fetchNotifications(true);
+        }
+      }, 60000);
+
       return () => {
         subscription.remove();
+        responseSub.remove();
         clearInterval(interval);
         if (soundRef.current) {
             soundRef.current.unloadAsync().catch(() => {});
@@ -150,13 +194,14 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }
       };
     } else {
+        pushRegisteredRef.current = false;
         setNotifications([]);
         setUnreadCount(0);
         knownIdsRef.current = new Set();
         isInitialLoad.current = true;
         return () => subscription.remove();
     }
-  }, [isAuthenticated, fetchNotifications]);
+  }, [isAuthenticated, fetchNotifications, router]);
 
   return (
     <NotificationContext.Provider value={{

@@ -329,7 +329,7 @@ const DealCard = memo(({
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
             <Pressable 
-                delayPressIn={50}
+                unstable_pressDelay={50}
                 onPressIn={() => !isNonActionable && animatePress(0.97)}
                 onPressOut={() => !isNonActionable && animatePress(1)}
                 onPress={onPress}
@@ -948,7 +948,8 @@ export default function DealsScreen() {
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
-            Alert.alert("Update Failed", "Reverting reassignment.");
+            const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
+            Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting reassignment.");
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -970,7 +971,8 @@ export default function DealsScreen() {
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
-            Alert.alert("Update Failed", "Reverting stage change.");
+            const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
+            Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting stage change.");
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -992,7 +994,8 @@ export default function DealsScreen() {
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
-            Alert.alert("Update Failed", "Reverting status.");
+            const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
+            Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting status.");
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }

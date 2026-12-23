@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { 
-    View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, 
+import {
+    AppState, View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity,
     KeyboardAvoidingView, Platform, ActivityIndicator, Image,
     Dimensions, Alert, Pressable, Modal
 } from 'react-native';
@@ -91,8 +91,22 @@ export default function ConversationScreen() {
 
     useEffect(() => {
         fetchMessages();
-        const interval = setInterval(fetchMessages, 10000); // Poll every 10s
-        return () => clearInterval(interval);
+        let currentAppState = AppState.currentState;
+        const appSub = AppState.addEventListener('change', (nextState) => {
+            if (currentAppState.match(/inactive|background/) && nextState === 'active') {
+                fetchMessages();
+            }
+            currentAppState = nextState;
+        });
+        const interval = setInterval(() => {
+            if (currentAppState === 'active') {
+                fetchMessages();
+            }
+        }, 15000);
+        return () => {
+            appSub.remove();
+            clearInterval(interval);
+        };
     }, [fetchMessages]);
 
     const handleSendMessage = async () => {
