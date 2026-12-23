@@ -230,6 +230,57 @@ function decodeBase64UrlToJson(segment: string): Record<string, any> | null {
   }
 }
 
+function decodeJwtUserIdFromToken(token: unknown): string | null {
+  if (typeof token !== "string" || !token.trim()) return null;
+  const parts = token.trim().split(".");
+  if (parts.length < 2) return null;
+  const payload = decodeBase64UrlToJson(parts[1]);
+  const rawId = payload?.id || payload?._id || payload?.sub;
+  if (rawId === undefined || rawId === null) return null;
+  const clean = String(rawId).trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
+  return clean || null;
+}
+
+function validatePinnedSessionToken(config: any, token: string | null): Error | null {
+  if (config?.signal?.aborted) {
+    const abortErr = new Error("canceled");
+    (abortErr as any).code = "ERR_CANCELED";
+    (abortErr as any).name = "CanceledError";
+    return abortErr;
+  }
+  const expectedUserId = config?._expectedSessionUserId;
+  if (!expectedUserId) {
+    return null;
+  }
+  const cleanToken = typeof token === "string" && token.trim() ? token.trim() : null;
+  if (!cleanToken) {
+    const err = new Error("Session cleared before request dispatch");
+    (err as any).code = "SESSION_IDENTITY_CHANGED";
+    return err;
+  }
+  const jwtUserId = decodeJwtUserIdFromToken(cleanToken);
+  if (jwtUserId) {
+    if (jwtUserId !== expectedUserId) {
+      const err = new Error("Session identity changed before request dispatch");
+      (err as any).code = "SESSION_IDENTITY_CHANGED";
+      return err;
+    }
+    return null;
+  }
+  const expectedOpaqueToken = config?._expectedOpaqueToken;
+  if (expectedOpaqueToken && cleanToken !== expectedOpaqueToken) {
+    const err = new Error("Session token changed before request dispatch");
+    (err as any).code = "SESSION_IDENTITY_CHANGED";
+    return err;
+  }
+  if (!jwtUserId && !expectedOpaqueToken) {
+    const err = new Error("Unable to verify session token identity");
+    (err as any).code = "SESSION_IDENTITY_CHANGED";
+    return err;
+  }
+  return null;
+}
+
 export function resolveOfflineCacheUserScope(config?: any): string {
   const headers = config?.headers;
   const rawAuth =
@@ -503,6 +554,12 @@ axiosRetry(api, {
 api.interceptors.request.use(
   async (config) => {
     (config as any)._reqStartMs = Date.now();
+    if (config.signal?.aborted) {
+      const abortErr = new Error("canceled");
+      (abortErr as any).code = "ERR_CANCELED";
+      (abortErr as any).name = "CanceledError";
+      return Promise.reject(abortErr);
+    }
     if (!__DEV__) {
       const effectiveBase = String(config.baseURL ?? api.defaults.baseURL ?? "");
       if (!isApprovedProductionApiUrl(effectiveBase) || !isAllowedProductionRequestTarget(config.url)) {
@@ -514,13 +571,22 @@ api.interceptors.request.use(
       }
       config.maxRedirects = 0;
     }
+    let token: string | null = null;
     try {
-      const token = await storage.getItem("authToken");
-      if (token) {
-        config.headers = config.headers || ({} as any);
-        config.headers.Authorization = `Bearer ${token}`;
+      token = await storage.getItem("authToken");
+    } catch (storageErr) {
+      if ((config as any)._expectedSessionUserId) {
+        return Promise.reject(storageErr);
       }
-    } catch (_) { }
+    }
+    const pinnedErr = validatePinnedSessionToken(config, token);
+    if (pinnedErr) {
+      return Promise.reject(pinnedErr);
+    }
+    if (token) {
+      (config as any)._dispatchedAuthToken = token;
+      setHeaderValue(config, "Authorization", `Bearer ${token}`);
+    }
     if (__DEV__) {
       console.log(`[API] ${config.method?.toUpperCase()} ${sanitizeUrlPath(config.url)}`);
     }
@@ -705,9 +771,14 @@ api.interceptors.response.use(
             if (refreshErr || typeof newToken !== 'string' || !newToken.trim()) {
               return reject(refreshErr || new Error('SESSION_REFRESH_FAILED'));
             }
+            const retryErr = validatePinnedSessionToken(error.config, newToken);
+            if (retryErr) {
+              return reject(retryErr);
+            }
             const retryConfig = {
               ...error.config,
               _retry: true,
+              _dispatchedAuthToken: newToken,
             };
             setHeaderValue(retryConfig, 'Authorization', `Bearer ${newToken}`);
             resolve(api(retryConfig));
@@ -793,6 +864,11 @@ api.interceptors.response.use(
         isRefreshing = false;
         settleRefreshSubscribers(cleanAccess);
 
+        const retryErr = validatePinnedSessionToken(error.config, cleanAccess);
+        if (retryErr) {
+          return Promise.reject(retryErr);
+        }
+        (error.config as any)._dispatchedAuthToken = cleanAccess;
         setHeaderValue(error.config, 'Authorization', `Bearer ${cleanAccess}`);
         return api(error.config);
       } catch (refreshErr: any) {

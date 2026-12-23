@@ -10,7 +10,16 @@ import {
   SECURE_QUEUE_INDEX_KEY,
 } from '@/services/offlineQueue.service';
 import jarvisService, { JARVIS_SECURE_INDEX_KEY } from '@/services/jarvis.service';
-import { buildCallSyncCursorKey, LEGACY_GLOBAL_CALL_SYNC_KEY } from '@/services/CallSyncService';
+import { PermissionsAndroid, Platform } from 'react-native';
+import CallSyncService, { buildCallSyncCursorKey, LEGACY_GLOBAL_CALL_SYNC_KEY } from '@/services/CallSyncService';
+
+const mockCallLogLoad = jest.fn();
+jest.mock('react-native-call-log', () => ({
+  __esModule: true,
+  default: {
+    load: (...args: any[]) => mockCallLogLoad(...args),
+  },
+}));
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ replace: jest.fn(), push: jest.fn() }),
@@ -251,6 +260,74 @@ describe('AuthContext Session Lifecycle & Secure Cleanup (M0/M14)', () => {
       await result.current.login('jwt-a', 'ref-a', { _id: 'user-alpha', name: 'Alpha' });
     });
 
+    expect(await storage.getItem(buildCallSyncCursorKey('user-beta'))).toBeNull();
+  });
+
+  it('invalidates and cancels in-flight CallSyncService.syncLogs on AuthContext account switch and logout', async () => {
+    (Platform as any).OS = 'android';
+    jest.spyOn(PermissionsAndroid, 'requestMultiple').mockResolvedValue({
+      'android.permission.READ_CALL_LOG': PermissionsAndroid.RESULTS.GRANTED,
+      'android.permission.READ_PHONE_STATE': PermissionsAndroid.RESULTS.GRANTED,
+    } as any);
+    (api.get as jest.Mock).mockResolvedValue({ data: { success: false } });
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true } });
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.login('jwt-alpha', 'ref-alpha', { _id: 'user-alpha', name: 'Alpha' });
+      await storage.setItem(buildCallSyncCursorKey('user-alpha'), '1000');
+      await storage.setItem(buildCallSyncCursorKey('user-beta'), '4000');
+    });
+
+    let resolveSyncA!: (val: any[]) => void;
+    mockCallLogLoad.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveSyncA = res;
+        })
+    );
+
+    const inFlightA = CallSyncService.syncLogs();
+    await waitFor(() => expect(typeof resolveSyncA).toBe('function'));
+
+    // Account switch to Beta while Alpha's call-log read is pending
+    await act(async () => {
+      await result.current.login('jwt-beta', 'ref-beta', { _id: 'user-beta', name: 'Beta' });
+    });
+
+    resolveSyncA([{ phoneNumber: '9876543210', dateTime: '9500', duration: '20', type: 'OUTGOING' }]);
+    const staleResA = await inFlightA;
+    expect(staleResA.success).toBe(false);
+    expect(staleResA.error).toMatch(/Session changed during sync/);
+    expect(api.post).not.toHaveBeenCalled();
+    expect(await storage.getItem(buildCallSyncCursorKey('user-alpha'))).toBeNull();
+    expect(await storage.getItem(buildCallSyncCursorKey('user-beta'))).toBe('4000');
+
+    // Now Beta starts a sync and logout fires while Beta's API call is in flight
+    mockCallLogLoad.mockResolvedValueOnce([
+      { phoneNumber: '9811110000', dateTime: '5200', duration: '15', type: 'INCOMING' },
+    ]);
+    let resolveBetaApi!: (val: any) => void;
+    (api.post as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveBetaApi = res;
+        })
+    );
+
+    const inFlightB = CallSyncService.syncLogs();
+    await waitFor(() => expect(typeof resolveBetaApi).toBe('function'));
+
+    await act(async () => {
+      await result.current.logout(true);
+    });
+
+    resolveBetaApi({ data: { success: true } });
+    const abortedB = await inFlightB;
+    expect(abortedB.success).toBe(false);
+    expect(abortedB.error).toMatch(/Session changed during sync/);
     expect(await storage.getItem(buildCallSyncCursorKey('user-beta'))).toBeNull();
   });
 });

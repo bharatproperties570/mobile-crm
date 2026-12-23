@@ -85,6 +85,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
             setUser(freshUser);
             await storage.setItem("userData", JSON.stringify(freshUser));
+            const freshId = freshUser._id || freshUser.id ? String(freshUser._id || freshUser.id) : null;
+            if (freshId) {
+                CallSyncService.setActiveUserId(freshId);
+            }
             return { success: true, status: httpStatus };
         } catch (err: any) {
             // 401 is handled globally by api interceptor (do not duplicate logout here)
@@ -132,16 +136,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 console.log("[AuthContext] ✅ Token found — restoring session");
                 setToken(savedToken);
                 setRefreshToken(savedRefreshToken);
+                let restoredUserId: string | null = null;
                 if (savedUser) {
                     try {
-                        setUser(JSON.parse(savedUser));
+                        const parsed = JSON.parse(savedUser);
+                        setUser(parsed);
+                        restoredUserId = parsed?._id || parsed?.id ? String(parsed._id || parsed.id) : null;
                     } catch {
                         console.warn("[AuthContext] userData parse failed — ignoring cached user");
                     }
                 }
+                if (restoredUserId) {
+                    CallSyncService.setActiveUserId(restoredUserId);
+                }
                 // Refresh authoritative RBAC/user state from backend in background
                 refreshSessionUser().catch(() => {});
             } else {
+                CallSyncService.invalidateSession();
+                CallSyncService.setActiveUserId(null);
                 console.log("[AuthContext] No token — user must log in");
             }
         } catch (error) {
@@ -233,19 +245,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // ── Auth Actions ───────────────────────────────────────────────────────────
     const login = async (newToken: string, newRefreshToken: string, userData: any) => {
+        // Abort any in-flight call sync immediately before reading or mutating credentials
+        CallSyncService.invalidateSession();
+        CallSyncService.setActiveUserId(null);
+
         let switchedAccount = false;
-        let priorId: string | null = null;
+        let priorId: string | null = user?._id || user?.id || null;
         try {
             const priorRaw = await storage.getItem("userData");
             if (priorRaw) {
                 const priorUser = JSON.parse(priorRaw);
-                priorId = priorUser?._id || priorUser?.id || null;
-                const nextId = userData?._id || userData?.id;
-                if (priorId && nextId && String(priorId) !== String(nextId)) {
-                    switchedAccount = true;
-                }
+                priorId = priorUser?._id || priorUser?.id || priorId;
             }
         } catch {}
+
+        const nextId = userData?._id || userData?.id;
+        if (priorId && nextId && String(priorId) !== String(nextId)) {
+            switchedAccount = true;
+        }
 
         // Purge prior AsyncStorage API/UI caches on login (and offline queues + prior call-sync cursor when switching accounts)
         await clearUserAsyncCaches(switchedAccount);
@@ -255,8 +272,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await CallSyncService.retireLegacyGlobalCursor();
         }
 
-        const nextUserId = userData?._id || userData?.id ? String(userData._id || userData.id) : null;
-        CallSyncService.setActiveUserId(nextUserId);
+        const nextUserId = nextId ? String(nextId) : null;
 
         setToken(newToken);
         setRefreshToken(newRefreshToken);
@@ -266,36 +282,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             storage.setItem("refreshToken", newRefreshToken),
             storage.setItem("userData", JSON.stringify(userData)),
         ]);
+        CallSyncService.setActiveUserId(nextUserId);
     };
 
     const logout = async (skipServerRevoke = false) => {
+        // Immediately cancel any in-flight sync and block new syncs during logout transition
+        CallSyncService.setLogoutInProgress(true);
+
         const currentToken = token;
         const currentRefresh = refreshToken;
         const priorUserId = user?._id || user?.id || null;
 
-        if (!skipServerRevoke && currentToken) {
-            try {
-                await api.post(
-                    "/auth/logout",
-                    { refreshToken: currentRefresh },
-                    { timeout: 3000 }
-                );
-            } catch {
-                // Best-effort server token revocation; proceed with local cleanup
+        try {
+            if (!skipServerRevoke && currentToken) {
+                try {
+                    await api.post(
+                        "/auth/logout",
+                        { refreshToken: currentRefresh },
+                        { timeout: 3000 }
+                    );
+                } catch {
+                    // Best-effort server token revocation; proceed with local cleanup
+                }
             }
-        }
 
-        await CallSyncService.clearSyncCursor(priorUserId);
-        setToken(null);
-        setRefreshToken(null);
-        setUser(null);
-        await Promise.all([
-            storage.deleteItem("authToken"),
-            storage.deleteItem("refreshToken"),
-            storage.deleteItem("userData"),
-        ]);
-        // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
-        await clearUserAsyncCaches(true);
+            await CallSyncService.clearSyncCursor(priorUserId);
+            setToken(null);
+            setRefreshToken(null);
+            setUser(null);
+            await Promise.all([
+                storage.deleteItem("authToken"),
+                storage.deleteItem("refreshToken"),
+                storage.deleteItem("userData"),
+            ]);
+            // Clear all user-scoped caches and pending offline queues (AsyncStorage + protected SecureStore)
+            await clearUserAsyncCaches(true);
+        } finally {
+            CallSyncService.setLogoutInProgress(false);
+        }
     };
 
     return (

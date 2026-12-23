@@ -55,6 +55,16 @@ function decodeJwtUserId(token: string | null): string | null {
     }
 }
 
+function parseUserDataId(rawUser: string | null): string | null {
+    if (!rawUser) return null;
+    try {
+        const parsed = JSON.parse(rawUser);
+        return sanitizeCallSyncUserId(parsed?._id || parsed?.id);
+    } catch {
+        return null;
+    }
+}
+
 export interface MobileCall {
     id: string;
     number: string;
@@ -64,10 +74,22 @@ export interface MobileCall {
     name?: string;
 }
 
+interface SyncSessionSnapshot {
+    userId: string;
+    token: string;
+    jwtUserId: string | null;
+    generation: number;
+    abortController: AbortController;
+    aborted: boolean;
+}
+
 class CallSyncService {
     private static instance: CallSyncService;
-    private isSyncing: boolean = false;
+    private inFlightSync: SyncSessionSnapshot | null = null;
     private activeUserId: string | null = null;
+    private sessionGeneration: number = 0;
+    private logoutInProgress: boolean = false;
+    private pendingCursorWrite: Promise<void> | null = null;
 
     private constructor() {}
 
@@ -78,31 +100,226 @@ class CallSyncService {
         return CallSyncService.instance;
     }
 
+    /**
+     * Immediately invalidates and aborts any in-flight call sync so a logout or
+     * account switch cannot emit requests or overwrite cursors for another session.
+     */
+    public invalidateSession(): void {
+        this.sessionGeneration += 1;
+        if (this.inFlightSync) {
+            this.inFlightSync.aborted = true;
+            try {
+                this.inFlightSync.abortController.abort();
+            } catch {
+                // Ignore AbortController environment quirks
+            }
+        }
+    }
+
+    public setLogoutInProgress(inProgress: boolean): void {
+        this.logoutInProgress = inProgress;
+        if (inProgress) {
+            this.invalidateSession();
+            this.activeUserId = null;
+        }
+    }
+
     public setActiveUserId(userId: string | null): void {
-        this.activeUserId = sanitizeCallSyncUserId(userId);
+        const nextId = sanitizeCallSyncUserId(userId);
+        if (nextId !== this.activeUserId || nextId === null) {
+            this.invalidateSession();
+        }
+        this.activeUserId = nextId;
+        if (nextId !== null) {
+            this.logoutInProgress = false;
+        }
     }
 
     public async resolveAuthenticatedUserId(): Promise<string | null> {
-        try {
-            const rawUser = await storage.getItem('userData');
-            if (rawUser) {
-                const parsed = JSON.parse(rawUser);
-                const id = sanitizeCallSyncUserId(parsed?._id || parsed?.id);
-                if (id) return id;
-            }
-        } catch {
-            // Fall through to JWT/activeUserId resolution
-        }
-
+        // Prefer JWT authToken identity because API requests authenticate using authToken;
+        // userData may lag behind or be stale during session transitions.
         try {
             const token = await storage.getItem('authToken');
             const jwtId = decodeJwtUserId(token);
             if (jwtId) return jwtId;
         } catch {
+            // Fall through to cached userData / activeUserId
+        }
+
+        try {
+            const rawUser = await storage.getItem('userData');
+            const id = parseUserDataId(rawUser);
+            if (id) return id;
+        } catch {
             // Fall through to explicit activeUserId
         }
 
         return this.activeUserId;
+    }
+
+    private async captureSessionSnapshot(): Promise<{ snapshot: SyncSessionSnapshot | null; error?: string }> {
+        if (this.logoutInProgress) {
+            return { snapshot: null, error: 'Authentication required' };
+        }
+
+        let rawToken: string | null = null;
+        let rawUser: string | null = null;
+        try {
+            [rawToken, rawUser] = await Promise.all([
+                storage.getItem('authToken'),
+                storage.getItem('userData'),
+            ]);
+        } catch {
+            return { snapshot: null, error: 'Authentication required' };
+        }
+
+        const token = typeof rawToken === 'string' && rawToken.trim() ? rawToken.trim() : null;
+        if (!token) {
+            return { snapshot: null, error: 'Authentication required' };
+        }
+
+        const jwtUserId = decodeJwtUserId(token);
+        const userDataId = parseUserDataId(rawUser);
+        const activeId = this.activeUserId;
+
+        if (jwtUserId && userDataId && jwtUserId !== userDataId) {
+            return { snapshot: null, error: 'Session identity mismatch' };
+        }
+        if (activeId && jwtUserId && activeId !== jwtUserId) {
+            return { snapshot: null, error: 'Session identity mismatch' };
+        }
+        if (activeId && userDataId && activeId !== userDataId) {
+            return { snapshot: null, error: 'Session identity mismatch' };
+        }
+
+        const userId = jwtUserId || userDataId || activeId;
+        if (!userId) {
+            return { snapshot: null, error: 'Authentication required' };
+        }
+
+        return {
+            snapshot: {
+                userId,
+                token,
+                jwtUserId,
+                generation: this.sessionGeneration,
+                abortController: new AbortController(),
+                aborted: false,
+            },
+        };
+    }
+
+    private responseMatchesSnapshot(snapshot: SyncSessionSnapshot, response: any): boolean {
+        const reqConfig = response?.config;
+        if (!reqConfig || typeof reqConfig !== 'object') {
+            return true;
+        }
+
+        if (
+            reqConfig._expectedSessionUserId !== undefined &&
+            sanitizeCallSyncUserId(reqConfig._expectedSessionUserId) !== snapshot.userId
+        ) {
+            return false;
+        }
+
+        const headers = reqConfig.headers;
+        const rawAuthHeader =
+            typeof headers?.get === 'function'
+                ? headers.get('Authorization') || headers.get('authorization')
+                : headers?.Authorization || headers?.authorization;
+        const dispatchedToken =
+            typeof reqConfig._dispatchedAuthToken === 'string' && reqConfig._dispatchedAuthToken.trim()
+                ? reqConfig._dispatchedAuthToken.trim()
+                : typeof rawAuthHeader === 'string' && /^Bearer\s+/i.test(rawAuthHeader)
+                  ? rawAuthHeader.replace(/^Bearer\s+/i, '').trim()
+                  : null;
+
+        if (!dispatchedToken) {
+            // If Axios config carries headers/request metadata without any auth token, do not associate response
+            return false;
+        }
+
+        const dispatchedJwtId = decodeJwtUserId(dispatchedToken);
+        if (dispatchedJwtId) {
+            return dispatchedJwtId === snapshot.userId;
+        }
+
+        if (snapshot.jwtUserId) {
+            return false;
+        }
+
+        return dispatchedToken === snapshot.token;
+    }
+
+    private async isSnapshotStillValid(snapshot: SyncSessionSnapshot, response?: any): Promise<boolean> {
+        if (
+            this.logoutInProgress ||
+            snapshot.aborted ||
+            snapshot.abortController.signal.aborted ||
+            this.sessionGeneration !== snapshot.generation ||
+            this.inFlightSync !== snapshot ||
+            (this.activeUserId !== null && this.activeUserId !== snapshot.userId)
+        ) {
+            return false;
+        }
+
+        if (response !== undefined && !this.responseMatchesSnapshot(snapshot, response)) {
+            return false;
+        }
+
+        let rawToken: string | null = null;
+        let rawUser: string | null = null;
+        try {
+            [rawToken, rawUser] = await Promise.all([
+                storage.getItem('authToken'),
+                storage.getItem('userData'),
+            ]);
+        } catch {
+            return false;
+        }
+
+        const currentToken = typeof rawToken === 'string' && rawToken.trim() ? rawToken.trim() : null;
+        if (!currentToken) {
+            return false;
+        }
+
+        const currentJwtId = decodeJwtUserId(currentToken);
+        const currentUserDataId = parseUserDataId(rawUser);
+
+        if (currentJwtId) {
+            if (currentJwtId !== snapshot.userId) {
+                return false;
+            }
+            if (currentUserDataId && currentUserDataId !== snapshot.userId) {
+                return false;
+            }
+        } else {
+            if (snapshot.jwtUserId) {
+                return false;
+            }
+            if (currentToken !== snapshot.token) {
+                return false;
+            }
+            if (currentUserDataId && currentUserDataId !== snapshot.userId) {
+                return false;
+            }
+            if (!currentUserDataId && this.activeUserId !== snapshot.userId) {
+                return false;
+            }
+        }
+
+        if (
+            this.logoutInProgress ||
+            snapshot.aborted ||
+            snapshot.abortController.signal.aborted ||
+            this.sessionGeneration !== snapshot.generation ||
+            this.inFlightSync !== snapshot ||
+            (this.activeUserId !== null && this.activeUserId !== snapshot.userId)
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -117,20 +334,35 @@ class CallSyncService {
      * Clears the user-scoped call-sync cursor and any legacy global cursor during logout or account switch.
      */
     public async clearSyncCursor(userId?: string | null): Promise<void> {
+        const priorActiveId = this.activeUserId;
+        this.invalidateSession();
+        this.activeUserId = null;
+
+        if (this.pendingCursorWrite) {
+            await this.pendingCursorWrite.catch(() => {});
+        }
+
         const targets = new Set<string>();
         const explicitId = sanitizeCallSyncUserId(userId);
         if (explicitId) {
             targets.add(buildCallSyncCursorKey(explicitId));
         }
-        if (this.activeUserId) {
-            targets.add(buildCallSyncCursorKey(this.activeUserId));
-        }
-        const resolvedId = await this.resolveAuthenticatedUserId().catch(() => null);
-        if (resolvedId) {
-            targets.add(buildCallSyncCursorKey(resolvedId));
+        if (priorActiveId) {
+            targets.add(buildCallSyncCursorKey(priorActiveId));
         }
 
-        this.activeUserId = null;
+        const [rawToken, rawUser] = await Promise.all([
+            storage.getItem('authToken').catch(() => null),
+            storage.getItem('userData').catch(() => null),
+        ]);
+        const jwtId = decodeJwtUserId(rawToken);
+        if (jwtId) {
+            targets.add(buildCallSyncCursorKey(jwtId));
+        }
+        const userDataId = parseUserDataId(rawUser);
+        if (userDataId) {
+            targets.add(buildCallSyncCursorKey(userDataId));
+        }
 
         await Promise.all([
             this.retireLegacyGlobalCursor(),
@@ -164,35 +396,61 @@ class CallSyncService {
      * Fetch call logs from the device and sync to the server under the authenticated user's isolated cursor.
      */
     public async syncLogs(): Promise<{ success: boolean; count: number; error?: string; pendingResolutions?: any[] }> {
-        if (this.isSyncing) return { success: false, count: 0, error: 'Sync already in progress' };
-
-        const userId = await this.resolveAuthenticatedUserId();
-        if (!userId) {
-            return { success: false, count: 0, error: 'Authentication required' };
+        if (this.inFlightSync && !this.inFlightSync.aborted) {
+            return { success: false, count: 0, error: 'Sync already in progress' };
         }
 
-        const hasPermission = await this.requestPermissions();
-        if (!hasPermission) return { success: false, count: 0, error: 'Permission denied' };
-
-        const callLogModule = loadCallLogModule();
-        if (!callLogModule) {
-            console.warn('[CallSync] Skipping sync: CallLog module not linked.');
-            return { success: false, count: 0, error: 'Module not linked' };
+        const { snapshot, error } = await this.captureSessionSnapshot();
+        if (!snapshot) {
+            return { success: false, count: 0, error: error || 'Authentication required' };
         }
 
-        this.isSyncing = true;
+        if (snapshot.generation !== this.sessionGeneration || this.logoutInProgress) {
+            return { success: false, count: 0, error: 'Session changed during sync' };
+        }
+        if (this.inFlightSync && !this.inFlightSync.aborted) {
+            return { success: false, count: 0, error: 'Sync already in progress' };
+        }
+
+        this.inFlightSync = snapshot;
 
         try {
+            const hasPermission = await this.requestPermissions();
+            if (!(await this.isSnapshotStillValid(snapshot))) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
+            if (!hasPermission) {
+                return { success: false, count: 0, error: 'Permission denied' };
+            }
+
+            const callLogModule = loadCallLogModule();
+            if (!callLogModule) {
+                console.warn('[CallSync] Skipping sync: CallLog module not linked.');
+                return { success: false, count: 0, error: 'Module not linked' };
+            }
+
+            if (!(await this.isSnapshotStillValid(snapshot))) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
+
             // Safely retire legacy global cursor without advancing the active user's watermark
             await this.retireLegacyGlobalCursor();
 
             // 1. Read user-scoped sync cursor so accounts cannot skip or overwrite each other's calls
-            const cursorKey = buildCallSyncCursorKey(userId);
+            const cursorKey = buildCallSyncCursorKey(snapshot.userId);
             const lastSync = (await storage.getItem(cursorKey)) || '0';
             const lastSyncNum = parseInt(lastSync, 10) || 0;
 
+            if (!(await this.isSnapshotStillValid(snapshot))) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
+
             // 2. Fetch logs from device (Limit to last 100 for performance)
             const logs = await callLogModule.load(100);
+
+            if (!(await this.isSnapshotStillValid(snapshot))) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
 
             if (!logs || logs.length === 0) {
                 return { success: true, count: 0 };
@@ -224,12 +482,48 @@ class CallSyncService {
                 return { success: true, count: 0 };
             }
 
-            // 4. Send to backend
-            const response = await api.post('/activities/mobile-sync', { calls, messages: [] });
+            // Verify identity right before dispatching API request
+            if (!(await this.isSnapshotStillValid(snapshot))) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
+
+            const requestConfig: Record<string, any> = {
+                signal: snapshot.abortController.signal,
+                _expectedSessionUserId: snapshot.userId,
+            };
+            if (!snapshot.jwtUserId) {
+                requestConfig._expectedOpaqueToken = snapshot.token;
+            }
+
+            // 4. Send to backend pinned to the captured session
+            const response = await api.post('/activities/mobile-sync', { calls, messages: [] }, requestConfig);
+
+            // Re-verify identity and response association before persisting cursor
+            if (!(await this.isSnapshotStillValid(snapshot, response))) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
 
             if (response.data?.success) {
                 const latestTs = calls.reduce((max, c) => Math.max(max, c.timestamp), lastSyncNum);
-                await storage.setItem(cursorKey, String(latestTs || Date.now()));
+
+                if (!(await this.isSnapshotStillValid(snapshot, response))) {
+                    return { success: false, count: 0, error: 'Session changed during sync' };
+                }
+
+                const writePromise = storage.setItem(cursorKey, String(latestTs || Date.now()));
+                this.pendingCursorWrite = writePromise;
+                try {
+                    await writePromise;
+                } finally {
+                    if (this.pendingCursorWrite === writePromise) {
+                        this.pendingCursorWrite = null;
+                    }
+                }
+
+                if (!(await this.isSnapshotStillValid(snapshot, response))) {
+                    return { success: false, count: 0, error: 'Session changed during sync' };
+                }
+
                 return {
                     success: true,
                     count: calls.length,
@@ -240,10 +534,22 @@ class CallSyncService {
             }
 
         } catch (err: any) {
+            if (
+                snapshot.aborted ||
+                snapshot.abortController.signal.aborted ||
+                err?.code === 'ERR_CANCELED' ||
+                err?.code === 'SESSION_IDENTITY_CHANGED' ||
+                err?.name === 'CanceledError' ||
+                err?.name === 'AbortError'
+            ) {
+                return { success: false, count: 0, error: 'Session changed during sync' };
+            }
             console.warn('[CallSync] Sync failed:', err?.message || 'Unknown error');
             return { success: false, count: 0, error: err?.message || 'Sync failed' };
         } finally {
-            this.isSyncing = false;
+            if (this.inFlightSync === snapshot) {
+                this.inFlightSync = null;
+            }
         }
     }
 }
