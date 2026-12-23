@@ -5,6 +5,7 @@ import {
     enqueueOfflineMutation,
     isNetworkOfflineError,
 } from './offlineQueue.service';
+import { validateUploadAsset } from '@/utils/uploadPolicy';
 
 export interface GeoCaptureResult {
     latitude: number;
@@ -65,12 +66,24 @@ export async function getCurrentPositionBestEffort(): Promise<GeoCaptureResult |
 }
 
 export async function uploadRentalEvidencePhoto(
-    asset: { uri: string; fileName?: string | null; name?: string | null; mimeType?: string | null },
+    asset: {
+        uri: string;
+        fileName?: string | null;
+        name?: string | null;
+        mimeType?: string | null;
+        size?: number | null;
+        fileSize?: number | null;
+    },
     meta: { entityType?: string; entityName?: string; docCategory?: string; docType?: string } = {}
 ): Promise<string> {
+    const check = validateUploadAsset(asset, { imagesOnly: true });
+    if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+        throw new Error(check.message || 'Unsupported rental evidence image.');
+    }
+
     const formData = new FormData();
-    const filename = asset.fileName || asset.name || `rental_evidence_${Date.now()}.jpg`;
-    const mimeType = asset.mimeType || 'image/jpeg';
+    const filename = check.normalizedFileName;
+    const mimeType = check.normalizedMimeType;
 
     if (Platform.OS === 'web') {
         const resp = await fetch(asset.uri);

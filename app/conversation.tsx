@@ -11,6 +11,7 @@ import { getMessagingStream, sendReply } from '@/services/activities.service';
 import api from '@/services/api';
 import * as DocumentPicker from 'expo-document-picker';
 import { safeApiCall } from '@/services/api.helpers';
+import { validateUploadAsset } from '@/utils/uploadPolicy';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -166,17 +167,25 @@ export default function ConversationScreen() {
     const handlePickMedia = async () => {
         try {
             const result = await DocumentPicker.getDocumentAsync({
-                type: ['image/*', 'application/pdf', 'video/*'],
+                type: ['image/jpeg', 'image/png', 'application/pdf'],
                 copyToCacheDirectory: true
             });
 
             if (!result.canceled && result.assets && result.assets.length > 0) {
                 const file = result.assets[0];
-                
+                const check = validateUploadAsset(file);
+                if (!check.valid) {
+                    Alert.alert(
+                        check.reason === 'VIDEO_NOT_SUPPORTED' ? "Video Unavailable" : "Unsupported File",
+                        check.message || "This file cannot be uploaded."
+                    );
+                    return;
+                }
+
                 // Confirm sending
                 Alert.alert(
                     "Send File?",
-                    `Do you want to send ${file.name}?`,
+                    `Do you want to send ${check.normalizedFileName}?`,
                     [
                         { text: "Cancel", style: "cancel" },
                         { 
@@ -192,14 +201,23 @@ export default function ConversationScreen() {
     };
 
     const uploadAndSendMedia = async (file: any) => {
+        const check = validateUploadAsset(file);
+        if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+            Alert.alert(
+                check.reason === 'VIDEO_NOT_SUPPORTED' ? "Video Unavailable" : "Unsupported File",
+                check.message || "This file cannot be uploaded."
+            );
+            return;
+        }
+
         setSending(true);
         try {
             // First upload to our media endpoint
             const formData = new FormData();
             formData.append('file', {
                 uri: file.uri,
-                name: file.name,
-                type: file.mimeType || 'application/octet-stream'
+                name: check.normalizedFileName,
+                type: check.normalizedMimeType
             } as any);
 
             // Using the central api instance for upload to ensure auth headers are included
@@ -213,9 +231,9 @@ export default function ConversationScreen() {
                     phoneNumber: phone as string,
                     channel: (via as string).toLowerCase(),
                     attachment: {
-                        type: file.mimeType?.startsWith('image') ? 'image' : (file.mimeType?.startsWith('video') ? 'video' : 'document'),
+                        type: check.normalizedMimeType.startsWith('image/') ? 'image' : 'document',
                         url: uploadData.url,
-                        filename: file.name
+                        filename: check.normalizedFileName
                     }
                 });
                 if (res.success) fetchMessages();

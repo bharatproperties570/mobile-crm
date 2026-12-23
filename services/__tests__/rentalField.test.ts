@@ -103,4 +103,33 @@ describe('Rental Field Service & Unified Offline Queue Integration (M16-R2)', ()
       uploadRentalEvidencePhoto({ uri: 'file:///local/photo.jpg', fileName: 'photo.jpg' })
     ).rejects.toThrow(/without a remote URL/);
   });
+
+  it('blocks unsupported MIME types, video, audio, and oversized files before calling /upload (M16-R2.31 WP4)', async () => {
+    await expect(
+      uploadRentalEvidencePhoto({
+        uri: 'file:///local/clip.mp4',
+        fileName: 'clip.mp4',
+        mimeType: 'video/mp4',
+      })
+    ).rejects.toThrow(/Video uploads are currently unavailable/);
+
+    await expect(
+      uploadRentalEvidencePhoto({
+        uri: 'file:///local/doc.pdf',
+        fileName: 'doc.pdf',
+        mimeType: 'application/pdf',
+      })
+    ).rejects.toThrow(/Only JPEG and PNG images/);
+
+    await expect(
+      uploadRentalEvidencePhoto({
+        uri: 'file:///local/big.jpg',
+        fileName: 'big.jpg',
+        mimeType: 'image/jpeg',
+        size: 30 * 1024 * 1024,
+      })
+    ).rejects.toThrow(/25 MB/);
+
+    expect(api.post).not.toHaveBeenCalled();
+  });
 });
