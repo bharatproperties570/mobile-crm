@@ -355,7 +355,12 @@ function isConfirmedBackendInvalidCredential403(data: any): boolean {
  */
 export function classifyRefreshFailure(refreshErr: any): RefreshFailureClassification {
   const code = typeof refreshErr?.code === "string" ? refreshErr.code.trim().toUpperCase() : "";
-  if (code === "SECURESTORE_WRITE_FAILED" || code === "SECURESTORE_READ_FAILED") {
+  if (
+    code === "SECURESTORE_WRITE_FAILED" ||
+    code === "SECURESTORE_READ_FAILED" ||
+    code === "SESSION_IDENTITY_CHANGED" ||
+    code === "ERR_CANCELED"
+  ) {
     return { kind: "transient_failure", clearSession: false, reason: code };
   }
   if (code === "SESSION_EXPIRED" || refreshErr?.message === "SESSION_EXPIRED") {
@@ -840,6 +845,12 @@ api.interceptors.response.use(
           typeof newRefreshToken === 'string' && newRefreshToken.trim().length > 0
             ? newRefreshToken.trim()
             : null;
+
+        // Validate refreshed token against pinned session identity BEFORE persisting credentials or settling subscribers
+        const prePersistPinErr = validatePinnedSessionToken(error.config, cleanAccess);
+        if (prePersistPinErr) {
+          throw prePersistPinErr;
+        }
 
         let priorAccessToken: string | null = null;
         try {
