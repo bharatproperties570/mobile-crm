@@ -13,6 +13,7 @@ import { getMatchingDeals } from "@/services/deals.service";
 import { getLeadScores, getStageDensity } from "@/services/stageEngine.service";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
@@ -112,7 +113,8 @@ const LeadScoreRing = memo(({ score, color, size = 40 }: any) => {
 const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: any) => {
     const router = useRouter();
     const { theme, isDarkMode } = useTheme();
-    const { getLookupsByType } = useLookup();
+    const { getLookupsByType, getLookupValue } = useLookup();
+    const { findUser } = useUsers();
     const [activeSection, setActiveSection] = useState<string | null>(null);
     const [newTag, setNewTag] = useState("");
     const [updating, setUpdating] = useState(false);
@@ -231,7 +233,8 @@ const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: 
                                 onPress={() => {
                                     const phone = lead.mobile;
                                     const name = leadName(lead);
-                                    const text = `Lead Details:\nName: ${name}\nPhone: ${phone}\nRequirement: ${lead.requirement?.lookup_value || lead.requirement || 'N/A'}`;
+                                    const reqLabel = resolveName(lead.requirement, getLookupValue, findUser) || "N/A";
+                                    const text = `Lead Details:\nName: ${name}\nPhone: ${phone}\nRequirement: ${reqLabel}`;
                                     shareContent({ title: "Lead Details", message: text });
                                 }}
                             />
@@ -391,7 +394,12 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
     
     if (!combinedLocation) combinedLocation = "Location Unspecified";
 
-    const budgetText = lead.budgetMax ? `₹${formatAmount(lead.budgetMax)}` : (lead.budgetMin ? `₹${formatAmount(lead.budgetMin)}` : (lead.budget?.lookup_value || getLookupValue("Budget", lead.budget) || null));
+    const budgetLookup = getLookupValue("Budget", lead.budget);
+    const budgetText = lead.budgetMax
+        ? `₹${formatAmount(lead.budgetMax)}`
+        : lead.budgetMin
+        ? `₹${formatAmount(lead.budgetMin)}`
+        : lead.budget?.lookup_value || (budgetLookup !== "—" ? budgetLookup : null);
     
     const resolveLookupArr = (type: string, val: any) => {
         if (!val) return "";
@@ -578,8 +586,10 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
 
 export default function LeadsScreen() {
     const router = useRouter();
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const themeCtx = useTheme();
+    const { theme, isDarkMode } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const { isAuthenticated } = useAuth();
     const insets = useSafeAreaInsets();
     const { getLookupValue, getLookupsByType } = useLookup();
@@ -1138,16 +1148,16 @@ export default function LeadsScreen() {
     );
 
     const renderHeader = () => (
-        <View style={styles.heroWrapper}>
-            <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                <View style={styles.heroGlow} pointerEvents="none" />
+        <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+            <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                 <View style={styles.headerTop}>
                     <View style={{ flex: 1 }}>
                         <View style={styles.headerTitleLine}>
                             <Text style={styles.headerTitle}>SALES PIPELINE</Text>
                             <View style={styles.whiteCountBadge}>
-                                <Text style={styles.whiteCountBadgeText}>{leads.length}</Text>
+                                <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{leads.length}</Text>
                             </View>
                         </View>
                         <Text style={styles.headerSub}>{stats.total} Total Records</Text>
@@ -1164,20 +1174,20 @@ export default function LeadsScreen() {
                         </TouchableOpacity>
                         <TouchableOpacity
                             onPress={() => setFilterVisible(true)}
-                            style={[styles.heroIconBtn, activeFilterCount > 0 && { backgroundColor: '#2563EB' }]}
+                            style={[styles.heroIconBtn, activeFilterCount > 0 && { backgroundColor: accents.primary }]}
                             accessibilityRole="button"
                             accessibilityLabel="Filter leads"
                         >
                             <Ionicons name="options-outline" size={18} color="#FFFFFF" />
                             {activeFilterCount > 0 && (
                                 <View style={styles.filterBadge}>
-                                    <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                    <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
                                 </View>
                             )}
                         </TouchableOpacity>
                         <TouchableOpacity
                             onPress={() => router.push("/add-lead")}
-                            style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                            style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                             accessibilityRole="button"
                             accessibilityLabel="Add lead"
                         >
@@ -1196,7 +1206,7 @@ export default function LeadsScreen() {
                         onChangeText={setSearch}
                     />
                     {(searching || (loading && leads.length > 0)) && (
-                        <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 6 }} />
                     )}
                     {search.length > 0 && (
                         <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -1212,7 +1222,7 @@ export default function LeadsScreen() {
 
     return (
         <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
             {renderHeader()}
             <ActiveFilterChipsBar chips={leadFilterChips} onClearAll={() => setAdvFilters(EMPTY_LEAD_FILTERS)} />
             <FlatList
@@ -1255,13 +1265,13 @@ export default function LeadsScreen() {
                         activeRowRef.current = null;
                     }
                 }}
-                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
+                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primaryTint} />}
                 contentContainerStyle={{ paddingTop: 12, paddingHorizontal: 10, paddingBottom: 110 }}
-                ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 16 }} /> : null}
+                ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginVertical: 16 }} /> : null}
                 ListEmptyComponent={
                     loading ? (
                         <View style={styles.empty}>
-                            <ActivityIndicator size="large" color="#2563EB" />
+                            <ActivityIndicator size="large" color={accents.primaryTint} />
                             <Text style={[styles.emptyText, { color: theme.textMuted }]}>Loading leads...</Text>
                         </View>
                     ) : (
@@ -1324,7 +1334,7 @@ export default function LeadsScreen() {
                         <ActionSheetHeader
                             title="Sort Leads"
                             subtitle="Order leads by recency, activity, or intent"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort modal"
@@ -1338,7 +1348,7 @@ export default function LeadsScreen() {
                                 { label: 'High Intent Score', by: 'intent_index', order: -1, icon: 'trending-up-outline' }
                             ].map((opt: any) => {
                                 const selected = sortConfig.label === opt.label;
-                                const activeColor = '#2563EB';
+                                const activeColor = accents.primaryTint;
                                 return (
                                     <TouchableOpacity
                                         key={opt.label}
@@ -1346,7 +1356,7 @@ export default function LeadsScreen() {
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: selected ? '#2563EB18' : (isDarkMode || theme.background === '#121212' ? 'rgba(255,255,255,0.04)' : '#F8FAFC'),
+                                                backgroundColor: selected ? accents.primarySoft : (isDark ? 'rgba(255,255,255,0.04)' : '#F8FAFC'),
                                                 borderColor: selected ? activeColor : theme.border,
                                             },
                                         ]}

@@ -15,6 +15,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
@@ -72,6 +73,7 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
     onSwipeWillOpen?: (ref: any) => void;
 }) => {
     const { theme: cardTheme, isDarkMode: cardIsDark } = useTheme();
+    const { findTeam } = useUsers();
     const darkModeActive = Boolean(cardIsDark) || cardTheme.background === '#121212' || cardTheme.background === '#0F172A';
     const cBg = darkModeActive ? (cardTheme.card || '#181818') : '#FFFFFF';
     const cBorder = darkModeActive ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
@@ -111,31 +113,31 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
         if (performedBy && typeof performedBy === 'string' &&
             performedBy !== "System" &&
             performedBy !== "Bharat Properties") {
-            return performedBy;
+            const resolvedActor = resolveDisplayValue(performedBy, { findUser, findTeam, fallback: "" });
+            if (resolvedActor && resolvedActor !== "Bharat Properties") return resolvedActor;
         }
 
         const assigned = item.assignedTo;
         if (assigned) {
-            if (typeof assigned === 'object' && assigned !== null) {
-                const name = (assigned as any).fullName || (assigned as any).name || (assigned as any).lookup_value;
-                if (name && name !== "Bharat Properties") return name;
-            }
-            const user = findUser(String(assigned));
-            if (user && (user.fullName || user.name) && user.name !== "Bharat Properties") return user.fullName || user.name;
+            const resolvedAssigned = resolveDisplayValue(assigned, { findUser, findTeam, fallback: "" });
+            if (resolvedAssigned && resolvedAssigned !== "Bharat Properties") return resolvedAssigned;
         }
 
         const creator = (item as any).createdBy || (item as any).creator || (item as any).user || (item as any).author;
         if (creator) {
-            if (typeof creator === 'object' && creator !== null) {
-                const name = (creator as any).fullName || (creator as any).name || (creator as any).lookup_value;
-                if (name && name !== "Bharat Properties") return name;
-            }
-            const user = findUser(String(creator));
-            if (user && (user.fullName || user.name)) return user.fullName || user.name;
+            const resolvedCreator = resolveDisplayValue(creator, { findUser, findTeam, fallback: "" });
+            if (resolvedCreator) return resolvedCreator;
         }
 
         return "Unassigned";
-    }, [item.assignedTo, (item as any).createdBy, (item as any).creator, (item as any).user, (item as any).author, (item as any).performedBy, findUser]);
+    }, [item.assignedTo, (item as any).createdBy, (item as any).creator, (item as any).user, (item as any).author, (item as any).performedBy, findUser, findTeam]);
+
+    const teamBadgeLabel = useMemo(() => {
+        const rawTeam = (item.assignedTo as any)?.team || (item as any).team;
+        if (!rawTeam) return "";
+        const resolved = resolveDisplayValue(rawTeam, { findTeam, findUser, fallback: "" });
+        return resolved ? resolved.substring(0, 3).toUpperCase() : "";
+    }, [item.assignedTo, (item as any).team, findTeam, findUser]);
 
     const renderLeftActions = () => (
         <View style={styles.leftActions}>
@@ -277,11 +279,11 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
                         <View style={styles.assigneeContainer}>
                             <View style={[styles.assigneeTextContent, { backgroundColor: cSubBg, borderColor: cBorder }]}>
                                 <Text style={[styles.assigneeName, { color: cSecondary }]} numberOfLines={1}>{assignedName}</Text>
-                                {item.assignedTo?.team && (
+                                {teamBadgeLabel ? (
                                     <View style={[styles.teamBadge, { backgroundColor: '#2563EB18', borderColor: '#2563EB35' }]}>
-                                        <Text style={[styles.teamBadgeText, { color: cAccent }]}>{item.assignedTo.team.substring(0, 3).toUpperCase()}</Text>
+                                        <Text style={[styles.teamBadgeText, { color: cAccent }]}>{teamBadgeLabel}</Text>
                                     </View>
-                                )}
+                                ) : null}
                             </View>
                         </View>
                     </View>

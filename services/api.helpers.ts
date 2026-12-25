@@ -229,14 +229,20 @@ export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<Safe
  * Handles objects with lookup_value, name, or fullName keys, systems strings, and arrays.
  */
 export function lookupVal(field: unknown): string {
-    if (!field) return "—";
+    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") return "—";
     if (Array.isArray(field)) {
-        return field.map(f => lookupVal(f)).filter(v => v !== "—").join(", ") || "—";
+        return field.map(f => lookupVal(f)).filter(v => v && v !== "—").join(", ") || "—";
     }
     if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field) return (field as any).lookup_value ?? "—";
-        if ("name" in field) return (field as any).name ?? "—";
-        if ("fullName" in field) return (field as any).fullName ?? "—";
+        const obj = field as any;
+        const resolved = obj.lookup_value ?? obj.fullName ?? obj.name ?? obj.label ?? obj.value;
+        if (resolved !== undefined && resolved !== null && typeof resolved !== "object") {
+            const s = String(resolved).trim();
+            return s && !/^[a-f0-9]{24}$/i.test(s) ? s : "—";
+        }
+        return "—";
     }
-    return String(field);
+    const str = String(field).trim();
+    if (!str || str === "[object Object]" || /^[a-f0-9]{24}$/i.test(str)) return "—";
+    return str;
 }

@@ -17,6 +17,8 @@ import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManag
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import { getProjectById, deleteProject, getProjectAnalytics, getProjectLeads, type Project } from "@/services/projects.service";
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
@@ -35,29 +37,20 @@ import {
     DetailInfoRow,
     DetailSectionHeader,
 } from "@/components/detail/DetailPrimitives";
+import LiveBroadcastBoard from "@/components/marketing/LiveBroadcastBoard";
 import { useAppWidth } from "@/utils/responsive";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
-const TABS = ["Activities", "Overview", "Resources", "Prospects", "Analytics"];
+const TABS = ["Activities", "Overview", "Resources", "Prospects", "Analytics", "Marketing"];
 
-function lv(field: unknown): any {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
-        return "—";
-    }
-
-    if (Array.isArray(field)) {
-        if (field.length === 0) return "—";
-        const resolved = field.map((item) => lv(item)).filter((v) => v !== "—");
-        return resolved.length > 0 ? resolved.join(", ") : "—";
-    }
-
-    if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field && (field as any).lookup_value) return (field as any).lookup_value;
-        if ("fullName" in field && (field as any).fullName) return (field as any).fullName;
-        if ("name" in field && (field as any).name) return (field as any).name;
-    }
-    const str = String(field).trim();
-    return str || "—";
+function lv(
+    field: unknown,
+    typeHint = "Any",
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
+): string {
+    return resolveDisplayValue(field, { typeHint, getLookupValue, findUser, findTeam, fallback: "—" });
 }
 
 export default function ProjectDetailScreen() {
@@ -68,6 +61,8 @@ export default function ProjectDetailScreen() {
     const appWidth = useAppWidth();
     const isDark = Boolean(isDarkMode) || theme.background === "#0F172A";
     const { getLookupValue } = useLookup();
+    const { findUser, findTeam } = useUsers();
+    const resolveField = (field: unknown, hint = "Any") => lv(field, hint, getLookupValue, findUser, findTeam);
 
     const [project, setProject] = useState<Project | null>(null);
     const [activities, setActivities] = useState<any[]>([]);
@@ -206,12 +201,17 @@ export default function ProjectDetailScreen() {
         );
     }
 
-    const statusLabel = lookupVal(project.status);
-    const categoryLabel = lookupVal(project.category);
+    const statusLabel = resolveField(project.status, "ProjectStatus");
+    const categoryLabel = resolveField(project.category, "Category");
+    const locParts = [
+        resolveField(project.address?.location, "Location"),
+        resolveField(project.address?.city, "City"),
+    ].filter((v) => v && v !== "—");
     const location =
-        project.locationSearch ||
-        project.address?.location ||
-        project.address?.city ||
+        (project.locationSearch && resolveField(project.locationSearch, "Location") !== "—"
+            ? resolveField(project.locationSearch, "Location")
+            : "") ||
+        locParts.join(", ") ||
         "No Location Specified";
     const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
 
@@ -252,6 +252,20 @@ export default function ProjectDetailScreen() {
             icon: "cloud-upload-outline",
             color: "#A78BFA",
             onPress: () => router.push(`/add-document?id=${id}&type=Project&mode=upload`),
+        },
+        {
+            key: "promote",
+            label: "Promote",
+            icon: "megaphone-outline",
+            color: "#A78BFA",
+            onPress: () => router.push(`/promote-studio?projectId=${id}&type=Project`),
+        },
+        {
+            key: "broadcast",
+            label: "Broadcast",
+            icon: "radio-outline",
+            color: "#38BDF8",
+            onPress: () => router.push(`/marketing-broadcast?projectId=${id}&type=Project`),
         },
         {
             key: "task",
@@ -360,7 +374,7 @@ export default function ProjectDetailScreen() {
                                 />
                                 <DetailInfoRow
                                     label="Sub-Category"
-                                    value={lookupVal(project.subCategory)}
+                                    value={resolveField(project.subCategory, "SubCategory")}
                                     icon="list-outline"
                                     iconColor="#8B5CF6"
                                 />
@@ -376,7 +390,7 @@ export default function ProjectDetailScreen() {
                                 />
                                 <DetailInfoRow
                                     label="City"
-                                    value={project.address?.city}
+                                    value={resolveField(project.address?.city, "City")}
                                     icon="location-outline"
                                     iconColor="#EF4444"
                                 />
@@ -455,15 +469,9 @@ export default function ProjectDetailScreen() {
                                             : doc.originalData?.documentType ||
                                               doc.originalData?.documentName ||
                                               doc.name;
-                                    const resolvedFromLookup =
-                                        rawDocType && typeof rawDocType === "string"
-                                            ? getLookupValue("Document-Type", rawDocType)
-                                            : "—";
                                     const docType =
-                                        resolvedFromLookup !== "—"
-                                            ? resolvedFromLookup
-                                            : lv(rawDocType) !== "—"
-                                            ? lv(rawDocType)
+                                        resolveField(rawDocType, "Document-Type") !== "—"
+                                            ? resolveField(rawDocType, "Document-Type")
                                             : doc.name;
                                     const docNo =
                                         doc.source === "phase11"
@@ -665,7 +673,7 @@ export default function ProjectDetailScreen() {
                                             <View style={{ flex: 1 }}>
                                                 <Text style={[styles.docName, { color: theme.text }]}>{lName}</Text>
                                                 <Text style={[styles.docMeta, { color: theme.textSecondary }]}>
-                                                    {l.mobile || "No Phone"} • {lv(l.stage) || "Active"}
+                                                    {l.mobile || "No Phone"} • {resolveField(l.stage, "Stage") !== "—" ? resolveField(l.stage, "Stage") : "Active"}
                                                 </Text>
                                             </View>
                                             <Ionicons name="chevron-forward" size={16} color={theme.textLight} />
@@ -688,6 +696,112 @@ export default function ProjectDetailScreen() {
                             <DetailInfoRow label="Total Prospects" value={String(projectAnalytics?.totalLeads ?? projectLeads.length)} icon="people-outline" iconColor="#8B5CF6" />
                             <DetailInfoRow label="Bookings" value={String(projectAnalytics?.totalBookings ?? "—")} icon="ribbon-outline" iconColor="#F59E0B" />
                         </DetailCard>
+                    </ScrollView>
+                </View>
+
+                {/* 5. Marketing (Promote + Broadcast) */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Promote Studio (Social & Portals)"
+                                icon="share-social-outline"
+                                color="#7C3AED"
+                            />
+                            <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 19, marginBottom: 12 }}>
+                                Publish AI-tailored Project campaigns with Privacy Guard to Facebook, Instagram,
+                                LinkedIn, Google Business, YouTube, X, and 11 Indian property portals.
+                            </Text>
+                            <TouchableOpacity
+                                style={{
+                                    backgroundColor: "#7C3AED",
+                                    paddingVertical: 13,
+                                    borderRadius: 12,
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    gap: 8,
+                                }}
+                                onPress={() => router.push(`/promote-studio?projectId=${id}&type=Project`)}
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="megaphone-outline" size={18} color="#FFFFFF" />
+                                <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "800" }}>Open Promote Studio</Text>
+                            </TouchableOpacity>
+                        </DetailCard>
+
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Omnichannel Project Broadcast"
+                                icon="radio-outline"
+                                color="#2563EB"
+                            />
+                            <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 19, marginBottom: 12 }}>
+                                Broadcast project inventory & updates to Broker Groups, Contact Groups, Baileys
+                                WhatsApp Groups, and Project Prospects across WhatsApp, RCS, SMS & Email.
+                            </Text>
+                            <TouchableOpacity
+                                style={{
+                                    backgroundColor: "#0B1E3D",
+                                    paddingVertical: 13,
+                                    borderRadius: 12,
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    gap: 8,
+                                }}
+                                onPress={() => router.push(`/marketing-broadcast?projectId=${id}&type=Project`)}
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="rocket-outline" size={18} color="#60A5FA" />
+                                <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "800" }}>Launch Project Broadcast</Text>
+                            </TouchableOpacity>
+                        </DetailCard>
+
+                        {(() => {
+                            const socialPosts = (Array.isArray(activities) ? activities : []).filter((a: any) =>
+                                String(a?.type || "").toLowerCase().includes("social")
+                            );
+                            return (
+                                <DetailCard>
+                                    <DetailSectionHeader
+                                        title="Social Post History"
+                                        icon="share-outline"
+                                        color="#EC4899"
+                                        count={socialPosts.length}
+                                    />
+                                    {socialPosts.length === 0 ? (
+                                        <DetailEmptyBox
+                                            icon="share-outline"
+                                            message="No social posts published yet for this project."
+                                        />
+                                    ) : (
+                                        socialPosts.slice(0, 8).map((post: any, idx: number) => (
+                                            <View
+                                                key={post._id || idx}
+                                                style={{
+                                                    paddingVertical: 10,
+                                                    borderBottomWidth: idx < socialPosts.length - 1 ? 1 : 0,
+                                                    borderBottomColor: theme.border,
+                                                    gap: 4,
+                                                }}
+                                            >
+                                                <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }} numberOfLines={1}>
+                                                    {post.subject || post.title || "Social Post"}
+                                                </Text>
+                                                {!!post.description && (
+                                                    <Text style={{ fontSize: 12, color: theme.textSecondary }} numberOfLines={2}>
+                                                        {post.description}
+                                                    </Text>
+                                                )}
+                                            </View>
+                                        ))
+                                    )}
+                                </DetailCard>
+                            );
+                        })()}
+
+                        <LiveBroadcastBoard projectId={String(id || "")} />
                     </ScrollView>
                 </View>
             </ScrollView>
@@ -731,6 +845,22 @@ export default function ProjectDetailScreen() {
                         icon: "cloud-upload-outline",
                         color: "#8B5CF6",
                         onPress: () => router.push(`/add-document?id=${id}&type=Project&mode=upload`),
+                    },
+                    {
+                        key: "promote",
+                        label: "Promote Studio",
+                        subtitle: "Publish to 6 Social Channels & 11 Portals",
+                        icon: "megaphone-outline",
+                        color: "#7C3AED",
+                        onPress: () => router.push(`/promote-studio?projectId=${id}&type=Project`),
+                    },
+                    {
+                        key: "broadcast",
+                        label: "Omnichannel Broadcast",
+                        subtitle: "WhatsApp, RCS, SMS & Email to groups/prospects",
+                        icon: "radio-outline",
+                        color: "#0EA5E9",
+                        onPress: () => router.push(`/marketing-broadcast?projectId=${id}&type=Project`),
                     },
                     {
                         key: "edit",

@@ -165,15 +165,31 @@ export const marketingService = {
   },
 
   /**
-   * Fetch Live Active WhatsApp Broadcasts
+   * Fetch Live Active WhatsApp / Omnichannel Broadcasts
    */
-  getLiveBroadcasts: async () => {
+  getLiveBroadcasts: async (params: { dealId?: string; projectId?: string; limit?: number } = {}) => {
     try {
-      const { data } = await api.get("/marketing/broadcast/live");
+      const { data } = await api.get("/marketing/broadcast/live", { params });
       return data;
     } catch {
       return { success: false, data: [] };
     }
+  },
+
+  /**
+   * Refresh & Sanitize Deal Broadcast Metadata
+   */
+  sanitizeDealBroadcast: async (dealId: string) => {
+    const { data } = await api.post(`/deals/${encodeURIComponent(dealId)}/sanitize`);
+    return data;
+  },
+
+  /**
+   * Launch BNA / Omnichannel Deal or Project Broadcast
+   */
+  launchBnaBroadcast: async (payload: Record<string, any>) => {
+    const { data } = await api.post("/marketing/broadcast/bna", payload);
+    return data;
   },
 
   /**

@@ -31,6 +31,8 @@ import { UnifiedMatchCenter } from "@/components/detail/UnifiedMatchCenter";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useLeadIntelligence } from "@/hooks/useLeadIntelligence";
@@ -53,19 +55,13 @@ const TABS = [
     "Documents",
 ];
 
-function lv(field: unknown): string {
-    if (!field) return "";
-    if (Array.isArray(field)) {
-        return field.map((item) => lv(item)).filter(Boolean).join(", ");
-    }
-    if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field) return (field as any).lookup_value || "";
-        if ("fullName" in field) return (field as any).fullName || "";
-        if ("name" in field) return (field as any).name || "";
-    }
-    const val = String(field).trim();
-    if (val === "—" || val === "undefined" || val === "null" || val === "None") return "";
-    return val;
+function lv(
+    field: unknown,
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
+): string {
+    return resolveDisplayValue(field, { typeHint: "Any", getLookupValue, findUser, findTeam, fallback: "" });
 }
 
 function getLeadScore(lead: any, isDark = false) {
@@ -239,6 +235,7 @@ export default function LeadDetailScreen() {
     const { theme, isDarkMode: isDark } = useTheme();
     const appWidth = useAppWidth();
     const { getLookupValue } = useLookup();
+    const { findUser, findTeam } = useUsers();
 
     const [lead, setLead] = useState<any>(null);
     const [activities, setActivities] = useState<any[]>([]);
@@ -557,7 +554,7 @@ export default function LeadDetailScreen() {
     const resolvedStage =
         resolvedStageRaw && resolvedStageRaw !== "—"
             ? resolvedStageRaw
-            : lv(lead?.stage) || "Incoming";
+            : lv(lead?.stage, getLookupValue, findUser, findTeam) || "Incoming";
 
     const rawClass = String(lead.lead_classification || "").trim();
     const derivedTemp =
@@ -583,7 +580,7 @@ export default function LeadDetailScreen() {
         const subType = getLookupValue("SubType", lead.subType);
         if (subType && subType !== "—") details.push(`Sub Category: ${subType}`);
 
-        const proj = lv(lead.project);
+        const proj = lv(lead.project, getLookupValue, findUser, findTeam);
         if (proj) details.push(`Project: ${proj}`);
 
         const budget = getLookupValue("Budget", lead.budget);

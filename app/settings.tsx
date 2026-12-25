@@ -34,7 +34,7 @@ const SectionHeader = memo(({ title }: { title: string }) => {
 export default function SettingsScreen() {
     const navigation = useNavigation();
     const router = useRouter();
-    const { isDarkMode, toggleTheme, theme } = useTheme();
+    const { isDarkMode, toggleTheme, theme, paletteId, palettes, setPalette, activePalette } = useTheme();
     const { user, logout, refreshSessionUser } = useAuth();
     const { simulateIncomingCall } = useCallTracking();
     const {
@@ -172,7 +172,7 @@ export default function SettingsScreen() {
 
             <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
                 <View style={[styles.profileSection, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <View style={styles.avatar}>
+                    <View style={[styles.avatar, { backgroundColor: theme.primary }]}>
                         <Text style={styles.avatarText}>BP</Text>
                     </View>
                     <View style={styles.profileInfo}>
@@ -183,7 +183,7 @@ export default function SettingsScreen() {
                         style={[styles.editBtn, { backgroundColor: theme.border }]}
                         onPress={() => Alert.alert("Account Profile", `Name: ${user?.fullName || "Bharat Properties"}\nEmail: ${user?.email || "Not set"}\nRole: ${user?.role?.name || "CRM Member"}`)}
                     >
-                        <Text style={styles.editBtnText}>View</Text>
+                        <Text style={[styles.editBtnText, { color: theme.tabActive }]}>View</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -193,17 +193,65 @@ export default function SettingsScreen() {
                         icon="notifications-outline"
                         label="Push Notifications"
                         sublabel="Critical alerts and lead updates"
-                        color="#4F46E5"
-                        rightElement={<Switch value={notifications} onValueChange={handleToggleNotifications} trackColor={{ true: '#4F46E5', false: theme.borderStrong }} />}
+                        color={theme.primary}
+                        rightElement={<Switch value={notifications} onValueChange={handleToggleNotifications} trackColor={{ true: theme.primary, false: theme.borderStrong }} />}
                     />
                     <SettingsItem
                         icon="moon-outline"
                         label="Dark Mode"
                         sublabel="System morphing theme"
-                        color="#1E293B"
-                        rightElement={<Switch value={isDarkMode} onValueChange={toggleTheme} trackColor={{ true: '#4F46E5', false: theme.borderStrong }} />}
+                        color={isDarkMode ? "#E2E8F0" : "#1E293B"}
+                        rightElement={<Switch value={isDarkMode} onValueChange={toggleTheme} trackColor={{ true: theme.primary, false: theme.borderStrong }} />}
                         onPress={toggleTheme}
                     />
+                    <View style={[styles.themePickerWrap, { borderBottomColor: theme.border }]}>
+                        <View style={styles.themePickerHeader}>
+                            <View style={[styles.iconBox, { backgroundColor: theme.primary + '15' }]}>
+                                <Ionicons name="color-palette-outline" size={20} color={theme.primary} />
+                            </View>
+                            <View style={styles.itemContent}>
+                                <Text style={[styles.itemLabel, { color: theme.text }]}>App Theme Color</Text>
+                                <Text style={[styles.itemSublabel, { color: theme.textLight }]}>
+                                    Active: {activePalette.name} ({palettes.length} colors)
+                                </Text>
+                            </View>
+                        </View>
+                        <View style={styles.swatchGrid}>
+                            {palettes.map((p) => {
+                                const selected = p.id === paletteId;
+                                return (
+                                    <TouchableOpacity
+                                        key={p.id}
+                                        activeOpacity={0.8}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Select ${p.name} theme`}
+                                        accessibilityState={{ selected }}
+                                        onPress={() => setPalette(p.id)}
+                                        style={[
+                                            styles.swatchItem,
+                                            {
+                                                borderColor: selected ? p.primary : theme.borderStrong,
+                                                backgroundColor: selected ? (isDarkMode ? p.primarySoftDark : p.primaryLight) : 'transparent',
+                                            },
+                                        ]}
+                                    >
+                                        <View style={[styles.swatchCircle, { backgroundColor: p.primary }]}>
+                                            {selected && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
+                                        </View>
+                                        <Text
+                                            style={[
+                                                styles.swatchLabel,
+                                                { color: selected ? (isDarkMode ? p.primaryOnDark : p.primary) : theme.textSecondary },
+                                            ]}
+                                            numberOfLines={1}
+                                        >
+                                            {p.name}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </View>
                     <SettingsItem
                         icon="language-outline"
                         label="Language"
@@ -362,5 +410,11 @@ const styles = StyleSheet.create({
     footerText: { fontSize: 13, fontWeight: "700" },
     footerVersion: { fontSize: 11, fontWeight: "600", marginTop: 4 },
     queueAlertBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 10, marginBottom: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' },
-    queueAlertText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#991B1B' }
+    queueAlertText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#991B1B' },
+    themePickerWrap: { paddingVertical: 12, paddingHorizontal: 12, borderBottomWidth: 1 },
+    themePickerHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
+    swatchGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    swatchItem: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1.5 },
+    swatchCircle: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+    swatchLabel: { fontSize: 12, fontWeight: '700' },
 });

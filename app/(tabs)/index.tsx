@@ -11,6 +11,7 @@ import { getActivities } from "@/services/activities.service";
 import { getDashboardStats, DashboardStats } from "@/services/dashboard.service";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useUsers } from "@/context/UserContext";
@@ -27,10 +28,14 @@ import { useAppWidth } from "@/utils/responsive";
 
 const CACHE_KEY_DASHBOARD = "@cache_dashboard_stats";
 
-function getDashColors(theme: any, isDarkMode?: boolean) {
-    const isDark = Boolean(isDarkMode) || theme?.background === '#121212' || theme?.background === '#0F172A';
+function getDashColors(themeCtxOrTheme: any, isDarkModeArg?: boolean) {
+    const isCtx = Boolean(themeCtxOrTheme?.theme);
+    const theme = isCtx ? themeCtxOrTheme.theme : themeCtxOrTheme;
+    const accents = resolveThemeAccents(isCtx ? themeCtxOrTheme : { theme: themeCtxOrTheme, isDarkMode: isDarkModeArg });
+    const isDark = accents.isDark;
     return {
         isDark,
+        accents,
         pageBg: isDark ? (theme?.background || '#121212') : '#F8FAFC',
         cardBg: isDark ? (theme?.card || '#181818') : '#FFFFFF',
         cardBorder: isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0',
@@ -38,7 +43,7 @@ function getDashColors(theme: any, isDarkMode?: boolean) {
         primaryText: isDark ? (theme?.text || '#FFFFFF') : '#0F172A',
         secondaryText: isDark ? (theme?.textSecondary || '#CBD5E1') : (theme?.textSecondary || '#475569'),
         mutedText: isDark ? (theme?.textMuted || theme?.textLight || '#94A3B8') : (theme?.textMuted || theme?.textLight || '#64748B'),
-        accentBlue: isDark ? '#60A5FA' : '#2563EB',
+        accentBlue: accents.primary,
     };
 }
 
@@ -139,8 +144,8 @@ function Counter({ value, style, prefix = "", suffix = "" }: { value: number; st
 }
 
 function ProgressRing({ progress, size = 80, strokeWidth = 8, color }: { progress: number; size?: number; strokeWidth?: number; color?: string }) {
-    const { theme, isDarkMode } = useTheme();
-    const { isDark, primaryText, accentBlue } = getDashColors(theme, isDarkMode);
+    const themeCtx = useTheme() as any;
+    const { isDark, primaryText, accentBlue } = getDashColors(themeCtx);
     const ringColor = color || accentBlue;
     const trackColor = isDark ? 'rgba(255, 255, 255, 0.12)' : '#E2E8F0';
     return (
@@ -435,9 +440,10 @@ const ProjectQuickList = memo(({ data, theme, isDarkMode, router }: { data: any[
 export default function MissionControlScreen() {
     const { currentDept, config } = useDepartment();
     const router = useRouter();
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme() as any;
+    const { theme, isDarkMode } = themeCtx;
     const appWidth = useAppWidth();
-    const { isDark, pageBg, cardBg, cardBorder, subBoxBg, primaryText, secondaryText, mutedText, accentBlue } = getDashColors(theme, isDarkMode);
+    const { isDark, accents, pageBg, cardBg, cardBorder, subBoxBg, primaryText, secondaryText, mutedText, accentBlue } = getDashColors(themeCtx);
     const { getLookupValue } = useLookup();
     const { simulateIncomingCall } = useCallTracking();
     const { isAuthenticated, user } = useAuth();
@@ -625,7 +631,7 @@ export default function MissionControlScreen() {
             {/* ONE-TAP QUICK ACTIONS */}
             <View style={styles.quickActionsRow}>
                 <TouchableOpacity
-                    style={[styles.primaryQuickAction]}
+                    style={[styles.primaryQuickAction, { backgroundColor: accents.primary }]}
                     onPress={() => router.push("/(modals)/add-lead" as any)}
                 >
                     <Ionicons name="person-add" size={17} color="#fff" />
@@ -693,7 +699,7 @@ export default function MissionControlScreen() {
                 <View style={styles.monitorGrid}>
                     <PulseTile count={dashboardData?.activities?.overdue || 0} label="Overdue" color="#EF4444" filter="Overdue" router={router} />
                     <PulseTile count={dashboardData?.activities?.today || 0} label="Today" color="#F59E0B" filter="Today" router={router} />
-                    <PulseTile count={dashboardData?.activities?.upcoming || 0} label="Upcoming" color="#2563EB" filter="Upcoming" router={router} />
+                    <PulseTile count={dashboardData?.activities?.upcoming || 0} label="Upcoming" color={accentBlue} filter="Upcoming" router={router} />
                 </View>
 
                 {/* ACTION FOCUS: TODAY'S AGENDA */}
@@ -955,7 +961,7 @@ export default function MissionControlScreen() {
                     <Text style={[styles.sectionHeader, { color: mutedText }]}>Inventory Health</Text>
                     <View style={styles.healthBars}>
                         {[
-                            { label: 'Available', val: available, color: '#2563EB' },
+                            { label: 'Available', val: available, color: accentBlue },
                             { label: 'Blocked', val: blocked, color: '#F59E0B' },
                             { label: 'Sold', val: sold, color: '#10B981' }
                         ].map((item, idx) => (
@@ -1194,7 +1200,7 @@ export default function MissionControlScreen() {
                     </View>
                 </View>
 
-                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: "#2563EB" }]} onPress={() => router.push("/(tabs)/bookings")}>
+                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: accents.primary }]} onPress={() => router.push("/(tabs)/bookings")}>
                     <Ionicons name="receipt" size={22} color="#fff" />
                     <Text style={styles.actionBtnText}>Manage Financials</Text>
                 </TouchableOpacity>
@@ -1206,17 +1212,17 @@ export default function MissionControlScreen() {
 
     return (
         <View style={[styles.container, { backgroundColor: pageBg }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             <ScrollView
                 style={[styles.container, { backgroundColor: pageBg }]}
-                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchData(); }} tintColor={config.color || '#2563EB'} />}
+                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchData(); }} tintColor={accents.primary} />}
             >
                 <Animated.View style={{ opacity: fadeAnim }}>
                     {/* 1. Deep Navy Hero Header matching Lead Details UI */}
-                    <View style={styles.heroWrapper}>
-                        <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                            <View style={styles.heroGlow} pointerEvents="none" />
+                    <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                        <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                            <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                             <View style={styles.headerTop}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
@@ -1232,14 +1238,14 @@ export default function MissionControlScreen() {
                                             Morning, {user?.fullName?.split(" ")?.[0] || "Bharat"}
                                         </Text>
                                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-                                            <View style={styles.versionBadge}>
-                                                <Text style={styles.versionText}>v3.1 ENTERPRISE</Text>
+                                            <View style={[styles.versionBadge, { backgroundColor: accents.heroBadgeBg }]}>
+                                                <Text style={[styles.versionText, { color: accents.heroBadgeText }]}>v3.1 ENTERPRISE</Text>
                                             </View>
                                             <TouchableOpacity
                                                 style={styles.filterSelector}
                                                 onPress={() => setIsFilterModalOpen(true)}
                                             >
-                                                <Ionicons name="filter" size={10} color="#60A5FA" />
+                                                <Ionicons name="filter" size={10} color={accents.primary} />
                                                 <Text style={styles.filterLabelText}>{getFilterLabel()}</Text>
                                                 <Ionicons name="chevron-down" size={10} color="#94A3B8" />
                                             </TouchableOpacity>
@@ -1262,7 +1268,7 @@ export default function MissionControlScreen() {
                                     >
                                         <Ionicons name="notifications-outline" size={19} color="#FFFFFF" />
                                         {unreadCount > 0 && (
-                                            <View style={styles.unreadBadge}>
+                                            <View style={[styles.unreadBadge, { backgroundColor: accents.primary, borderColor: accents.heroBg }]}>
                                                 <Text style={styles.unreadBadgeText}>{unreadCount > 9 ? '9+' : unreadCount}</Text>
                                             </View>
                                         )}
@@ -1294,7 +1300,7 @@ export default function MissionControlScreen() {
                                     </TouchableOpacity>
                                     {/* Simulation Button for Testing */}
                                     <TouchableOpacity
-                                        style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                        style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                         onPress={() => simulateIncomingCall('9416031737')}
                                         accessibilityLabel="Simulate incoming call"
                                     >
@@ -1455,7 +1461,7 @@ export default function MissionControlScreen() {
                                 <ActionSheetHeader
                                     title="Visibility Center"
                                     subtitle="Filter enterprise metrics by scope"
-                                    accentColor="#2563EB"
+                                    accentColor={accents.primary}
                                     icon="eye-outline"
                                     onClose={() => setIsFilterModalOpen(false)}
                                     accessibilityLabel="Close visibility filter"
@@ -1463,7 +1469,7 @@ export default function MissionControlScreen() {
 
                                 <ScrollView style={{ maxHeight: appWidth * 1.1, padding: 18 }}>
                                     <TouchableOpacity
-                                        style={[styles.filterOption, { backgroundColor: selectedFilter === 'all' ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : subBoxBg, borderColor: selectedFilter === 'all' ? accentBlue : cardBorder }]}
+                                        style={[styles.filterOption, { backgroundColor: selectedFilter === 'all' ? accents.primaryTint : subBoxBg, borderColor: selectedFilter === 'all' ? accentBlue : cardBorder }]}
                                         onPress={() => { setSelectedFilter('all'); setIsFilterModalOpen(false); }}
                                     >
                                         <Ionicons name="globe-outline" size={20} color={selectedFilter === 'all' ? accentBlue : mutedText} />
@@ -1476,7 +1482,7 @@ export default function MissionControlScreen() {
                                             {teams.map(t => (
                                                 <TouchableOpacity
                                                     key={t._id}
-                                                    style={[styles.filterOption, { backgroundColor: selectedFilter === t._id ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : subBoxBg, borderColor: selectedFilter === t._id ? accentBlue : cardBorder }]}
+                                                    style={[styles.filterOption, { backgroundColor: selectedFilter === t._id ? accents.primaryTint : subBoxBg, borderColor: selectedFilter === t._id ? accentBlue : cardBorder }]}
                                                     onPress={() => { setSelectedFilter(t._id); setIsFilterModalOpen(false); }}
                                                 >
                                                     <Ionicons name="people-outline" size={20} color={selectedFilter === t._id ? accentBlue : mutedText} />
@@ -1494,7 +1500,7 @@ export default function MissionControlScreen() {
                                                 return (
                                                     <TouchableOpacity
                                                         key={uid}
-                                                        style={[styles.filterOption, { backgroundColor: selectedFilter === uid ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : subBoxBg, borderColor: selectedFilter === uid ? accentBlue : cardBorder }]}
+                                                        style={[styles.filterOption, { backgroundColor: selectedFilter === uid ? accents.primaryTint : subBoxBg, borderColor: selectedFilter === uid ? accentBlue : cardBorder }]}
                                                         onPress={() => { setSelectedFilter(uid); setIsFilterModalOpen(false); }}
                                                     >
                                                         <Ionicons name="person-outline" size={20} color={selectedFilter === uid ? accentBlue : mutedText} />
@@ -1522,7 +1528,7 @@ export default function MissionControlScreen() {
                             <ActionSheetHeader
                                 title="Notifications"
                                 subtitle={`${nc} Unread Alerts`}
-                                accentColor="#2563EB"
+                                accentColor={accents.primary}
                                 icon="notifications-outline"
                                 onClose={() => setIsNotificationModalOpen(false)}
                                 accessibilityLabel="Close notifications"
@@ -1531,7 +1537,7 @@ export default function MissionControlScreen() {
                             <View style={{ padding: 18, flex: 1 }}>
                                 {nc > 0 && (
                                     <TouchableOpacity
-                                        style={{ marginBottom: 14, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF', alignSelf: 'flex-start' }}
+                                        style={{ marginBottom: 14, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: accents.primaryTint, alignSelf: 'flex-start' }}
                                         onPress={() => mar()}
                                     >
                                         <Text style={{ fontSize: 12, fontWeight: '800', color: accentBlue }}>MARK ALL AS READ</Text>
@@ -1554,8 +1560,8 @@ export default function MissionControlScreen() {
                                                 style={[
                                                     styles.notificationItem,
                                                     {
-                                                        backgroundColor: n.isRead ? subBoxBg : (isDark ? 'rgba(37, 99, 235, 0.12)' : '#EFF6FF'),
-                                                        borderLeftColor: n.isRead ? cardBorder : '#2563EB',
+                                                        backgroundColor: n.isRead ? subBoxBg : accents.primaryTint,
+                                                        borderLeftColor: n.isRead ? cardBorder : accents.primary,
                                                         borderColor: cardBorder,
                                                     }
                                                 ]}
@@ -1567,7 +1573,7 @@ export default function MissionControlScreen() {
                                                     }
                                                 }}
                                             >
-                                                <View style={[styles.notifIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.22)' : '#DBEAFE' }]}>
+                                                <View style={[styles.notifIconWrap, { backgroundColor: accents.primaryTint }]}>
                                                     <Ionicons
                                                         name={n.type === 'assignment' ? 'person-add' : n.type === 'reminder' ? 'time' : 'notifications'}
                                                         size={18}
@@ -1579,7 +1585,7 @@ export default function MissionControlScreen() {
                                                     <Text style={[styles.notifMsg, { color: secondaryText }]} numberOfLines={2}>{n.message}</Text>
                                                     <Text style={[styles.notifTime, { color: mutedText }]}>{new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
                                                 </View>
-                                                {!n.isRead && <View style={[styles.notifDot, { backgroundColor: '#2563EB' }]} />}
+                                                {!n.isRead && <View style={[styles.notifDot, { backgroundColor: accents.primary }]} />}
                                             </TouchableOpacity>
                                         ))
                                     )}

@@ -22,6 +22,8 @@ import { getUnifiedTimeline } from "@/services/activities.service";
 import { getInventoryByContact, getInventoryHistoryByContact } from "@/services/inventory.service";
 import { getDeals } from "@/services/deals.service";
 import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
@@ -33,24 +35,14 @@ const CACHE_KEY_PREFIX = "@cache_contact_detail_";
 
 const TABS = ["Activities", "Details", "Deals", "Inventory", "History", "Documents"];
 
-function lv(field: unknown): any {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
-        return "—";
-    }
-
-    if (Array.isArray(field)) {
-        if (field.length === 0) return "—";
-        const resolved = field.map((item) => lv(item)).filter((v) => v !== "—");
-        return resolved.length > 0 ? resolved.join(", ") : "—";
-    }
-
-    if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field && (field as any).lookup_value) return (field as any).lookup_value;
-        if ("fullName" in field && (field as any).fullName) return (field as any).fullName;
-        if ("name" in field && (field as any).name) return (field as any).name;
-    }
-    const str = String(field).trim();
-    return str || "—";
+function lv(
+    field: unknown,
+    typeHint = "Any",
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
+): string {
+    return resolveDisplayValue(field, { typeHint, getLookupValue, findUser, findTeam, fallback: "—" });
 }
 
 function getContactScore(contact: any, activities: any[], isDark = false) {
@@ -132,6 +124,8 @@ export default function ContactDetailScreen() {
     const appWidth = useAppWidth();
     const { trackCall } = useCallTracking();
     const { getLookupValue } = useLookup();
+    const { findUser, findTeam } = useUsers();
+    const resolveField = (field: unknown, hint = "Any") => lv(field, hint, getLookupValue, findUser, findTeam);
     const [contact, setContact] = useState<any>(null);
     const [activities, setActivities] = useState<any[]>([]);
     const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
@@ -335,7 +329,7 @@ export default function ContactDetailScreen() {
     const heroAddress = personalAddrText || correspondenceAddrText;
 
     const score = getContactScore(contact, activities, isDark);
-    const relationLabel = lv(contact.status) !== "—" ? lv(contact.status) : "Contact";
+    const relationLabel = resolveField(contact.status, "Status") !== "—" ? resolveField(contact.status, "Status") : "Contact";
     const isHot = Array.isArray(contact.tags) && contact.tags.includes("Hot");
     const heroBadgeLabel = isHot ? "Hot" : relationLabel;
     const heroBadgeColor = isHot ? "#DC2626" : "#2563EB";
@@ -406,17 +400,19 @@ export default function ContactDetailScreen() {
     };
 
     const assignedToName =
-        contact.assignment?.assignedTo?.fullName ||
-        contact.assignment?.assignedTo?.name ||
-        contact.assignedTo?.fullName ||
-        contact.assignedTo?.name ||
-        contact.owner?.fullName ||
-        contact.owner?.name ||
-        "Unassigned";
-    const teamLabel = lv(contact.teams?.[0] || contact.team || contact.assignment?.team);
+        resolveField(contact.assignment?.assignedTo, "Any") !== "—"
+            ? resolveField(contact.assignment?.assignedTo, "Any")
+            : resolveField(contact.assignedTo, "Any") !== "—"
+            ? resolveField(contact.assignedTo, "Any")
+            : resolveField(contact.owner, "Any") !== "—"
+            ? resolveField(contact.owner, "Any")
+            : "Unassigned";
+    const teamLabel = resolveField(contact.teams?.length ? contact.teams : (contact.team || contact.assignment?.team), "Any");
     const visibilityValue = String(contact.visibleTo || contact.assignment?.visibleTo || "Everyone");
-    const sourceLabel = getLookupValue("Source", contact.source);
-    const subSourceLabel = lv(contact.subSource) !== "—" ? lv(contact.subSource) : lv(contact.contactDetails?.subSource);
+    const sourceLabel = resolveField(contact.source, "Source");
+    const subSourceLabel = resolveField(contact.subSource, "Sub-Source") !== "—"
+        ? resolveField(contact.subSource, "Sub-Source")
+        : resolveField(contact.contactDetails?.subSource, "Sub-Source");
 
     const noteTimestamp = contact.updatedAt || contact.createdAt;
     const profileNotes = [
@@ -611,12 +607,12 @@ export default function ContactDetailScreen() {
                             />
                             <InfoRow
                                 label="Owner"
-                                value={getLookupValue("Owner", contact.owner)}
+                                value={resolveField(contact.owner, "Any")}
                                 icon="shield-checkmark-outline"
                             />
                             <InfoRow
                                 label="Assigned To"
-                                value={lv(contact.assignment?.assignedTo) !== "—" ? lv(contact.assignment?.assignedTo) : lv(contact.assignedTo)}
+                                value={assignedToName}
                                 icon="person-circle-outline"
                             />
                             <InfoRow
@@ -656,8 +652,8 @@ export default function ContactDetailScreen() {
                                 <Text style={[styles.cardTitle, { color: theme.text }]}>Education</Text>
                                 {contact.educations.map((ed: any, i: number) => (
                                     <View key={i} style={{ marginBottom: i < contact.educations.length - 1 ? 12 : 0 }}>
-                                        <InfoRow label="Education" value={lv(ed.education)} icon="school-outline" />
-                                        <InfoRow label="Degree" value={lv(ed.degree)} icon="ribbon-outline" />
+                                        <InfoRow label="Education" value={resolveField(ed.education, "Education-Level")} icon="school-outline" />
+                                        <InfoRow label="Degree" value={resolveField(ed.degree, "Degree")} icon="ribbon-outline" />
                                         <InfoRow label="School" value={ed.school} icon="location-outline" />
                                     </View>
                                 ))}
@@ -670,15 +666,15 @@ export default function ContactDetailScreen() {
                                 {contact.loans?.map((ln: any, i: number) => (
                                     <InfoRow
                                         key={`loan-${i}`}
-                                        label={`${lv(ln.loanType)} Loan`}
-                                        value={`₹${ln.loanAmount} (${lv(ln.bank)})`}
+                                        label={`${resolveField(ln.loanType, "LoanType")} Loan`}
+                                        value={`₹${ln.loanAmount} (${resolveField(ln.bank, "Bank")})`}
                                         icon="cash-outline"
                                     />
                                 ))}
                                 {contact.incomes?.map((inc: any, i: number) => (
                                     <InfoRow
                                         key={`inc-${i}`}
-                                        label={lv(inc.incomeType)}
+                                        label={resolveField(inc.incomeType, "Income-Source")}
                                         value={`₹${inc.amount}`}
                                         icon="wallet-outline"
                                     />
@@ -733,7 +729,7 @@ export default function ContactDetailScreen() {
                                                     <Text
                                                         style={{ fontSize: 9, color: theme.primary, fontWeight: "800" }}
                                                     >
-                                                        {String(lv(deal.stage)).toUpperCase()}
+                                                        {String(resolveField(deal.stage, "Stage")).toUpperCase()}
                                                     </Text>
                                                 </View>
                                             </View>
@@ -778,7 +774,7 @@ export default function ContactDetailScreen() {
                                                 {inv.unitNumber || inv.unitNo}
                                             </Text>
                                             <Text style={[styles.matchProject, { color: theme.textLight }]}>
-                                                {inv.projectName} • {inv.block}
+                                                {[resolveField(inv.projectName, "Any"), resolveField(inv.block, "Any")].filter(v => v && v !== "—").join(" • ") || "Property"}
                                             </Text>
                                         </View>
                                         <View style={styles.matchRight}>
@@ -834,7 +830,7 @@ export default function ContactDetailScreen() {
                                                     {inv.unitNumber || inv.unitNo}
                                                 </Text>
                                                 <Text style={[styles.matchProject, { color: theme.textLight }]}>
-                                                    {inv.projectName} • {inv.block}
+                                                    {[resolveField(inv.projectName, "Any"), resolveField(inv.block, "Any")].filter(v => v && v !== "—").join(" • ") || "Property"}
                                                 </Text>
                                                 {!!histEntry && (
                                                     <Text style={{ fontSize: 9, color: theme.textLight, marginTop: 2 }}>
@@ -901,13 +897,13 @@ export default function ContactDetailScreen() {
                                         !!meta?.isInventoryDoc ||
                                         !!meta?.projectName ||
                                         doc.originalData.isInventoryDoc;
-                                    const docType = lv(meta?.documentType) !== "—"
-                                        ? lv(meta?.documentType)
-                                        : lv(meta?.documentName) !== "—"
-                                        ? lv(meta?.documentName)
+                                    const docType = resolveField(meta?.documentType, "Document-Type") !== "—"
+                                        ? resolveField(meta?.documentType, "Document-Type")
+                                        : resolveField(meta?.documentName, "Any") !== "—"
+                                        ? resolveField(meta?.documentName, "Any")
                                         : doc.name;
                                     const docNo = meta?.documentNo || meta?.documentNumber;
-                                    const category = lv(meta?.documentCategory);
+                                    const category = resolveField(meta?.documentCategory, "Document-Category");
                                     const lifecycle = getDocumentLifecycleInfo(doc);
 
                                     return (

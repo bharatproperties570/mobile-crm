@@ -2,6 +2,8 @@ import React from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 
 export interface FormHeroHeaderProps {
     title: string;
@@ -21,17 +23,24 @@ export default function FormHeroHeader({
     subtitle,
     onBack,
     badgeLabel,
-    badgeColor = "#2563EB",
+    badgeColor,
     rightActionLabel,
     onRightAction,
     rightActionDisabled,
     rightActionLoading,
     bottomContent,
 }: FormHeroHeaderProps) {
+    const themeCtx = useTheme();
+    const accents = resolveThemeAccents(themeCtx);
+    const heroBg = accents.heroBg;
+    const heroGlow = accents.heroGlow;
+    const accentPrimary = accents.primary;
+    const effectiveBadgeColor = badgeColor || accentPrimary;
+
     return (
-        <View style={styles.wrapper}>
-            <SafeAreaView style={styles.navyHero} edges={["top", "left", "right"]}>
-                <View style={styles.heroGlow} pointerEvents="none" />
+        <View style={[styles.wrapper, { backgroundColor: heroBg }]}>
+            <SafeAreaView style={[styles.navyHero, { backgroundColor: heroBg }]} edges={["top", "left", "right"]}>
+                <View style={[styles.heroGlow, { backgroundColor: heroGlow }]} pointerEvents="none" />
 
                 <View style={styles.navRow}>
                     <TouchableOpacity
@@ -50,7 +59,7 @@ export default function FormHeroHeader({
                                 {title}
                             </Text>
                             {!!badgeLabel && (
-                                <View style={[styles.badgePill, { backgroundColor: badgeColor }]}>
+                                <View style={[styles.badgePill, { backgroundColor: effectiveBadgeColor }]}>
                                     <Text style={styles.badgeText} numberOfLines={1}>
                                         {badgeLabel}
                                     </Text>
@@ -70,6 +79,7 @@ export default function FormHeroHeader({
                             disabled={rightActionDisabled || rightActionLoading}
                             style={[
                                 styles.rightBtn,
+                                { backgroundColor: accentPrimary },
                                 (rightActionDisabled || rightActionLoading) && { opacity: 0.6 },
                             ]}
                             activeOpacity={0.8}

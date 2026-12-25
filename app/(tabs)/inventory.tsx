@@ -17,6 +17,7 @@ import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import InventoryFilterModal from "./inventory/InventoryFilterModal";
 import {
@@ -461,11 +462,13 @@ const MemoizedInventoryCard = memo(InventoryCard, (prev, next) => {
 });
 
 export default function InventoryScreen() {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme();
+    const { theme, isDarkMode } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
     const appWidth = useAppWidth();
     const gridColumnWidth = (appWidth - 30) / 2;
     const insets = useSafeAreaInsets();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const isDark = accents.isDark;
     const { trackCall } = useCallTracking();
     const router = useRouter();
     const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
@@ -782,19 +785,19 @@ export default function InventoryScreen() {
 
     return (
         <View style={[styles.safeArea, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.header}>
                         <View style={styles.headerTitleCol}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.headerTitle}>Inventory</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{serverTotalCount ?? filtered.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{serverTotalCount ?? filtered.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.headerSubtitle}>{totalMetrics || serverTotalCount || inventory.length} Property Units</Text>
@@ -812,7 +815,7 @@ export default function InventoryScreen() {
                             <TouchableOpacity
                                 style={[
                                     styles.heroIconBtn,
-                                    filtersCount > 0 && { backgroundColor: '#2563EB' },
+                                    filtersCount > 0 && { backgroundColor: accents.primary },
                                 ]}
                                 onPress={() => setShowFilterModal(true)}
                                 accessibilityRole="button"
@@ -821,12 +824,12 @@ export default function InventoryScreen() {
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                                 {filtersCount > 0 && (
                                     <View style={styles.filterBadge}>
-                                        <Text style={styles.filterBadgeText}>{filtersCount}</Text>
+                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{filtersCount}</Text>
                                     </View>
                                 )}
                             </TouchableOpacity>
                             <TouchableOpacity
-                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-inventory")}
                                 accessibilityRole="button"
                                 accessibilityLabel="Add inventory"
@@ -847,7 +850,7 @@ export default function InventoryScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || (loading && inventory.length > 0)) && (
-                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -916,12 +919,12 @@ export default function InventoryScreen() {
                                     style={[
                                         styles.activeChip,
                                         {
-                                            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF',
-                                            borderColor: isDark ? 'rgba(96, 165, 250, 0.4)' : '#BFDBFE',
+                                            backgroundColor: accents.primarySoft,
+                                            borderColor: accents.borderFocus,
                                         },
                                     ]}
                                 >
-                                    <Text style={[styles.activeChipText, { color: isDark ? '#93C5FD' : '#1D4ED8' }]} numberOfLines={1}>
+                                    <Text style={[styles.activeChipText, { color: accents.primaryTint }]} numberOfLines={1}>
                                         {label}: {valueText}
                                     </Text>
                                     <TouchableOpacity
@@ -929,7 +932,7 @@ export default function InventoryScreen() {
                                         accessibilityLabel={`Remove ${label} filter`}
                                         hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                                     >
-                                        <Ionicons name="close-circle" size={14} color={isDark ? '#93C5FD' : '#2563EB'} />
+                                        <Ionicons name="close-circle" size={14} color={accents.primaryTint} />
                                     </TouchableOpacity>
                                 </View>
                             );
@@ -942,7 +945,7 @@ export default function InventoryScreen() {
             )}
 
             {loading && inventory.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
+                <View style={styles.center}><ActivityIndicator size="large" color={accents.primaryTint} /></View>
             ) : (
                 <FlatList
                     data={filtered}
@@ -1018,7 +1021,7 @@ export default function InventoryScreen() {
                         <ActionSheetHeader
                             title="Sort Inventory"
                             subtitle="Order units by sequence, project, size, price, or activity"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort modal"
@@ -1026,7 +1029,7 @@ export default function InventoryScreen() {
                         <View style={{ padding: 18, gap: 10 }}>
                             {INVENTORY_SORT_OPTIONS.map((opt) => {
                                 const selected = sortConfig.label === opt.label;
-                                const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                                const activeColor = accents.primaryTint;
                                 return (
                                     <TouchableOpacity
                                         key={opt.label}
@@ -1037,7 +1040,7 @@ export default function InventoryScreen() {
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                backgroundColor: selected ? accents.primarySoft : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
                                                 borderColor: selected ? activeColor : theme.border,
                                             },
                                         ]}

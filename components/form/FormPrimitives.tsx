@@ -16,6 +16,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme, SPACING } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 
 export interface FormThemeTokens {
@@ -41,11 +42,8 @@ export function useFormTheme(): FormThemeTokens {
     const themeCtx = useTheme() as any;
     const t = themeCtx?.theme || {};
     const bg = t.background || "";
-    const isDark =
-        Boolean(themeCtx?.isDarkMode) ||
-        bg === "#121212" ||
-        bg === "#0F172A" ||
-        bg === "#000000";
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
 
     return useMemo(
         () => ({
@@ -58,15 +56,30 @@ export function useFormTheme(): FormThemeTokens {
             primaryText: isDark ? (t.text || t.textPrimary || "#FFFFFF") : "#0F172A",
             secondaryText: isDark ? (t.textSecondary || "#CBD5E1") : (t.textSecondary || "#475569"),
             mutedText: isDark ? (t.textMuted || t.textLight || "#94A3B8") : (t.textMuted || t.textLight || "#64748B"),
-            accentBlue: isDark ? "#60A5FA" : "#2563EB",
-            accentBlueSolid: "#2563EB",
-            accentSoft: isDark ? "rgba(37, 99, 235, 0.18)" : "#EFF6FF",
-            accentBorder: isDark ? "rgba(96, 165, 250, 0.35)" : "#BFDBFE",
+            accentBlue: accents.primaryTint,
+            accentBlueSolid: accents.primary,
+            accentSoft: accents.primarySoft,
+            accentBorder: accents.borderFocus,
             danger: isDark ? "#F87171" : "#EF4444",
             success: isDark ? "#34D399" : "#10B981",
             warning: isDark ? "#FBBF24" : "#F59E0B",
         }),
-        [isDark, bg, t.card, t.cardBg, t.inputBg, t.text, t.textPrimary, t.textSecondary, t.textMuted, t.textLight]
+        [
+            isDark,
+            bg,
+            t.card,
+            t.cardBg,
+            t.inputBg,
+            t.text,
+            t.textPrimary,
+            t.textSecondary,
+            t.textMuted,
+            t.textLight,
+            accents.primary,
+            accents.primaryTint,
+            accents.primarySoft,
+            accents.borderFocus,
+        ]
     );
 }
 

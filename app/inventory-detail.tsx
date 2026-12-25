@@ -25,6 +25,8 @@ import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
 import { getActivities } from "@/services/activities.service";
 import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import { getSizeLabel, formatSize, formatPrice } from "@/utils/format.utils";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -57,28 +59,13 @@ const CACHE_KEY_PREFIX = "@cache_inventory_detail_";
 
 const TABS = ["Activities", "Details", "Location", "Authority", "Owner", "History", "Documents", "Matches"];
 
-function lv(field: unknown, getLookupValue?: (type: string, val: any) => string): string {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
-        return "—";
-    }
-    if (Array.isArray(field)) {
-        return field.map((f) => lv(f, getLookupValue)).filter((v) => v !== "—").join(", ") || "—";
-    }
-    if (typeof field === "object" && field !== null) {
-        const val =
-            (field as any).lookup_value ||
-            (field as any).fullName ||
-            (field as any).name ||
-            (field as any).label ||
-            (field as any).value;
-        if (val && typeof val !== "object") return String(val).trim();
-    }
-    const str = String(field).trim();
-    if (/^[a-f0-9]{24}$/i.test(str) && getLookupValue) {
-        const resolved = getLookupValue("Any", str);
-        if (resolved && resolved !== str) return resolved;
-    }
-    return str && str !== "[object Object]" ? str : "—";
+function lv(
+    field: unknown,
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
+): string {
+    return resolveDisplayValue(field, { typeHint: "Any", getLookupValue, findUser, findTeam, fallback: "—" });
 }
 
 const INACTIVE_STATUSES = [
@@ -103,6 +90,7 @@ export default function InventoryDetailScreen() {
     const isDark = Boolean(isDarkMode) || theme.background === "#0F172A";
     const { trackCall } = useCallTracking();
     const { getLookupValue } = useLookup();
+    const { findUser, findTeam } = useUsers();
     const [inv, setInv] = useState<any>(null);
     const [activities, setActivities] = useState<any[]>([]);
     const [authorityLinks, setAuthorityLinks] = useState<any[]>([]);
@@ -128,8 +116,8 @@ export default function InventoryDetailScreen() {
 
     const resolveStatus = (val: any): string => {
         if (!val) return "";
-        if (typeof val === "object") return val.lookup_value || val.name || "";
-        return getLookupValue("Status", val) || getLookupValue("InventoryStatus", val) || String(val);
+        const resolved = resolveDisplayValue(val, { typeHint: "Status", getLookupValue, findUser, findTeam, fallback: "" });
+        return resolved || resolveDisplayValue(val, { typeHint: "InventoryStatus", getLookupValue, findUser, findTeam, fallback: "" });
     };
 
     const generateShareText = () => {

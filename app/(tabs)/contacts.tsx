@@ -34,6 +34,7 @@ import { safeApiCall, extractList } from "@/services/api.helpers";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { getOrCreateCallActivity } from "@/services/activities.service";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import ContactFilterModal from "@/components/filter/ContactFilterModal";
@@ -335,8 +336,10 @@ const ContactCard = memo(
 );
 
 export default function ContactsScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === "#121212" || theme.background === "#0F172A";
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const router = useRouter();
     const { isAuthenticated } = useAuth();
     const userCtx = (useUsers() as any) || {};
@@ -575,9 +578,9 @@ export default function ContactsScreen() {
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             {/* Deep Navy Hero Header matching Contact Details Page */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={["top", "left", "right"]}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={["top", "left", "right"]}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     {/* Top Identity + Action Icons Row */}
                     <View style={styles.headerTop}>
@@ -585,7 +588,7 @@ export default function ContactsScreen() {
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.headerTitle}>Contacts</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{filteredCount}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{filteredCount}</Text>
                                 </View>
                             </View>
                             <Text style={styles.headerCount}>{totalContactsCount || contacts.length} CRM Relationships</Text>
@@ -604,7 +607,7 @@ export default function ContactsScreen() {
                             <TouchableOpacity
                                 style={[
                                     styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: "#2563EB" },
+                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
                                 ]}
                                 onPress={() => setShowFilterModal(true)}
                                 accessibilityRole="button"
@@ -613,13 +616,13 @@ export default function ContactsScreen() {
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                                 {activeFilterCount > 0 && (
                                     <View style={styles.filterBadge}>
-                                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
                                     </View>
                                 )}
                             </TouchableOpacity>
 
                             <TouchableOpacity
-                                style={[styles.heroIconBtn, { backgroundColor: "#2563EB" }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-contact")}
                                 accessibilityRole="button"
                                 accessibilityLabel="Add contact"
@@ -640,7 +643,7 @@ export default function ContactsScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || (loading && contacts.length > 0)) && (
-                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -667,7 +670,7 @@ export default function ContactsScreen() {
                     >
                         {["All", "Individual", "Business"].map((tabLabel) => {
                             const isActive = activeFilter === tabLabel.toLowerCase();
-                            const activeColor = isDark ? "#60A5FA" : "#2563EB";
+                            const activeColor = accents.primary;
                             const inactiveColor = isDark ? theme.textSecondary : "#475569";
                             return (
                                 <TouchableOpacity
@@ -702,7 +705,7 @@ export default function ContactsScreen() {
             <View style={{ flex: 1 }}>
                 <ActiveFilterChipsBar chips={contactFilterChips} onClearAll={() => setFilters(EMPTY_CONTACT_FILTERS)} />
                 {loading && contacts.length === 0 ? (
-                    <ActivityIndicator color="#2563EB" size="large" style={{ marginTop: 80 }} />
+                    <ActivityIndicator color={accents.primary} size="large" style={{ marginTop: 80 }} />
                 ) : (
                     <SectionList
                         ref={sectionListRef}
@@ -744,8 +747,8 @@ export default function ContactsScreen() {
                                     { backgroundColor: isDark ? theme.background : "#F8FAFC" },
                                 ]}
                             >
-                                <View style={styles.sectionHeaderBadge}>
-                                    <Text style={styles.sectionTitle}>{section.title}</Text>
+                                <View style={[styles.sectionHeaderBadge, { backgroundColor: accents.primary + "15" }]}>
+                                    <Text style={[styles.sectionTitle, { color: accents.primary }]}>{section.title}</Text>
                                 </View>
                                 <Text style={[styles.sectionCount, { color: theme.textLight }]}>
                                     {section.data.length}
@@ -759,7 +762,7 @@ export default function ContactsScreen() {
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.8}
                         refreshControl={
-                            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />
+                            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />
                         }
                         onScrollToIndexFailed={(info) => {
                             console.warn("[Contacts] Scroll to index failed, retrying...", info);
@@ -771,7 +774,7 @@ export default function ContactsScreen() {
                         }}
                         ListFooterComponent={
                             loadingMore ? (
-                                <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} />
+                                <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} />
                             ) : null
                         }
                         ListEmptyComponent={
@@ -797,7 +800,7 @@ export default function ContactsScreen() {
 
             {/* Floating "+" Action Button matching Contact Details */}
             <TouchableOpacity
-                style={[styles.fab, { backgroundColor: "#5B5CE6", shadowColor: "#5B5CE6" }]}
+                style={[styles.fab, { backgroundColor: accents.primary, shadowColor: accents.primary }]}
                 onPress={() => router.push("/add-contact")}
                 activeOpacity={0.85}
                 accessibilityRole="button"
@@ -1167,7 +1170,7 @@ export default function ContactsScreen() {
                                 { label: "Name (A-Z)", by: "firstName", order: 1, icon: "text-outline" },
                             ].map((opt: any) => {
                                 const selected = sortConfig.label === opt.label;
-                                const activeColor = isDark ? "#60A5FA" : "#2563EB";
+                                const activeColor = accents.primary;
                                 return (
                                     <TouchableOpacity
                                         key={opt.label}
@@ -1179,7 +1182,7 @@ export default function ContactsScreen() {
                                             styles.sortItem,
                                             {
                                                 backgroundColor: selected
-                                                    ? (isDark ? "rgba(37, 99, 235, 0.18)" : "#EFF6FF")
+                                                    ? accents.primaryTint
                                                     : (isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC"),
                                                 borderColor: selected ? activeColor : theme.border,
                                             },

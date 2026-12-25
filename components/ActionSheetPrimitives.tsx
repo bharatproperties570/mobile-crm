@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
+import { resolveThemeAccents } from '@/utils/themeAccents';
 import { APP_MAX_WIDTH } from '@/utils/responsive';
 
 export function useSheetTheme() {
@@ -42,36 +43,38 @@ interface ActionSheetHeaderProps {
 export function ActionSheetHeader({
     title,
     subtitle,
-    accentColor = '#2563EB',
+    accentColor,
     icon = 'apps',
     initials,
     onClose,
     accessibilityLabel = 'Close panel',
 }: ActionSheetHeaderProps) {
+    const themeCtx = useTheme();
     const { isDark, secondaryText } = useSheetTheme();
+    const resolvedAccent = accentColor || resolveThemeAccents(themeCtx).primary;
 
     return (
         <View
             style={[
                 actionSheetStyles.header,
                 {
-                    backgroundColor: accentColor + (isDark ? '24' : '15'),
-                    borderBottomColor: accentColor + '30',
+                    backgroundColor: resolvedAccent + (isDark ? '24' : '15'),
+                    borderBottomColor: resolvedAccent + '30',
                 },
             ]}
         >
             <View
                 style={[
                     actionSheetStyles.headerAvatar,
-                    { backgroundColor: accentColor + (isDark ? '30' : '22') },
+                    { backgroundColor: resolvedAccent + (isDark ? '30' : '22') },
                 ]}
             >
                 {initials ? (
-                    <Text style={[actionSheetStyles.headerInitials, { color: accentColor }]}>
+                    <Text style={[actionSheetStyles.headerInitials, { color: resolvedAccent }]}>
                         {initials}
                     </Text>
                 ) : (
-                    <Ionicons name={icon as any} size={19} color={accentColor} />
+                    <Ionicons name={icon as any} size={19} color={resolvedAccent} />
                 )}
             </View>
             <View style={{ flex: 1 }}>
@@ -100,12 +103,12 @@ export function ActionSheetHeader({
                 onPress={onClose}
                 style={[
                     actionSheetStyles.closeBtn,
-                    { backgroundColor: accentColor + '20' },
+                    { backgroundColor: resolvedAccent + '20' },
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel={accessibilityLabel}
             >
-                <Ionicons name="close" size={20} color={accentColor} />
+                <Ionicons name="close" size={20} color={resolvedAccent} />
             </TouchableOpacity>
         </View>
     );

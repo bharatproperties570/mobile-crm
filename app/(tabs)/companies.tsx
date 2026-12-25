@@ -10,6 +10,7 @@ import { Swipeable } from "react-native-gesture-handler";
 import { getCompanies, type Company } from "@/services/companies.service";
 import { lookupVal, safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useUsers } from "@/context/UserContext";
@@ -310,8 +311,10 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
 };
 
 export default function CompaniesScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const router = useRouter();
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [filters, setFilters] = useState<CompanyFilters>(EMPTY_COMPANY_FILTERS);
@@ -581,19 +584,19 @@ export default function CompaniesScreen() {
 
     return (
         <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.header}>
                         <View style={{ flex: 1 }}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.title}>Companies</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{filtered.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{filtered.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>{companies.length} industry partners</Text>
@@ -619,7 +622,7 @@ export default function CompaniesScreen() {
                             <TouchableOpacity
                                 style={[
                                     styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: '#2563EB' },
+                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
                                 ]}
                                 onPress={() => setShowFilterModal(true)}
                                 accessibilityRole="button"
@@ -628,12 +631,12 @@ export default function CompaniesScreen() {
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                                 {activeFilterCount > 0 && (
                                     <View style={styles.filterBadge}>
-                                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
                                     </View>
                                 )}
                             </TouchableOpacity>
                             <TouchableOpacity
-                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-company")}
                                 accessibilityRole="button"
                                 accessibilityLabel="Add company"
@@ -653,7 +656,7 @@ export default function CompaniesScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || (loading && companies.length > 0)) && (
-                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -681,7 +684,7 @@ export default function CompaniesScreen() {
                             { key: 'developers', label: 'Developers' },
                         ].map((tab) => {
                             const isActive = activeTab === tab.key;
-                            const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                            const activeColor = accents.primary;
                             const inactiveColor = isDark ? theme.textSecondary : '#475569';
                             return (
                                 <TouchableOpacity
@@ -715,7 +718,7 @@ export default function CompaniesScreen() {
             <ActiveFilterChipsBar chips={companyFilterChips} onClearAll={() => setFilters(EMPTY_COMPANY_FILTERS)} />
 
             {loading && companies.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
+                <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
             ) : (
                     <FlatList
                         data={filtered}
@@ -750,8 +753,8 @@ export default function CompaniesScreen() {
                         removeClippedSubviews={Platform.OS === 'android'}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                        ListFooterComponent={loadingMore ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
                         ListEmptyComponent={
                             <View style={styles.empty}>
                                 <Ionicons name="business-outline" size={64} color={theme.border} />
@@ -777,7 +780,7 @@ export default function CompaniesScreen() {
                         <ActionSheetHeader
                             title="Sort Companies"
                             subtitle="Order partners by date or name"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort modal"
@@ -789,7 +792,7 @@ export default function CompaniesScreen() {
                                 { label: 'Name (A-Z)', by: 'name', order: 1, icon: 'text-outline' },
                             ].map((opt: any) => {
                                 const selected = sortConfig.label === opt.label;
-                                const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                                const activeColor = accents.primary;
                                 return (
                                     <TouchableOpacity
                                         key={opt.label}
@@ -800,7 +803,7 @@ export default function CompaniesScreen() {
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                backgroundColor: selected ? accents.primaryTint : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
                                                 borderColor: selected ? activeColor : theme.border,
                                             },
                                         ]}

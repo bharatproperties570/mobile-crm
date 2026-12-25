@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { usePermissions } from "@/hooks/usePermissions";
 import { JarvisOrb } from "@/components/jarvis/JarvisOrb";
 
@@ -25,7 +26,7 @@ export const TABS_CONFIG = [
     { name: 'rental-field', label: 'Rental Ops', icon: 'key-outline', iconActive: 'key' },
 ];
 
-const AnimatedTabItem = ({ route, isFocused, activeColor, mutedColor, isDark, navigation, config }: any) => {
+const AnimatedTabItem = ({ route, isFocused, activeColor, mutedColor, badgeBgColor, badgeBorderColor, navigation, config }: any) => {
     const scaleAnim = useRef(new Animated.Value(isFocused ? 1.05 : 1)).current;
 
     useEffect(() => {
@@ -49,12 +50,8 @@ const AnimatedTabItem = ({ route, isFocused, activeColor, mutedColor, isDark, na
         }
     };
 
-    const badgeBg = isFocused
-        ? (isDark ? 'rgba(37, 99, 235, 0.22)' : '#EFF6FF')
-        : 'transparent';
-    const badgeBorder = isFocused
-        ? (isDark ? 'rgba(96, 165, 250, 0.35)' : '#DBEAFE')
-        : 'transparent';
+    const badgeBg = isFocused ? badgeBgColor : 'transparent';
+    const badgeBorder = isFocused ? badgeBorderColor : 'transparent';
 
     return (
         <TouchableOpacity
@@ -99,14 +96,18 @@ const AnimatedTabItem = ({ route, isFocused, activeColor, mutedColor, isDark, na
 };
 
 export function CustomTabBar({ state, descriptors, navigation }: any) {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme();
+    const { theme, isDarkMode } = themeCtx;
     const insets = useSafeAreaInsets();
     const scrollRef = useRef<ScrollView>(null);
 
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = Boolean(isDarkMode) || accents.isDark;
     const barBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
     const barBorder = isDark ? 'rgba(255, 255, 255, 0.12)' : '#E2E8F0';
-    const activeColor = isDark ? '#60A5FA' : '#2563EB';
+    const activeColor = accents.primaryTint;
+    const activeBadgeBg = accents.primarySoft;
+    const activeBadgeBorder = accents.borderFocus;
     const mutedColor = isDark ? '#94A3B8' : '#64748B';
     const bottomOffset = Math.max(insets?.bottom ?? 0, 12);
 
@@ -142,6 +143,7 @@ export function CustomTabBar({ state, descriptors, navigation }: any) {
                     bottom: bottomOffset,
                     backgroundColor: barBg,
                     borderColor: barBorder,
+                    shadowColor: theme?.heroBg || "#0B1E3D",
                 },
             ]}
         >
@@ -163,7 +165,8 @@ export function CustomTabBar({ state, descriptors, navigation }: any) {
                             isFocused={isFocused}
                             activeColor={activeColor}
                             mutedColor={mutedColor}
-                            isDark={isDark}
+                            badgeBgColor={activeBadgeBg}
+                            badgeBorderColor={activeBadgeBorder}
                             navigation={navigation}
                             config={config}
                         />

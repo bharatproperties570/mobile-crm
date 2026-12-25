@@ -14,6 +14,8 @@ import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { getActivities } from "@/services/activities.service";
@@ -54,40 +56,11 @@ const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
 function lv(
     field: unknown,
     typeHint = "Any",
-    getLookupValue?: (type: string, val: any) => string
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
 ): string {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
-        return "—";
-    }
-
-    if (Array.isArray(field)) {
-        if (field.length === 0) return "—";
-        return field.map((item) => lv(item, typeHint, getLookupValue)).filter((v) => v !== "—").join(", ") || "—";
-    }
-
-    if (typeof field === "object" && field !== null) {
-        const obj = field as any;
-        const resolved = obj.lookup_value || obj.fullName || obj.name || obj.label || obj.value;
-        if (resolved && typeof resolved !== "object") {
-            const s = String(resolved).trim();
-            if (s && !OBJECT_ID_HEX_RE.test(s)) return s;
-        }
-        if (obj._id && getLookupValue) {
-            const looked = getLookupValue(typeHint, obj._id);
-            if (looked && looked !== "—" && !OBJECT_ID_HEX_RE.test(looked)) return looked;
-        }
-        return "—";
-    }
-    const str = String(field).trim();
-    if (!str || str === "[object Object]") return "—";
-    if (OBJECT_ID_HEX_RE.test(str)) {
-        if (getLookupValue) {
-            const looked = getLookupValue(typeHint, str);
-            if (looked && looked !== "—" && !OBJECT_ID_HEX_RE.test(looked)) return looked;
-        }
-        return "—";
-    }
-    return str;
+    return resolveDisplayValue(field, { typeHint, getLookupValue, findUser, findTeam, fallback: "—" });
 }
 
 function formatOfficeAddress(
@@ -115,6 +88,7 @@ export default function CompanyDetailScreen() {
     const { trackCall } = useCallTracking();
     const lookupCtx = (useLookup() as any) || {};
     const getLookupValue = lookupCtx.getLookupValue;
+    const { findUser, findTeam } = useUsers();
 
     const [loading, setLoading] = useState(true);
     const [company, setCompany] = useState<any>(null);

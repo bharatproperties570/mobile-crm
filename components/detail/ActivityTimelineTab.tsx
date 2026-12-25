@@ -2,6 +2,10 @@ import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
+import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue, sanitizeDisplayText } from "@/utils/resolveDisplay";
 
 export interface ProfileNoteItem {
     label: string;
@@ -60,7 +64,11 @@ export default function ActivityTimelineTab({
     onCompleteActivity,
     onAddActivity,
 }: ActivityTimelineTabProps) {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme();
+    const { theme, isDarkMode } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const { getLookupValue } = useLookup();
+    const { findUser, findTeam } = useUsers();
     const [showFilters, setShowFilters] = useState(false);
     const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
 
@@ -110,6 +118,9 @@ export default function ActivityTimelineTab({
         });
     }, [combinedActivities, activeFilter]);
 
+    const primarySolid = accents.primary;
+    const primaryTint = accents.primaryTint;
+
     return (
         <ScrollView
             contentContainerStyle={styles.container}
@@ -118,7 +129,7 @@ export default function ActivityTimelineTab({
             {/* Header Bar matching screenshot: Icon + "Activities" + count + Filter Icon */}
             <View style={styles.headerBar}>
                 <View style={styles.headerLeft}>
-                    <Ionicons name="clipboard-outline" size={18} color="#2563EB" />
+                    <Ionicons name="clipboard-outline" size={18} color={primaryTint} />
                     <Text style={[styles.headerTitle, { color: theme.text }]}>Activities</Text>
                     <Text style={[styles.headerCount, { color: theme.textSecondary }]}>
                         {filteredActivities.length}
@@ -129,10 +140,10 @@ export default function ActivityTimelineTab({
                     {onAddActivity && (
                         <TouchableOpacity
                             onPress={onAddActivity}
-                            style={[styles.addLinkBtn, { backgroundColor: "#2563EB15" }]}
+                            style={[styles.addLinkBtn, { backgroundColor: primaryTint + "15" }]}
                             activeOpacity={0.7}
                         >
-                            <Text style={styles.addLinkText}>+ Add</Text>
+                            <Text style={[styles.addLinkText, { color: primaryTint }]}>+ Add</Text>
                         </TouchableOpacity>
                     )}
                     <TouchableOpacity
@@ -140,15 +151,15 @@ export default function ActivityTimelineTab({
                         style={[
                             styles.filterIconBtn,
                             {
-                                borderColor: showFilters || activeFilter !== "all" ? "#2563EB" : (theme.borderStrong || "#CBD5E1"),
-                                backgroundColor: showFilters || activeFilter !== "all" ? "#2563EB12" : "transparent",
+                                borderColor: showFilters || activeFilter !== "all" ? primaryTint : (theme.borderStrong || "#CBD5E1"),
+                                backgroundColor: showFilters || activeFilter !== "all" ? primaryTint + "12" : "transparent",
                             },
                         ]}
                         activeOpacity={0.7}
                         accessibilityRole="button"
                         accessibilityLabel="Filter activities"
                     >
-                        <Ionicons name="funnel-outline" size={16} color="#2563EB" />
+                        <Ionicons name="funnel-outline" size={16} color={primaryTint} />
                     </TouchableOpacity>
                 </View>
             </View>
@@ -170,7 +181,7 @@ export default function ActivityTimelineTab({
                                     styles.filterChip,
                                     {
                                         backgroundColor: selected
-                                            ? "#2563EB"
+                                            ? primarySolid
                                             : (isDarkMode ? "rgba(255,255,255,0.06)" : "#F1F5F9"),
                                     },
                                 ]}
@@ -207,8 +218,8 @@ export default function ActivityTimelineTab({
                         const isNote = act?.source === "note" || typeLower.includes("note");
                         const isTask = typeLower.includes("task") || (Array.isArray(details?.tasks) && details.tasks.length > 0);
 
-                        let dotColor = "#2563EB";
-                        let prefixColor = "#2563EB";
+                        let dotColor = primaryTint;
+                        let prefixColor = primaryTint;
                         if (isAudit) {
                             dotColor = "#8B5CF6";
                             prefixColor = "#8B5CF6";
@@ -234,7 +245,9 @@ export default function ActivityTimelineTab({
                         const rawTime = act?.timestamp || act?.createdAt || act?.date;
                         const dateStr = rawTime ? formatDateDisplay(rawTime) : "";
                         const timeStr = rawTime ? formatTimeDisplay(rawTime) : "";
-                        const titleText = act?.title || act?.subject || (isAudit ? "System Update" : act?.type || "Activity");
+                        const displayOpts = { getLookupValue, findUser, findTeam };
+                        const rawTitle = act?.title || act?.subject || (isAudit ? "System Update" : act?.type || "Activity");
+                        const titleText = sanitizeDisplayText(rawTitle, displayOpts) || (isAudit ? "System Update" : "Activity");
                         const typeBadge = isAudit
                             ? ""
                             : `${String(act?.type || "Activity").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}`;
@@ -242,20 +255,36 @@ export default function ActivityTimelineTab({
                         const noteParts = [
                             act?.description,
                             details?.note,
+                            details?.remarks,
                             act?.metadata?.completionResult,
                         ]
-                            .map((part) => (part ? String(part).trim() : ""))
+                            .map((part) => (part ? sanitizeDisplayText(part, displayOpts) : ""))
                             .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx);
                         const durationVal = details?.duration !== undefined && details?.duration !== null
                             ? `Duration: ${details.duration}${typeof details.duration === "number" ? " sec" : ""}`
                             : "";
-                        const reasonText = details?.reason ? `Reason: ${details.reason}` : "";
-                        const secondaryText = [reasonText, durationVal, ...noteParts].filter(Boolean).join(" • ");
+                        const resolvedReason = details?.reason ? resolveDisplayValue(details.reason, { ...displayOpts, fallback: "" }) : "";
+                        const resolvedOutcome = details?.outcome || details?.outcomeId
+                            ? resolveDisplayValue(details?.outcome || details?.outcomeId, { ...displayOpts, fallback: "" })
+                            : "";
+                        const resolvedPurpose = details?.purpose
+                            ? resolveDisplayValue(details.purpose, { ...displayOpts, fallback: "" })
+                            : "";
+                        const reasonText = resolvedReason ? `Reason: ${resolvedReason}` : "";
+                        const outcomeText = resolvedOutcome ? `Outcome: ${resolvedOutcome}` : "";
+                        const purposeText = resolvedPurpose ? `Purpose: ${resolvedPurpose}` : "";
+                        const secondaryText = [purposeText, outcomeText, reasonText, durationVal, ...noteParts].filter(Boolean).join(" • ");
 
                         const subtasks = Array.isArray(details?.tasks) ? details.tasks : [];
-                        const taskPriority = details?.priority || act?.priority;
+                        const taskPriority = resolveDisplayValue(details?.priority || act?.priority, { ...displayOpts, fallback: "" });
+                        const taskStatus = resolveDisplayValue(act?.status, { ...displayOpts, fallback: "" });
+                        const actorDisplay =
+                            resolveDisplayValue(act?.actor, { ...displayOpts, fallback: "" }) ||
+                            resolveDisplayValue(act?.createdBy, { ...displayOpts, fallback: "" }) ||
+                            resolveDisplayValue(act?.assignedTo, { ...displayOpts, fallback: "" }) ||
+                            "System";
                         const dueDateVal = act?.dueDate || details?.dueDate;
-                        const showDue = Boolean(dueDateVal && !isAudit && act?.status !== "Completed");
+                        const showDue = Boolean(dueDateVal && !isAudit && taskStatus !== "Completed");
 
                         return (
                             <View key={act?._id || `act-${i}`} style={styles.timelineRow}>
@@ -292,13 +321,13 @@ export default function ActivityTimelineTab({
                                     {isTask && (subtasks.length > 0 || taskPriority || act?.status) && (
                                         <View style={styles.taskExtraWrap}>
                                             <View style={styles.taskMetaRow}>
-                                                {!!act?.status && (
+                                                {!!taskStatus && (
                                                     <View
                                                         style={[
                                                             styles.taskBadge,
                                                             {
                                                                 backgroundColor:
-                                                                    act.status === "Completed" ? "#10B98118" : "#F59E0B18",
+                                                                    taskStatus === "Completed" ? "#10B98118" : "#F59E0B18",
                                                             },
                                                         ]}
                                                     >
@@ -307,13 +336,13 @@ export default function ActivityTimelineTab({
                                                                 styles.taskBadgeText,
                                                                 {
                                                                     color:
-                                                                        act.status === "Completed"
+                                                                        taskStatus === "Completed"
                                                                             ? "#059669"
                                                                             : "#D97706",
                                                                 },
                                                             ]}
                                                         >
-                                                            {act.status}
+                                                            {taskStatus}
                                                         </Text>
                                                     </View>
                                                 )}
@@ -355,7 +384,7 @@ export default function ActivityTimelineTab({
                                                                     { color: theme.text },
                                                                 ]}
                                                             >
-                                                                {typeof st === "string" ? st : st?.subject || "Subtask"}
+                                                                {sanitizeDisplayText(typeof st === "string" ? st : st?.subject || "Subtask", displayOpts) || "Subtask"}
                                                             </Text>
                                                             {!!st?.reminderTime && (
                                                                 <Text
@@ -379,12 +408,7 @@ export default function ActivityTimelineTab({
                                         <View style={styles.metaItem}>
                                             <Ionicons name="person-circle-outline" size={14} color="#8B5CF6" />
                                             <Text style={[styles.metaItemText, { color: theme.textSecondary }]} numberOfLines={1}>
-                                                {act?.actor ||
-                                                    act?.assignedTo?.fullName ||
-                                                    act?.assignedTo?.name ||
-                                                    act?.createdBy?.fullName ||
-                                                    act?.createdBy?.name ||
-                                                    "System"}
+                                                {actorDisplay}
                                             </Text>
                                         </View>
 

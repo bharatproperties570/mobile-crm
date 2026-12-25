@@ -62,9 +62,9 @@ export default function AddBuiltupDetailsScreen() {
             
             setEntityData(data);
 
-            const subCatVal = getLookupValue('SubCategory', data.subCategory) || data.subCategory || '';
-            const bTypeVal = getLookupValue('BuiltupType', data.builtupType) || data.builtupType || '';
-            
+            const subCatVal = getLookupValue('SubCategory', data.subCategory);
+            const bTypeVal = getLookupValue('BuiltupType', data.builtupType);
+
             if (subCatVal && subCatVal !== "—") setSubCategory({ name: subCatVal, _id: data.subCategory });
             if (bTypeVal && bTypeVal !== "—") setBuiltupType({ name: bTypeVal, _id: data.builtupType });
 
@@ -105,7 +105,8 @@ export default function AddBuiltupDetailsScreen() {
 
     const categoryName = useMemo(() => {
         if (!entityData) return 'Residential';
-        return getLookupValue('Category', entityData.category) || entityData.category || 'Residential';
+        const resolved = getLookupValue('Category', entityData.category);
+        return resolved && resolved !== '—' ? resolved : 'Residential';
     }, [entityData, getLookupValue]);
 
     const sizeType = useMemo(() => {
@@ -115,7 +116,7 @@ export default function AddBuiltupDetailsScreen() {
         if (resolvedProp && resolvedProp !== "—") return resolvedProp;
         const resolvedSize = getLookupValue('Size', rawId);
         if (resolvedSize && resolvedSize !== "—") return resolvedSize;
-        return rawId;
+        return /^[a-f0-9]{24}$/i.test(String(rawId).trim()) ? '' : String(rawId || '');
     }, [entityData, getLookupValue]);
 
     const sizeLabelDisplay = useMemo(() => {

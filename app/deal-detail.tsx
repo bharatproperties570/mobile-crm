@@ -35,6 +35,7 @@ import {
 } from "@/services/deals.service";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import { getDealHealth } from "@/services/stageEngine.service";
 import { getSizeLabel } from "@/utils/format.utils";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -54,6 +55,7 @@ import {
     LocationIntelligenceSection,
 } from "@/components/detail/PropertySpecsSections";
 import AuthorityVerificationSection from "@/components/detail/AuthorityVerificationSection";
+import LiveBroadcastBoard from "@/components/marketing/LiveBroadcastBoard";
 import {
     DetailCard,
     DetailEmptyBox,
@@ -119,50 +121,24 @@ function fmt(amount?: number): string {
 function lv(
     field: unknown,
     getLookupValue?: (type: string, val: any) => string,
-    findUser?: (id: string) => any
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
 ): string {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
-        return "—";
-    }
-
-    if (Array.isArray(field)) {
-        return field.map((f) => lv(f, getLookupValue, findUser)).filter((v) => v && v !== "—").join(", ") || "—";
-    }
-
-    if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field && (field as any).lookup_value) return (field as any).lookup_value;
-        if ("fullName" in field && (field as any).fullName) return (field as any).fullName;
-        if ("name" in field && (field as any).name) return (field as any).name;
-    }
-
-    const str = String(field).trim();
-    if (/^[a-f0-9]{24}$/i.test(str)) {
-        if (getLookupValue) {
-            const resolved = getLookupValue("Any", str);
-            if (resolved && resolved !== str && resolved !== "—") return resolved;
-        }
-        if (typeof findUser === "function") {
-            const user = findUser(str);
-            if (user) return user.fullName || user.name || str;
-        }
-        return "—";
-    }
-
-    return str || "—";
+    return resolveDisplayValue(field, { typeHint: "Any", getLookupValue, findUser, findTeam, fallback: "—" });
 }
 
 function resolveNameFromObject(
     obj: any,
     fallback?: any,
     getLookupValue?: (type: string, val: any) => string,
-    findUser?: (id: string) => any
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
 ): string {
     if (obj) {
-        if (obj.fullName) return obj.fullName;
-        if (obj.name) return obj.name;
-        if (obj.firstName) return [obj.firstName, obj.lastName].filter(Boolean).join(" ");
+        const resolved = resolveDisplayValue(obj, { getLookupValue, findUser, findTeam, fallback: "" });
+        if (resolved) return resolved;
     }
-    return lv(fallback, getLookupValue, findUser);
+    return lv(fallback, getLookupValue, findUser, findTeam);
 }
 
 function extractScalarText(val: any, candidateKeys: string[]): string {
@@ -287,7 +263,7 @@ export default function DealDetailScreen() {
     const isDark = Boolean(isDarkMode) || theme.background === "#0F172A";
     const { trackCall } = useCallTracking();
     const { getLookupValue } = useLookup();
-    const { findUser } = useUsers();
+    const { findUser, findTeam } = useUsers();
 
     const [deal, setDeal] = useState<any>(() => {
         if (ghost_unitNo) {
@@ -735,6 +711,13 @@ export default function DealDetailScreen() {
                     : Alert.alert("No Email", "Email address not available"),
         },
         {
+            key: "promote",
+            label: "Promote",
+            icon: "megaphone-outline",
+            color: "#A78BFA",
+            onPress: () => router.push(`/promote-studio?dealId=${id}&type=Deal`),
+        },
+        {
             key: "share",
             label: "Share",
             icon: "share-social-outline",
@@ -854,8 +837,8 @@ export default function DealDetailScreen() {
                                 label="Team(s)"
                                 value={
                                     Array.isArray(deal.teams) && deal.teams.length > 0
-                                        ? lv(deal.teams, getLookupValue, findUser)
-                                        : lv(deal.team, getLookupValue, findUser)
+                                        ? lv(deal.teams, getLookupValue, findUser, findTeam)
+                                        : lv(deal.team, getLookupValue, findUser, findTeam)
                                 }
                                 icon="people-outline"
                                 iconColor="#8B5CF6"
@@ -1193,6 +1176,42 @@ export default function DealDetailScreen() {
                 {/* 4. Marketing & Broadcast */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        {/* Promote Studio Card (6 Social Platforms + 11 Portals) */}
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Promote Studio (Social & Portals)"
+                                icon="share-social-outline"
+                                color="#7C3AED"
+                            />
+                            <Text style={{ color: theme.textSecondary, fontSize: 13, lineHeight: 19, marginBottom: 12 }}>
+                                Publish AI-written listings with Anti-Poaching Privacy Guard to Facebook, Instagram,
+                                LinkedIn, Google Business, YouTube, X, or syndicate across 11 Indian property portals.
+                            </Text>
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
+                                {["Facebook", "Instagram", "LinkedIn", "Google Business", "YouTube", "X / 11 Portals"].map((ch) => (
+                                    <View
+                                        key={ch}
+                                        style={{
+                                            backgroundColor: "#7C3AED15",
+                                            paddingHorizontal: 9,
+                                            paddingVertical: 4,
+                                            borderRadius: 8,
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 11, fontWeight: "800", color: "#7C3AED" }}>{ch}</Text>
+                                    </View>
+                                ))}
+                            </View>
+                            <TouchableOpacity
+                                style={[styles.primaryBtn, { backgroundColor: "#7C3AED", flexDirection: "row", justifyContent: "center", gap: 8 }]}
+                                onPress={() => router.push(`/promote-studio?dealId=${id}&type=Deal`)}
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="megaphone-outline" size={18} color="#FFFFFF" />
+                                <Text style={styles.primaryBtnText}>Open Promote Studio</Text>
+                            </TouchableOpacity>
+                        </DetailCard>
+
                         {!deal.broadcastMetadata?.isReady ? (
                             <DetailCard style={{ alignItems: "center", padding: 28 }}>
                                 <View style={[styles.sectionIconBox, { width: 52, height: 52, borderRadius: 16, backgroundColor: "#2563EB15", marginBottom: 14 }]}>
@@ -1446,6 +1465,64 @@ export default function DealDetailScreen() {
                                 )}
                             </View>
                         )}
+
+                        {/* Social Post History */}
+                        {(() => {
+                            const socialPosts = (Array.isArray(activities) ? activities : []).filter((a: any) =>
+                                String(a?.type || "").toLowerCase().includes("social")
+                            );
+                            return (
+                                <DetailCard>
+                                    <DetailSectionHeader
+                                        title="Social Post History"
+                                        icon="share-outline"
+                                        color="#EC4899"
+                                        count={socialPosts.length}
+                                    />
+                                    {socialPosts.length === 0 ? (
+                                        <DetailEmptyBox
+                                            icon="share-outline"
+                                            message="No social posts published yet for this deal."
+                                        />
+                                    ) : (
+                                        socialPosts.slice(0, 8).map((post: any, idx: number) => {
+                                            const plat = String(post?.metadata?.details?.platform || post?.details?.platform || "Social").toUpperCase();
+                                            const postTime = post?.timestamp || post?.createdAt;
+                                            return (
+                                                <View
+                                                    key={post._id || idx}
+                                                    style={{
+                                                        paddingVertical: 10,
+                                                        borderBottomWidth: idx < socialPosts.length - 1 ? 1 : 0,
+                                                        borderBottomColor: theme.border,
+                                                        gap: 4,
+                                                    }}
+                                                >
+                                                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                                                        <Text style={{ fontSize: 12, fontWeight: "800", color: "#EC4899" }}>{plat}</Text>
+                                                        {!!postTime && (
+                                                            <Text style={{ fontSize: 11, color: theme.textSecondary }}>
+                                                                {new Date(postTime).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}
+                                                            </Text>
+                                                        )}
+                                                    </View>
+                                                    <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }} numberOfLines={1}>
+                                                        {post.title || post.subject || "Published Social Post"}
+                                                    </Text>
+                                                    {!!post.description && (
+                                                        <Text style={{ fontSize: 12, color: theme.textSecondary }} numberOfLines={2}>
+                                                            {post.description}
+                                                        </Text>
+                                                    )}
+                                                </View>
+                                            );
+                                        })
+                                    )}
+                                </DetailCard>
+                            );
+                        })()}
+
+                        <LiveBroadcastBoard dealId={String(id || "")} />
                     </ScrollView>
                 </View>
 

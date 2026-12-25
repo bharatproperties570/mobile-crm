@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-nati
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { LiveBlinkingPill } from "@/components/common/LivePulseDot";
 
 export interface HeroActionItem {
@@ -89,9 +90,16 @@ export default function DetailHeroHeader({
     onTabPress,
     tabScrollViewRef,
 }: DetailHeroHeaderProps) {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme();
+    const { theme, isDarkMode } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const heroBg = accents.heroBg;
+    const heroGlow = accents.heroGlow;
+    const heroBadgeBg = accents.heroBadgeBg;
+    const heroBadgeBorder = accents.heroBadgeBorder;
+    const heroBadgeText = accents.heroBadgeText;
     const tabSurfaceBg = isDarkMode ? theme.card : "#FFFFFF";
-    const activeTabColor = isDarkMode ? "#60A5FA" : "#2563EB";
+    const activeTabColor = accents.primaryTint;
     const inactiveTabColor = isDarkMode ? theme.textSecondary : "#475569";
 
     const displayBadgeText = (() => {
@@ -101,13 +109,13 @@ export default function DetailHeroHeader({
         return "";
     })();
 
-    const pillTextColor = badgeLabel ? badgeColor : scoreColor || "#2563EB";
+    const pillTextColor = badgeLabel ? badgeColor : scoreColor || accents.primary;
 
     return (
-        <View style={styles.wrapper}>
-            <SafeAreaView style={styles.navyHero} edges={["top", "left", "right"]}>
+        <View style={[styles.wrapper, { backgroundColor: heroBg }]}>
+            <SafeAreaView style={[styles.navyHero, { backgroundColor: heroBg }]} edges={["top", "left", "right"]}>
                 {/* Subtle depth accent layer */}
-                <View style={styles.heroGlow} pointerEvents="none" />
+                <View style={[styles.heroGlow, { backgroundColor: heroGlow }]} pointerEvents="none" />
 
                 {/* Top Navigation Bar */}
                 <View style={styles.navRow}>
@@ -155,8 +163,8 @@ export default function DetailHeroHeader({
                             {name}
                         </Text>
                         {!!nameTag && (
-                            <View style={styles.nameTagPill}>
-                                <Text style={styles.nameTagText}>{nameTag}</Text>
+                            <View style={[styles.nameTagPill, { backgroundColor: heroBadgeBg, borderColor: heroBadgeBorder }]}>
+                                <Text style={[styles.nameTagText, { color: heroBadgeText }]}>{nameTag}</Text>
                             </View>
                         )}
                         {!!code && <Text style={styles.heroCode}>{code}</Text>}

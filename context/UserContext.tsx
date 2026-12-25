@@ -138,10 +138,18 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 };
 
+const EMPTY_USER_CONTEXT: UserContextType = {
+    users: [],
+    teams: [],
+    userIndex: new Map(),
+    teamIndex: new Map(),
+    loading: false,
+    findUser: () => undefined,
+    findTeam: () => undefined,
+    refreshUsers: async () => {},
+};
+
 export const useUsers = () => {
     const context = useContext(UserContext);
-    if (!context) {
-        throw new Error('useUsers must be used within a UserProvider');
-    }
-    return context;
+    return context ?? EMPTY_USER_CONTEXT;
 };

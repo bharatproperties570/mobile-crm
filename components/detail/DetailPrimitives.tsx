@@ -2,6 +2,7 @@ import React from "react";
 import { View, Text, StyleSheet, ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 
 export interface DetailSectionHeaderProps {
     title: string;
@@ -14,16 +15,18 @@ export interface DetailSectionHeaderProps {
 export function DetailSectionHeader({
     title,
     icon,
-    color = "#2563EB",
+    color,
     count,
     rightElement,
 }: DetailSectionHeaderProps) {
-    const { theme } = useTheme();
+    const themeCtx = useTheme();
+    const { theme } = themeCtx;
+    const effectiveColor = color || resolveThemeAccents(themeCtx).primaryTint;
     return (
         <View style={styles.sectionHeaderRow}>
             <View style={styles.sectionTitleGroup}>
-                <View style={[styles.sectionIconBadge, { backgroundColor: color + "15" }]}>
-                    <Ionicons name={icon} size={16} color={color} />
+                <View style={[styles.sectionIconBadge, { backgroundColor: effectiveColor + "15" }]}>
+                    <Ionicons name={icon} size={16} color={effectiveColor} />
                 </View>
                 <Text style={[styles.sectionTitleText, { color: theme.text }]} numberOfLines={1}>
                     {title}
@@ -74,11 +77,13 @@ export function DetailInfoRow({
     icon,
     iconColor,
 }: DetailInfoRowProps) {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme();
+    const { theme, isDarkMode } = themeCtx;
     const isDark = Boolean(isDarkMode);
     const displayValue = normalizeDetailValue(value).trim();
     if (!displayValue || displayValue === "—") return null;
-    const tint = iconColor || (accent ? "#2563EB" : "#64748B");
+    const accentColor = resolveThemeAccents(themeCtx).primaryTint;
+    const tint = iconColor || (accent ? accentColor : "#64748B");
     return (
         <View
             style={[
@@ -94,7 +99,7 @@ export function DetailInfoRow({
                 )}
                 <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>{label}</Text>
             </View>
-            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: "#2563EB" }]}>
+            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: accentColor }]}>
                 {displayValue}
             </Text>
         </View>

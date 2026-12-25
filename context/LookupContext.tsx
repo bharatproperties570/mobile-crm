@@ -47,6 +47,9 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const sessionEpochRef = useRef(0);
     const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const wasAuthenticatedRef = useRef(false);
+    const pendingResolveIdsRef = useRef<Set<string>>(new Set());
+    const attemptedResolveIdsRef = useRef<Set<string>>(new Set());
+    const batchResolveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const userId = user?._id || user?.id ? String(user._id || user.id) : null;
     const cleanupUncertain = lastCacheCleanup?.success === false;
@@ -156,13 +159,20 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         try {
             const requiredTypes = [
-                'UnitType', 'Category', 'SubCategory', 'PropertyType', 'BuiltupType', 'Facing', 'RoadWidth', 
+                'UnitType', 'Category', 'SubCategory', 'PropertyType', 'BuiltupType', 'Facing', 'RoadWidth',
                 'Direction', 'Relation', 'CompanyType', 'Industry', 'Size',
                 'Status', 'State', 'City', 'Location', 'Area', 'Pincode', 'Tehsil', 'PostOffice', 'Country',
-                'Source', 'Stage', 'Title', 'Requirement', 'SubRequirement', 'Budget', 'Campaign', 'SubSource',
-                'TransactionType', 'FundingType', 'FurnishingStatus', 'Timeline', 'PossessionStatus',
+                'CountryCode', 'Country-Code', 'ZoneName',
+                'Source', 'Stage', 'Title', 'Requirement', 'SubRequirement', 'SubType', 'Sub Type',
+                'Budget', 'Campaign', 'SubSource', 'Sub-Source', 'Intent',
+                'TransactionType', 'FundingType', 'FurnishingStatus', 'FurnishType', 'Timeline',
+                'PossessionStatus', 'BookingStatus', 'RentalStatus',
                 'DocumentCategory', 'Document-Category', 'DocumentType', 'Document-Type', 'LeadStage', 'Lead Status',
                 'ProfessionalCategory', 'ProfessionalSubCategory', 'ProfessionalDesignation', 'Designation',
+                'ProfessionCategory', 'ProfessionSubCategory', 'Professional',
+                'EducationLevel', 'Education-Level', 'Degree', 'IncomeSource', 'Income-Source', 'LoanType', 'Loan Type', 'Bank',
+                'Ownership', 'ParkingType', 'WaterSource', 'FrontOnRoad', 'TenantPreference',
+                'SoilType', 'WaterLevel', 'Orientation', 'WaterPumpType', 'CurrentCrop', 'FloorLevel', 'NumberOfOwner',
                 'PropertyOwnerFeedback', 'RelationshipType', 'ProjectStatus', 'MarketingSequence', 'Tag'
             ].join(',');
             
@@ -200,7 +210,12 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             if (data.length > 0) {
                 hasLookupsRef.current = true;
                 applyLookupsState(data);
-                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, data, pilotSession).catch(() => {});
+                // Keep encrypted cache payload safely under 512 KB by caching non-geo reference lookups when catalog is large
+                const GIANT_GEO_TYPES = new Set(['location', 'area', 'postoffice', 'pincode']);
+                const cacheCandidate = data.length > 3500
+                    ? data.filter((item) => !GIANT_GEO_TYPES.has(String(item.lookup_type || '').toLowerCase().replace(/\s+/g, '')))
+                    : data;
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, cacheCandidate, pilotSession).catch(() => {});
             }
 
             if (sessionEpochRef.current !== callEpoch) return;
@@ -296,8 +311,50 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 clearTimeout(retryTimerRef.current);
                 retryTimerRef.current = null;
             }
+            if (batchResolveTimerRef.current) {
+                clearTimeout(batchResolveTimerRef.current);
+                batchResolveTimerRef.current = null;
+            }
         };
     }, [activeIdentityKey, refreshLookups, clearInMemoryLookups]);
+
+    const scheduleMissingLookupResolution = useCallback((missingId: string) => {
+        if (!pilotSession.isAuthenticated) return;
+        if (!/^[a-f0-9]{24}$/i.test(missingId)) return;
+        if (idIndex.has(missingId) || attemptedResolveIdsRef.current.has(missingId)) return;
+        pendingResolveIdsRef.current.add(missingId);
+        if (batchResolveTimerRef.current) return;
+
+        const callEpoch = sessionEpochRef.current;
+        batchResolveTimerRef.current = setTimeout(async () => {
+            batchResolveTimerRef.current = null;
+            const ids = Array.from(pendingResolveIdsRef.current).slice(0, 50);
+            ids.forEach((x) => {
+                pendingResolveIdsRef.current.delete(x);
+                attemptedResolveIdsRef.current.add(x);
+            });
+            if (ids.length === 0 || !pilotSession.isAuthenticated || sessionEpochRef.current !== callEpoch) return;
+            try {
+                const res = await api.get('/lookups', { params: { ids: ids.join(',') } });
+                if (sessionEpochRef.current !== callEpoch) return;
+                const rawList = res.data?.data || res.data?.records || (Array.isArray(res.data) ? res.data : []);
+                if (!Array.isArray(rawList) || rawList.length === 0) return;
+                const normalized: Lookup[] = rawList.map((l: any) => ({
+                    ...l,
+                    lookup_type: l.type || l.lookup_type,
+                    lookup_value: l.label || l.value || l.lookup_value,
+                }));
+                setLookups((prev) => {
+                    const existing = new Set(prev.map((x) => x._id));
+                    const merged = [...prev, ...normalized.filter((x) => x?._id && !existing.has(x._id))];
+                    applyLookupsState(merged);
+                    return merged;
+                });
+            } catch {
+                // Best-effort lazy hydration
+            }
+        }, 60);
+    }, [pilotSession.isAuthenticated, idIndex, applyLookupsState]);
 
     const getLookupsByType = useCallback((t: string, parentId?: string | null) => {
         if (!t) return [];
@@ -393,8 +450,9 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             }
 
             // Fallback to Raw String
-            // Handle pure MongoDB ID that wasn't indexed anywhere
+            // Handle pure MongoDB ID that wasn't indexed anywhere — trigger background batch hydration
             if (typeof idVal === 'string' && /^[a-f0-9]{24}$/i.test(idVal)) {
+                scheduleMissingLookupResolution(idVal);
                 return "—";
             }
 
@@ -402,7 +460,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
 
         return resolve(type, idOrValue);
-    }, [idIndex, typeIndex, propertyConfig]);
+    }, [idIndex, typeIndex, propertyConfig, scheduleMissingLookupResolution]);
 
     return (
         <LookupContext.Provider value={{

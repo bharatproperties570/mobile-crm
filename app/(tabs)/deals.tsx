@@ -17,6 +17,7 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { useAuth } from "@/context/AuthContext";
@@ -604,8 +605,10 @@ const DealCard = memo(({
 });
 
 export default function DealsScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const { trackCall } = useCallTracking();
     const router = useRouter();
     const { getLookupValue } = useLookup();
@@ -721,7 +724,7 @@ export default function DealsScreen() {
 
     const pipelineStats = useMemo(() => {
         const stats: Record<string, number> = {};
-        const stageColorMap = isDarkMode ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
+        const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
         
         deals.forEach(d => {
             let stage = (resolveName(d.stage, getLookupValue) || "open").toLowerCase();
@@ -737,7 +740,7 @@ export default function DealsScreen() {
             count: stats[s] || 0,
             color: stageColorMap[s] || "#64748B"
         }));
-    }, [deals, theme.background, isDarkMode, getLookupValue]);
+    }, [deals, theme.background, isDark, getLookupValue]);
 
     const didMountDealsFiltersRef = useRef(false);
     useEffect(() => {
@@ -833,9 +836,9 @@ export default function DealsScreen() {
     };
 
     const renderHeader = () => (
-        <View style={styles.heroWrapper}>
-            <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                <View style={styles.heroGlow} pointerEvents="none" />
+        <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+            <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                 <View style={styles.header}>
                     <TouchableOpacity
@@ -846,7 +849,7 @@ export default function DealsScreen() {
                         <View style={styles.headerTitleLine}>
                             <Text style={styles.headerTitle}>Deals</Text>
                             <View style={styles.whiteCountBadge}>
-                                <Text style={styles.whiteCountBadgeText}>{serverTotalCount ?? filteredDeals.length}</Text>
+                                <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{serverTotalCount ?? filteredDeals.length}</Text>
                             </View>
                         </View>
                         <Text style={styles.headerSubtitle}>{serverTotalCount ?? filteredDeals.length} active opportunities</Text>
@@ -860,7 +863,7 @@ export default function DealsScreen() {
                                 accessibilityRole="button"
                                 accessibilityLabel="List view"
                             >
-                                <Ionicons name="list" size={16} color={viewMode === 'list' ? '#0B1E3D' : '#CBD5E1'} />
+                                <Ionicons name="list" size={16} color={viewMode === 'list' ? accents.heroBg : '#CBD5E1'} />
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => setViewMode('map')}
@@ -868,7 +871,7 @@ export default function DealsScreen() {
                                 accessibilityRole="button"
                                 accessibilityLabel="Map view"
                             >
-                                <Ionicons name="map" size={16} color={viewMode === 'map' ? '#0B1E3D' : '#CBD5E1'} />
+                                <Ionicons name="map" size={16} color={viewMode === 'map' ? accents.heroBg : '#CBD5E1'} />
                             </TouchableOpacity>
                         </View>
 
@@ -883,20 +886,20 @@ export default function DealsScreen() {
 
                         <TouchableOpacity
                             onPress={() => setShowFilterModal(true)}
-                            style={[styles.heroIconBtn, filtersCount > 0 && { backgroundColor: '#2563EB' }]}
+                            style={[styles.heroIconBtn, filtersCount > 0 && { backgroundColor: accents.primary }]}
                             accessibilityRole="button"
                             accessibilityLabel="Filter deals"
                         >
                             <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                             {filtersCount > 0 && (
                                 <View style={styles.filterBadge}>
-                                    <Text style={styles.filterBadgeText}>{filtersCount}</Text>
+                                    <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{filtersCount}</Text>
                                 </View>
                             )}
                         </TouchableOpacity>
 
                         <TouchableOpacity
-                            style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                            style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                             onPress={() => router.push("/add-deal")}
                             accessibilityRole="button"
                             accessibilityLabel="Add deal"
@@ -918,7 +921,7 @@ export default function DealsScreen() {
                         accessibilityLabel="Search deals"
                     />
                     {(searching || (loading && deals.length > 0)) && (
-                        <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                     )}
                     {search.length > 0 && (
                         <TouchableOpacity
@@ -1310,11 +1313,11 @@ export default function DealsScreen() {
 
     return (
         <GestureHandlerRootView style={[styles.container, { backgroundColor: isDarkLayout ? theme.background : '#F8FAFC' }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
             {loading && deals.length === 0 ? (
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
-                    <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
+                    <View style={styles.center}><ActivityIndicator color={accents.primary} size="large" /></View>
                 </View>
             ) : viewMode === 'map' ? (
                 <View style={{ flex: 1 }}>
@@ -1453,12 +1456,12 @@ export default function DealsScreen() {
                         removeClippedSubviews={Platform.OS === 'android'}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
-                        ListFooterComponent={loadingMore ? <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
                         ListEmptyComponent={
                             loading ? (
                                 <View style={styles.empty}>
-                                    <ActivityIndicator size="large" color="#2563EB" />
+                                    <ActivityIndicator size="large" color={accents.primary} />
                                     <Text style={[styles.emptyText, { color: theme.textLight }]}>Loading deals...</Text>
                                 </View>
                             ) : (
@@ -1489,7 +1492,7 @@ export default function DealsScreen() {
                         <ActionSheetHeader
                             title="Select Contact"
                             subtitle={`Choose who to ${pendingAction?.type.toLowerCase() || 'contact'}`}
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="people"
                             onClose={() => setContactPickerVisible(false)}
                             accessibilityLabel="Close contact picker"
@@ -1543,7 +1546,7 @@ export default function DealsScreen() {
                         <ActionSheetHeader
                             title="Sort Deals"
                             subtitle="Arrange by specific metric"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setShowSortModal(false)}
                             accessibilityLabel="Close sort modal"
@@ -1558,14 +1561,14 @@ export default function DealsScreen() {
                                 { id: 'stage', label: 'By Current Stage', icon: 'layers' },
                             ].map(option => {
                                 const selected = sortBy === option.id;
-                                const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                                const activeColor = accents.primary;
                                 return (
                                     <TouchableOpacity
                                         key={option.id}
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                backgroundColor: selected ? accents.primaryTint : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
                                                 borderColor: selected ? activeColor : theme.border,
                                             },
                                         ]}
