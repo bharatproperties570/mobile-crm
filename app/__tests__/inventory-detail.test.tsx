@@ -357,7 +357,7 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
 
     expect(getByText('A-101')).toBeTruthy();
     expect(getByText('Skyline')).toBeTruthy();
-    ['Activities', 'Details', 'Location', 'Owner', 'History', 'Documents'].forEach((tab) =>
+    ['Activities', 'Details', 'Location', 'Authority', 'Owner', 'History', 'Documents'].forEach((tab) =>
       expect(getAllByText(tab).length).toBeGreaterThanOrEqual(1)
     );
 
@@ -455,6 +455,92 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       expect(getByText('PREVIOUS OWNER')).toBeTruthy();
       // Anita Bansal (present owner) appears once in Owner tab (and Hero), NOT in History tab
       expect(getAllByText('Anita Bansal')).toHaveLength(1);
+    });
+  });
+
+  it('renders Web CRM Unit Specifications, Dimensions & Scale, Built-up Details, and all Location Intelligence fields', async () => {
+    (api.get as jest.Mock).mockResolvedValue({
+      data: {
+        _id: 'inv-specs-1',
+        unitNumber: '198',
+        projectName: 'Sector 32 (Flower City)',
+        block: 'A Block',
+        status: 'Active',
+        category: { lookup_value: 'Residential' },
+        subCategory: { lookup_value: 'Plot' },
+        unitType: { lookup_value: 'Corner' },
+        direction: { lookup_value: 'North East' },
+        facing: { lookup_value: 'Park Facing' },
+        roadWidth: { lookup_value: '40 Ft' },
+        ownership: 'Freehold',
+        sizeLabel: '10 Marla (250 Sq Yd)',
+        width: 30,
+        length: 75,
+        widthMetric: 'Feet',
+        lengthMetric: 'Feet',
+        builtupType: { lookup_value: 'Double Storey' },
+        possessionStatus: { lookup_value: 'Ready to Move' },
+        ageOfConstruction: '2 Years',
+        furnishType: { lookup_value: 'Semi Furnished' },
+        furnishedItems: 'AC, Wardrobes',
+        builtupDetails: [
+          { floor: 'Ground Floor', cluster: 'Drawing Room', width: 20, length: 30, totalArea: 600 },
+        ],
+        address: {
+          country: { lookup_value: 'India' },
+          state: { lookup_value: 'Haryana' },
+          city: { lookup_value: 'Kurukshetra' },
+          location: { lookup_value: 'Sector 32' },
+          tehsil: { lookup_value: 'Thanesar' },
+          postOffice: { lookup_value: 'Pipli' },
+          pincode: { lookup_value: '136118' },
+          hNo: 'Plot 198',
+          street: 'Sector 32 Road',
+          area: { lookup_value: 'Flower City Ext' },
+          lat: 29.9695,
+          lng: 76.8783,
+        },
+      },
+    });
+
+    const { getAllByText, getByText, queryByText } = render(<InventoryDetailScreen />);
+    await waitFor(() => expect(getByText('Inventory Details')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getAllByText('Details')[0]);
+    await waitFor(() => {
+      expect(queryByText('Pricing & Commercials')).toBeNull();
+      expect(queryByText('SIZE')).toBeNull();
+      expect(queryByText('Intent')).toBeNull();
+      expect(getByText('Unit Specifications')).toBeTruthy();
+      expect(getByText('Dimensions & Scale')).toBeTruthy();
+      expect(getByText('30 Ft.')).toBeTruthy();
+      expect(getByText('75 Ft.')).toBeTruthy();
+      expect(getAllByText('Freehold').length).toBeGreaterThanOrEqual(1);
+      expect(getByText('Built-up Details')).toBeTruthy();
+      expect(getByText('Double Storey')).toBeTruthy();
+      expect(getByText('Ground Floor')).toBeTruthy();
+      expect(getByText('AC')).toBeTruthy();
+    });
+
+    fireEvent.press(getAllByText('Authority')[0]);
+    await waitFor(() => {
+      expect(getByText('Authority Verification')).toBeTruthy();
+      expect(getByText('HSVP')).toBeTruthy();
+      expect(getByText('GMADA')).toBeTruthy();
+      expect(getByText('CHD')).toBeTruthy();
+    });
+
+    fireEvent.press(getAllByText('Location')[0]);
+    await waitFor(() => {
+      expect(getByText('Location Intelligence')).toBeTruthy();
+      expect(getByText('Haryana')).toBeTruthy();
+      expect(getByText('Thanesar')).toBeTruthy();
+      expect(getByText('Pipli')).toBeTruthy();
+      expect(getByText('136118')).toBeTruthy();
+      expect(getByText('Plot 198')).toBeTruthy();
+      expect(getByText('Sector 32 Road')).toBeTruthy();
+      expect(getByText('Flower City Ext')).toBeTruthy();
+      expect(getByText('GEOSPATIAL VERIFIED')).toBeTruthy();
     });
   });
 });

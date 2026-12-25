@@ -67,13 +67,13 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
     fireEvent.press(getByRole('tab', { name: 'Leads' }));
     expect(emit).toHaveBeenCalledWith({
       type: 'tabPress',
-      target: 'leads-1',
+      target: 'leads-2',
       canPreventDefault: true,
     });
     expect(navigate).toHaveBeenCalledWith('leads');
   });
 
-  it('places Rental Ops at the last right-side position even if router routes arrive unsorted', () => {
+  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Bookings and keeps Rental Ops last', () => {
     expect(TABS_CONFIG[TABS_CONFIG.length - 1].name).toBe('rental-field');
 
     const unsortedRoutes = [...routes].reverse();
@@ -86,8 +86,9 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
     );
 
     const tabs = getAllByRole('tab');
-    expect(tabs[0].props.accessibilityLabel).toBe('Home');
-    expect(tabs[tabs.length - 1].props.accessibilityLabel).toBe('Rental Ops');
+    const labels = tabs.map((t: any) => t.props.accessibilityLabel);
+    expect(labels.slice(0, 6)).toEqual(['Home', 'Activities', 'Leads', 'Deals', 'Contacts', 'Bookings']);
+    expect(labels[labels.length - 1]).toBe('Rental Ops');
   });
 
   it('renders cleanly in Black/Dark theme (#121212)', () => {

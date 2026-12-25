@@ -214,6 +214,11 @@ export async function uploadPhase11Document(
         if (!versionRes.error && versionRes.data?.versionId) {
             documentId = requestedExistingId;
             reusedExisting = true;
+        } else if (versionRes.httpStatus === 404 || versionRes.httpStatus === 409) {
+            // Existing document not found or locked in a terminal/scanning lifecycle state: allocate a fresh document record
+            documentId = '';
+        } else {
+            throw new Error(versionRes.backendMessage || versionRes.error || 'Failed to create document version for retry.');
         }
     }
 

@@ -161,8 +161,9 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 'Status', 'State', 'City', 'Location', 'Area', 'Pincode', 'Tehsil', 'PostOffice', 'Country',
                 'Source', 'Stage', 'Title', 'Requirement', 'SubRequirement', 'Budget', 'Campaign', 'SubSource',
                 'TransactionType', 'FundingType', 'FurnishingStatus', 'Timeline', 'PossessionStatus',
-                'DocumentCategory', 'Document-Category', 'DocumentType', 'Document-Type', 'LeadStage',
-                'ProfessionalCategory', 'ProfessionalSubCategory', 'ProfessionalDesignation', 'Designation'
+                'DocumentCategory', 'Document-Category', 'DocumentType', 'Document-Type', 'LeadStage', 'Lead Status',
+                'ProfessionalCategory', 'ProfessionalSubCategory', 'ProfessionalDesignation', 'Designation',
+                'PropertyOwnerFeedback', 'RelationshipType', 'ProjectStatus', 'MarketingSequence', 'Tag'
             ].join(',');
             
             const res = await api.get('/lookups', { params: { limit: 2500, lookup_type: requiredTypes } });

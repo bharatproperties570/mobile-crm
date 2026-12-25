@@ -11,19 +11,21 @@ import { lookupVal, safeApiCall, extractList } from "@/services/api.helpers";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import ProjectFilterModal from "@/components/filter/ProjectFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    EMPTY_PROJECT_FILTERS,
+    ProjectFilters,
+    buildProjectApiParams,
+    countActiveProjectFilters,
+} from "@/utils/projectFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { useUsers } from "@/context/UserContext";
 import { Vibration } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { shareContent } from "@/utils/share";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
-
-const PROJECT_FILTER_FIELDS: FilterField[] = [
-    { key: "status", label: "Status", type: "lookup", lookupType: "ProjectStatus" },
-    { key: "category", label: "Category", type: "lookup", lookupType: "Category" },
-    { key: "city", label: "City", type: "lookup", lookupType: "City" },
-];
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -141,7 +143,7 @@ export default function ProjectsScreen() {
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const router = useRouter();
     const { getLookupValue } = useLookup();
-    const [filters, setFilters] = useState<any>({});
+    const [filters, setFilters] = useState<ProjectFilters>(EMPTY_PROJECT_FILTERS);
     const [activeTab, setActiveTab] = useState<"all" | "live" | "completed" | "building">("all");
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [sortVisible, setSortVisible] = useState(false);
@@ -162,8 +164,8 @@ export default function ProjectsScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadProjects,
-    } = usePaginatedSearch<Project, { activeTab: string; sortBy: string; sortOrder: number; filters: any }>({
-        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, filters: {} },
+    } = usePaginatedSearch<Project, { activeTab: string; sortBy: string; sortOrder: number; filters: ProjectFilters }>({
+        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, filters: EMPTY_PROJECT_FILTERS },
         limit: 20,
         debounceMs: 350,
         cacheKey: "@projects_list_default_v1",
@@ -171,10 +173,12 @@ export default function ProjectsScreen() {
             f.activeTab === "all" &&
             f.sortBy === "createdAt" &&
             f.sortOrder === -1 &&
-            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+            countActiveProjectFilters(f.filters) === 0,
         fetcher: (params, opts) => getProjects(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const apiFilters = buildProjectApiParams(f.filters);
             const params: Record<string, any> = {
+                ...apiFilters,
                 page: String(pg),
                 limit: String(lim),
                 sortBy: f.sortBy,
@@ -184,12 +188,6 @@ export default function ProjectsScreen() {
             if (q) params.search = q;
             if (f.activeTab === "live") params.isPublished = "true";
             else if (f.activeTab !== "all") params.statusTab = f.activeTab;
-            if (f.filters) {
-                Object.entries(f.filters).forEach(([k, v]) => {
-                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(",");
-                    else if (v !== undefined && v !== null && v !== "") params[k] = v;
-                });
-            }
             return params;
         },
         onResponse: (_res, meta) => {
@@ -221,7 +219,38 @@ export default function ProjectsScreen() {
     const [hubVisible, setHubVisible] = useState(false);
     const [showReassign, setShowReassign] = useState(false);
     const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
-    const { users } = useUsers();
+    const userCtx = (useUsers() as any) || {};
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
+
+    const activeFilterCount = useMemo(() => countActiveProjectFilters(filters), [filters]);
+
+    const projectFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<ProjectFilters>(
+                filters,
+                EMPTY_PROJECT_FILTERS,
+                {
+                    status: 'Status',
+                    hasBlocks: 'Has Blocks',
+                    reraStatus: 'RERA',
+                    isPublished: 'Published',
+                    inventoryHealth: 'Inventory',
+                    dealActivity: 'Deals',
+                    category: 'Category',
+                    subCategory: 'Sub-Category',
+                    developer: 'Developer',
+                    city: 'City',
+                    locality: 'Locality',
+                    location: 'Location',
+                    readiness: 'Readiness',
+                    teams: 'Teams',
+                    assignedTo: 'Assigned',
+                },
+                (key) => setFilters((prev) => ({ ...prev, [key]: EMPTY_PROJECT_FILTERS[key] }))
+            ),
+        [filters]
+    );
 
     const openHub = (project: Project) => {
         setSelectedProject(project);
@@ -381,10 +410,6 @@ export default function ProjectsScreen() {
         }));
     }, [filteredProjects]);
 
-    const activeFilterCount = Object.keys(filters).filter((k) =>
-        Array.isArray(filters[k]) ? filters[k].length > 0 : Boolean(filters[k])
-    ).length;
-
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
@@ -424,6 +449,11 @@ export default function ProjectsScreen() {
                                 accessibilityLabel="Filter projects"
                             >
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                                {activeFilterCount > 0 && (
+                                    <View style={styles.filterBadge}>
+                                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                    </View>
+                                )}
                             </TouchableOpacity>
                             <TouchableOpacity
                                 style={[styles.heroIconBtn, { backgroundColor: "#2563EB" }]}
@@ -505,6 +535,8 @@ export default function ProjectsScreen() {
                 </View>
             </View>
 
+            <ActiveFilterChipsBar chips={projectFilterChips} onClearAll={() => setFilters(EMPTY_PROJECT_FILTERS)} />
+
             {loading && projects.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
             ) : (
@@ -571,7 +603,10 @@ export default function ProjectsScreen() {
                             {[
                                 { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
                                 { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
+                                { label: 'Recently Updated', by: 'updatedAt', order: -1, icon: 'refresh-outline' },
                                 { label: 'Project Name (A-Z)', by: 'name', order: 1, icon: 'business-outline' },
+                                { label: 'Project Name (Z-A)', by: 'name', order: -1, icon: 'business-outline' },
+                                { label: 'By Status', by: 'status', order: 1, icon: 'layers-outline' },
                             ].map((opt: any) => {
                                 const selected = sortConfig.label === opt.label;
                                 const activeColor = isDark ? '#60A5FA' : '#2563EB';
@@ -758,12 +793,21 @@ export default function ProjectsScreen() {
                 </Pressable >
             </Modal >
 
-            <FilterModal
+            <ProjectFilterModal
                 visible={showFilterModal}
+                filters={filters}
+                projects={projects}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setFilters(next);
+                    setShowFilterModal(false);
+                }}
+                onReset={() => {
+                    setFilters(EMPTY_PROJECT_FILTERS);
+                    setShowFilterModal(false);
+                }}
                 onClose={() => setShowFilterModal(false)}
-                onApply={setFilters}
-                initialFilters={filters}
-                fields={PROJECT_FILTER_FIELDS}
             />
         </View>
     );
@@ -974,6 +1018,8 @@ const styles = StyleSheet.create({
     emptyText: { marginTop: 14, fontSize: 15, color: "#94A3B8", fontWeight: "700", textAlign: 'center' },
     menuTrigger: { padding: 6, marginRight: -4 },
     sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 });
 
 const actionHubStyles = StyleSheet.create({

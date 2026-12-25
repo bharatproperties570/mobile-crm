@@ -497,7 +497,13 @@ export default function LeadDetailScreen() {
     }
 
     const score = getLeadScore(lead, isDark);
-    const name = leadName(lead);
+    const baseName = leadName(lead);
+    const rawLeadTitle = getLookupValue("Title", lead.contactDetails?.title || (lead as any).salutation);
+    const leadTitlePrefix = rawLeadTitle && rawLeadTitle !== "—" ? rawLeadTitle.trim() : "";
+    const name =
+        leadTitlePrefix && !baseName.toLowerCase().startsWith(leadTitlePrefix.toLowerCase())
+            ? `${leadTitlePrefix} ${baseName}`.trim()
+            : baseName;
     const primaryPhone = resolvePhoneFromObject(lead);
     const allPhones = resolveAllPhones(lead);
     const primaryEmail = resolveEmailFromObject(lead);
@@ -867,12 +873,6 @@ export default function LeadDetailScreen() {
                         >
                             <SectionHeader title="Personal & Address" icon="home-outline" color="#8B5CF6" />
                             <InfoRow
-                                label="Title"
-                                value={getLookupValue("Title", lead.contactDetails?.title)}
-                                icon="person-circle-outline"
-                                iconColor="#8B5CF6"
-                            />
-                            <InfoRow
                                 label="Father's Name"
                                 value={lead.contactDetails?.fatherName}
                                 icon="people-outline"
@@ -1188,13 +1188,6 @@ export default function LeadDetailScreen() {
                                         </View>
                                     ) : undefined
                                 }
-                            />
-                            <InfoRow
-                                label="Main Need"
-                                value={getLookupValue("Requirement", lead.requirement)}
-                                icon="cart-outline"
-                                iconColor="#2563EB"
-                                accent
                             />
                             <InfoRow
                                 label="Sub Requirement"

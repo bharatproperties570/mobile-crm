@@ -592,6 +592,15 @@ api.interceptors.request.use(
       (config as any)._dispatchedAuthToken = token;
       setHeaderValue(config, "Authorization", `Bearer ${token}`);
     }
+    if (Platform.OS === "web" && typeof FormData !== "undefined" && config.data instanceof FormData) {
+      const headers = config.headers as any;
+      if (headers && typeof headers.delete === "function") {
+        headers.delete("Content-Type");
+      } else if (headers) {
+        delete headers["Content-Type"];
+        delete headers["content-type"];
+      }
+    }
     if (__DEV__) {
       console.log(`[API] ${config.method?.toUpperCase()} ${sanitizeUrlPath(config.url)}`);
     }

@@ -316,6 +316,7 @@ describe('ContactDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
   it('renders hero header, activities timeline, tasks, notes, and preserves all contact detail fields', async () => {
     const richContact = {
       ...sampleContact,
+      title: 'Dr.',
       phones: [{ number: '9811112222' }, { number: '9922011455' }],
       emails: [{ address: 'rohan.kapoor@example.com' }],
       status: 'Active Client',
@@ -365,7 +366,8 @@ describe('ContactDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
 
     const { getAllByText, getByText, getByLabelText, queryByText } = render(<ContactDetailScreen />);
 
-    await waitFor(() => expect(getByText(/Rohan Kapoor/)).toBeTruthy(), { timeout: 4000 });
+    await waitFor(() => expect(getByText('Dr. Rohan Kapoor')).toBeTruthy(), { timeout: 4000 });
+    expect(queryByText('Title')).toBeNull();
 
     expect(getByText('Contact Details')).toBeTruthy();
     expect(getByText('Hot • 70')).toBeTruthy();

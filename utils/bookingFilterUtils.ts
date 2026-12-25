@@ -268,6 +268,8 @@ export const getIstBookingPresetDateRange = (preset: string): { start: string; e
     return { start: '', end: '' };
 };
 
+export const getIstPresetDateRange = getIstBookingPresetDateRange;
+
 export const sanitizeBookingFilters = (raw: Partial<BookingFilters> = {}): BookingFilters => {
     const safe = raw && typeof raw === 'object' ? raw : {};
     const dateField = normalizeScalar(safe.dateField);
@@ -348,7 +350,14 @@ export const buildBookingApiParams = (
     if (s.channelPartner.length) params.channelPartner = s.channelPartner.join(',');
     if (s.teams.length) params.teams = s.teams.join(',');
     if (s.dateField && s.dateField !== 'bookingDate') params.dateField = s.dateField;
-    if (s.datePreset) params.datePreset = s.datePreset;
+    if (s.datePreset) {
+        params.datePreset = s.datePreset;
+        if (!s.dateFrom && !s.dateTo) {
+            const bounds = getIstPresetDateRange(s.datePreset);
+            if (bounds.start) params.dateFrom = bounds.start;
+            if (bounds.end) params.dateTo = bounds.end;
+        }
+    }
     if (s.dateFrom) params.dateFrom = s.dateFrom;
     if (s.dateTo) params.dateTo = s.dateTo;
     if (s.minValue) params.minValue = s.minValue;

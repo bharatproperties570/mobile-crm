@@ -77,15 +77,22 @@ describe('M16-R2.39: Mobile Phase 11 Document Migration Contracts', () => {
     });
 
     it('reuses existingDocumentId on retry without creating a duplicate Document', async () => {
-      mockedApi.post.mockResolvedValueOnce({
-        data: {
-          success: true,
+      mockedApi.post
+        .mockResolvedValueOnce({
           data: {
-            document: { documentId: 'doc-existing-1', state: 'PROCESSING' },
-            version: { versionId: 'v2' },
+            success: true,
+            data: { versionId: 'v2', documentId: 'doc-existing-1', versionNumber: 2 },
           },
-        },
-      });
+        })
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: {
+              document: { documentId: 'doc-existing-1', state: 'PROCESSING' },
+              version: { versionId: 'v2' },
+            },
+          },
+        });
 
       const res = await uploadPhase11Document(
         'Deal',
@@ -95,8 +102,9 @@ describe('M16-R2.39: Mobile Phase 11 Document Migration Contracts', () => {
       );
 
       expect(res.documentId).toBe('doc-existing-1');
-      expect(mockedApi.post).toHaveBeenCalledTimes(1);
-      expect(mockedApi.post.mock.calls[0][0]).toBe('/documents/doc-existing-1/upload');
+      expect(mockedApi.post).toHaveBeenCalledTimes(2);
+      expect(mockedApi.post.mock.calls[0][0]).toBe('/documents/doc-existing-1/versions');
+      expect(mockedApi.post.mock.calls[1][0]).toBe('/documents/doc-existing-1/upload');
     });
 
     it('cleans up newly created orphan PENDING document when upload fails', async () => {
@@ -120,7 +128,17 @@ describe('M16-R2.39: Mobile Phase 11 Document Migration Contracts', () => {
     });
 
     it('does NOT delete existingDocumentId when retrying upload fails', async () => {
-      mockedApi.post.mockRejectedValue(new Error('Transient failure'));
+      mockedApi.post
+        .mockResolvedValueOnce({
+          data: {
+            success: true,
+            data: { versionId: 'v2', documentId: 'doc-existing-1', versionNumber: 2 },
+          },
+        })
+        .mockRejectedValue({
+          response: { status: 400, data: { error: 'Transient failure' } },
+          message: 'Transient failure',
+        });
 
       await expect(
         uploadPhase11Document(

@@ -48,6 +48,23 @@ jest.mock('@/context/CallTrackingContext', () => ({
   useCallTracking: () => ({ trackCall: jest.fn() }),
 }));
 
+const DESIG_ID = '64d100000000000000000001';
+
+jest.mock('@/context/LookupContext', () => ({
+  useLookup: () => ({
+    lookups: [],
+    getLookupValue: (_type: string, val: any) => {
+      const map: Record<string, string> = {
+        [DESIG_ID]: 'Senior Sales Director',
+      };
+      const idStr = typeof val === 'object' && val !== null ? String(val._id || '') : String(val ?? '');
+      if (map[idStr]) return map[idStr];
+      if (/^[a-f0-9]{24}$/i.test(idStr)) return '—';
+      return idStr || '—';
+    },
+  }),
+}));
+
 jest.mock('@/services/api', () => ({
   __esModule: true,
   default: { get: jest.fn() },
@@ -92,15 +109,50 @@ describe('CompanyDetailScreen Lead-Style UI Parity', () => {
         },
       },
       employees: [
-        { _id: 'emp-1', fullName: 'Vikram Sethi', designation: 'Managing Director' },
+        { _id: 'emp-1', fullName: 'Vikram Sethi', designation: DESIG_ID },
       ],
     };
 
     (api.get as jest.Mock).mockImplementation((url: string) => {
       if (url === '/companies/comp-100') return Promise.resolve({ data: { success: true, data: sampleCompany } });
       if (url === '/projects') return Promise.resolve({ data: { data: [{ _id: 'p-1', name: 'Apex Heights', category: 'High Rise' }] } });
+      if (url === '/companies/comp-100/associated-assets') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              properties: [
+                {
+                  _id: 'i-assoc-1',
+                  unitNo: 'B-202',
+                  status: 'Available',
+                  projectName: 'Apex Heights',
+                  price: 18500000,
+                  associates: [{ contact: 'emp-1', relationship: 'Partner' }],
+                },
+              ],
+              deals: [],
+            },
+          },
+        });
+      }
       if (url === '/deals') return Promise.resolve({ data: { records: [{ _id: 'd-100001', stage: 'Closed', price: 25000000, projectName: { name: 'Apex Heights' } }] } });
-      if (url === '/inventory') return Promise.resolve({ data: { records: [{ _id: 'i-1', unitNo: 'T1-901', status: 'Available', projectName: 'Apex Heights', price: 25000000 }] } });
+      if (url === '/inventory') {
+        return Promise.resolve({
+          data: {
+            records: [
+              {
+                _id: 'i-1',
+                unitNo: 'T1-901',
+                status: 'Available',
+                projectName: 'Apex Heights',
+                price: 25000000,
+                owners: ['emp-1'],
+              },
+            ],
+          },
+        });
+      }
       return Promise.resolve({ data: {} });
     });
 
@@ -119,7 +171,7 @@ describe('CompanyDetailScreen Lead-Style UI Parity', () => {
   });
 
   it('renders Lead-style hero header, Activities timeline with Tasks/Notes filters, and all preserved company sections', async () => {
-    const { getAllByText, getByText, getByLabelText } = render(<CompanyDetailScreen />);
+    const { getAllByText, getByText, getByLabelText, queryByText } = render(<CompanyDetailScreen />);
 
     await waitFor(() => expect(getByText('Apex Builders Pvt Ltd')).toBeTruthy(), { timeout: 4000 });
 
@@ -135,7 +187,13 @@ describe('CompanyDetailScreen Lead-Style UI Parity', () => {
     expect(getByText('Enterprise Desk')).toBeTruthy();
     expect(getByText('Sneha Koli')).toBeTruthy();
     expect(getAllByText('Apex Heights').length).toBeGreaterThanOrEqual(3);
-    expect(getByText('Managing Director')).toBeTruthy();
+    expect(getByText('Senior Sales Director')).toBeTruthy();
+    expect(queryByText(DESIG_ID)).toBeNull();
+    expect(getByText('Owned Inventory')).toBeTruthy();
+    expect(getByText('Associated Inventory')).toBeTruthy();
+    expect(getByText('Unit T1-901')).toBeTruthy();
+    expect(getByText('Unit B-202')).toBeTruthy();
+    expect(queryByText('₹1.85Cr')).toBeNull();
     expect(getByText(/Sign Channel Partner MOU/)).toBeTruthy();
 
     fireEvent.press(getByLabelText('Filter activities'));

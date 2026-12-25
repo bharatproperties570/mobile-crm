@@ -16,6 +16,7 @@ import { getDealById } from "@/services/deals.service";
 import api from "@/services/api";
 import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
 import { isVideoMediaAsset, VIDEO_UPLOAD_UNAVAILABLE_MESSAGE } from "@/utils/mediaValidation";
+import { validateUploadAsset } from "@/utils/uploadPolicy";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormSelectorModal, useFormTheme } from "@/components/form/FormPrimitives";
 
@@ -212,7 +213,14 @@ export default function AddDocumentScreen() {
 
         try {
             const asset = selectedFile.assets[0];
-            
+            const uploadCheck = validateUploadAsset(asset, { imagesOnly: mode === "upload" });
+            if (!uploadCheck.valid || !uploadCheck.normalizedMimeType || !uploadCheck.normalizedFileName) {
+                const msg = uploadCheck.message || "Unsupported file format or size.";
+                setUploadStatusMessage(msg);
+                Alert.alert("Unsupported File", msg);
+                return;
+            }
+
             const metadata = {
                 documentCategory: selectedCategory._id,
                 documentName: selectedCategory.lookup_value,
@@ -250,6 +258,8 @@ export default function AddDocumentScreen() {
 
             // Step 2: Upload File
             const formData = new FormData();
+            const safeFileName = uploadCheck.normalizedFileName;
+            const safeMimeType = uploadCheck.normalizedMimeType;
             
             if (Platform.OS === 'web') {
                 const nativeFile = (asset as any).file;
@@ -259,20 +269,23 @@ export default function AddDocumentScreen() {
                     try {
                         const response = await fetch(asset.uri);
                         const blob = await response.blob();
-                        formData.append('file', blob, asset.name || `upload_${Date.now()}`);
+                        formData.append('file', blob, safeFileName);
                     } catch (err) {
                         formData.append('file', {
                             uri: asset.uri,
-                            name: asset.name,
-                            type: asset.mimeType || 'application/octet-stream'
+                            name: safeFileName,
+                            type: safeMimeType
                         } as any);
                     }
                 }
             } else {
+                const fileUri = Platform.OS === 'android'
+                    ? String(asset.uri)
+                    : String(asset.uri).replace('file://', '');
                 formData.append("file", {
-                    uri: asset.uri,
-                    name: asset.name || `upload_${Date.now()}`,
-                    type: asset.mimeType || "application/octet-stream"
+                    uri: fileUri,
+                    name: safeFileName,
+                    type: safeMimeType
                 } as any);
             }
 

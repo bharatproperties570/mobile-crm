@@ -24,6 +24,15 @@ import { safeApiCall, safeApiCallSingle } from '@/services/api.helpers';
 import * as Linking from 'expo-linking';
 import CallSyncService from '@/services/CallSyncService';
 import { ActionSheetHeader, ActionGridTile, actionSheetStyles } from '@/components/ActionSheetPrimitives';
+import CommunicationFilterModal from '@/components/filter/CommunicationFilterModal';
+import { ActiveFilterChipsBar } from '@/components/filter/EnterpriseFilterPrimitives';
+import {
+    CommunicationFilters,
+    EMPTY_COMMUNICATION_FILTERS,
+    buildCommunicationApiParams,
+    countActiveCommunicationFilters,
+} from '@/utils/communicationFilterUtils';
+import { buildGenericFilterChips } from '@/utils/filterOptionHelpers';
 
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -83,6 +92,10 @@ export default function CommunicationHub() {
     const [debouncedSearchQ, setDebouncedSearchQ] = useState('');
     const [emailError, setEmailError] = useState<string | null>(null);
     const [selectedItem, setSelectedItem] = useState<any>(null);
+    const [commFilters, setCommFilters] = useState<CommunicationFilters>(EMPTY_COMMUNICATION_FILTERS);
+    const [filterVisible, setFilterVisible] = useState(false);
+    const [sortVisible, setSortVisible] = useState(false);
+    const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const requestIdRef = useRef<number>(0);
@@ -120,8 +133,9 @@ export default function CommunicationHub() {
 
             const limit = 25;
             const q = debouncedSearchQ;
-            const streamParams: Record<string, any> = { page: String(targetPage), limit: String(limit) };
-            const aiParams: Record<string, any> = { page: String(targetPage), limit: String(limit) };
+            const apiFilters = buildCommunicationApiParams(commFilters);
+            const streamParams: Record<string, any> = { ...apiFilters, page: String(targetPage), limit: String(limit), sortOrder };
+            const aiParams: Record<string, any> = { ...apiFilters, page: String(targetPage), limit: String(limit), sortOrder };
             if (q) {
                 streamParams.search = q;
                 aiParams.search = q;
@@ -271,7 +285,7 @@ export default function CommunicationHub() {
                 Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
             }
         }
-    }, [channel, subTab, debouncedSearchQ]);
+    }, [channel, subTab, debouncedSearchQ, commFilters, sortOrder]);
 
     useEffect(() => {
         fetchAll(false, 1, false);
@@ -403,8 +417,38 @@ export default function CommunicationHub() {
             }
         });
 
-        return Object.values(groups).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    }, [filteredItems]);
+        return Object.values(groups).sort((a, b) => {
+            const ta = new Date(a.date).getTime() || 0;
+            const tb = new Date(b.date).getTime() || 0;
+            return sortOrder === 'asc' ? ta - tb : tb - ta;
+        });
+    }, [filteredItems, sortOrder]);
+
+    const activeCommFilterCount = useMemo(() => countActiveCommunicationFilters(commFilters), [commFilters]);
+
+    const commFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<CommunicationFilters>(
+                commFilters,
+                EMPTY_COMMUNICATION_FILTERS,
+                {
+                    unreadOnly: 'Unread',
+                    hasAttachment: 'Media',
+                    direction: 'Direction',
+                    platform: 'Platform',
+                    outcome: 'Outcome',
+                    entityType: 'Entity',
+                    assignedTo: 'Agent',
+                    teams: 'Teams',
+                    timeFrame: 'Window',
+                    dateFrom: 'From',
+                    dateTo: 'To',
+                    aiStatus: 'AI Status',
+                },
+                (key) => setCommFilters((prev) => ({ ...prev, [key]: EMPTY_COMMUNICATION_FILTERS[key] }))
+            ),
+        [commFilters]
+    );
 
     const kpis = useMemo(() => ({
         total: activities.length + emails.length + aiConvos.length,
@@ -436,14 +480,37 @@ export default function CommunicationHub() {
                             </View>
                             <Text style={styles.subtitle}>Unified Enterprise Stream</Text>
                         </View>
-                        <TouchableOpacity
-                            onPress={() => fetchAll(true)}
-                            style={styles.heroIconBtn}
-                            accessibilityRole="button"
-                            accessibilityLabel="Refresh inbox"
-                        >
-                            <Ionicons name="refresh" size={18} color="#FFFFFF" />
-                        </TouchableOpacity>
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                            <TouchableOpacity
+                                onPress={() => setSortVisible(true)}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Sort inbox"
+                            >
+                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => setFilterVisible(true)}
+                                style={[styles.heroIconBtn, activeCommFilterCount > 0 && { backgroundColor: '#2563EB' }]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Filter inbox"
+                            >
+                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                                {activeCommFilterCount > 0 && (
+                                    <View style={styles.filterBadge}>
+                                        <Text style={styles.filterBadgeText}>{activeCommFilterCount}</Text>
+                                    </View>
+                                )}
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => fetchAll(true)}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Refresh inbox"
+                            >
+                                <Ionicons name="refresh" size={18} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
                     </View>
 
                     {/* KPI Bar */}
@@ -508,6 +575,8 @@ export default function CommunicationHub() {
                     <SubTab label="Groups" active={subTab === 'groups'} onPress={() => setSubTab('groups')} accentBlue={accentBlue} mutedText={mutedText} />
                 </View>
             </View>
+
+            <ActiveFilterChipsBar chips={commFilterChips} onClearAll={() => setCommFilters(EMPTY_COMMUNICATION_FILTERS)} />
 
             {loading ? (
                 <View style={styles.center}>
@@ -879,6 +948,68 @@ export default function CommunicationHub() {
                     })()}
                 </Pressable>
             </Modal>
+
+            <CommunicationFilterModal
+                visible={filterVisible}
+                filters={commFilters}
+                onApply={(next) => {
+                    setCommFilters(next);
+                    setFilterVisible(false);
+                }}
+                onReset={() => {
+                    setCommFilters(EMPTY_COMMUNICATION_FILTERS);
+                    setFilterVisible(false);
+                }}
+                onClose={() => setFilterVisible(false)}
+            />
+
+            <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
+                <Pressable style={styles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            { backgroundColor: cardBg, borderColor: cardBorder, borderTopWidth: isDark ? 1 : 0 },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Sort Inbox"
+                            subtitle="Order conversations chronologically"
+                            accentColor="#2563EB"
+                            icon="swap-vertical"
+                            onClose={() => setSortVisible(false)}
+                            accessibilityLabel="Close sort modal"
+                        />
+                        <View style={{ padding: 18, gap: 10 }}>
+                            {[
+                                { id: 'desc' as const, label: 'Latest Messages First', icon: 'time-outline' },
+                                { id: 'asc' as const, label: 'Oldest Messages First', icon: 'hourglass-outline' },
+                            ].map((opt) => {
+                                const selected = sortOrder === opt.id;
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.id}
+                                        onPress={() => {
+                                            setSortOrder(opt.id);
+                                            setSortVisible(false);
+                                        }}
+                                        style={[
+                                            styles.actionBtn,
+                                            {
+                                                borderColor: selected ? accentBlue : cardBorder,
+                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : 'transparent',
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons name={opt.icon as any} size={18} color={selected ? accentBlue : mutedText} />
+                                        <Text style={[styles.actionLabel, { flex: 1, color: selected ? accentBlue : primaryText }]}>{opt.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={18} color={accentBlue} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </View>
+                </Pressable>
+            </Modal>
         </View>
     );
 }
@@ -1051,6 +1182,8 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
     },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 
     kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
     kpiItem: {

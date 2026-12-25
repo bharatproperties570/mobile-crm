@@ -50,6 +50,12 @@ export interface UploadValidationResult {
   normalizedFileName?: string;
 }
 
+const MIME_ALIASES: Readonly<Record<string, string>> = {
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'image/x-png': 'image/png',
+};
+
 function getLowercaseExtension(filename: string): string {
   const clean = filename.split(/[?#]/)[0].trim();
   const lastDot = clean.lastIndexOf('.');
@@ -71,7 +77,8 @@ export function validateUploadAsset(
 
   const rawName = (asset?.fileName || asset?.name || uri.split('/').pop() || '').split(/[?#]/)[0].trim();
   const ext = getLowercaseExtension(rawName);
-  const rawMime = typeof asset?.mimeType === 'string' ? asset.mimeType.trim().toLowerCase() : '';
+  const rawMimeLower = typeof asset?.mimeType === 'string' ? asset.mimeType.trim().toLowerCase() : '';
+  const rawMime = MIME_ALIASES[rawMimeLower] || rawMimeLower;
 
   if (rawMime.startsWith('video/') || VIDEO_EXT_RE.test(rawName)) {
     return {

@@ -34,6 +34,12 @@ import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/componen
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import {
+    UnitSpecificationsSection,
+    BuiltupDetailsSection,
+    LocationIntelligenceSection,
+} from "@/components/detail/PropertySpecsSections";
+import AuthorityVerificationSection from "@/components/detail/AuthorityVerificationSection";
+import {
     DetailCard,
     DetailEmptyBox,
     DetailInfoRow,
@@ -49,7 +55,7 @@ import { useAppWidth } from "@/utils/responsive";
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_inventory_detail_";
 
-const TABS = ["Activities", "Details", "Location", "Owner", "History", "Documents", "Matches"];
+const TABS = ["Activities", "Details", "Location", "Authority", "Owner", "History", "Documents", "Matches"];
 
 function lv(field: unknown, getLookupValue?: (type: string, val: any) => string): string {
     if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
@@ -213,7 +219,7 @@ export default function InventoryDetailScreen() {
                 lastFetchRef.current = Date.now();
 
                 Promise.allSettled([
-                    api.get(`/authority-verification/links/${encodeURIComponent(String(id))}`).catch(() => null),
+                    api.get(`/authority/links/${encodeURIComponent(String(id))}`).catch(() => null),
                     api.get(`/inventory/match`, { params: { inventoryId: id } }).catch(() => null),
                 ]).then(([authR, matchR]) => {
                     if (authR.status === "fulfilled" && authR.value?.data) {
@@ -336,8 +342,7 @@ export default function InventoryDetailScreen() {
 
     const heroStageSummary = [
         projectName !== "—" ? projectName : "",
-        block !== "—" ? `Block ${block}` : "",
-        inv?.intent ? lv(inv.intent, getLookupValue) : "",
+        block !== "—" ? block : "",
     ]
         .filter(Boolean)
         .join(" • ");
@@ -472,13 +477,6 @@ export default function InventoryDetailScreen() {
                             </View>
                             <View style={styles.navySnapDivider} />
                             <View style={styles.navySnapCol}>
-                                <Text style={styles.navySnapLabel}>SIZE</Text>
-                                <Text style={styles.navySnapValue} numberOfLines={1}>
-                                    {resolvedSizeLabel}
-                                </Text>
-                            </View>
-                            <View style={styles.navySnapDivider} />
-                            <View style={styles.navySnapCol}>
                                 <Text style={styles.navySnapLabel}>STATUS</Text>
                                 <Text style={[styles.navySnapValue, { color: stageColor }]} numberOfLines={1}>
                                     {stageLabel}
@@ -486,97 +484,34 @@ export default function InventoryDetailScreen() {
                             </View>
                         </View>
 
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Pricing & Commercials"
-                                icon="cash-outline"
-                                color="#10B981"
-                            />
-                            <DetailInfoRow
-                                label="Demand"
-                                value={formattedDemand}
-                                icon="cash-outline"
-                                iconColor="#10B981"
-                                accent
-                            />
-                            <DetailInfoRow
-                                label="Maintenance"
-                                value={lv(inv?.maintenance)}
-                                icon="construct-outline"
-                                iconColor="#D97706"
-                            />
-                            <DetailInfoRow
-                                label="Ownership"
-                                value={lv(inv?.ownership)}
-                                icon="document-text-outline"
-                                iconColor="#2563EB"
-                            />
-                        </DetailCard>
+                        <UnitSpecificationsSection item={inv} />
 
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Unit Configuration"
-                                icon="cube-outline"
-                                color="#2563EB"
-                            />
-                            <DetailInfoRow
-                                label="Category"
-                                value={lv(inv?.category)}
-                                icon="list-outline"
-                                iconColor="#2563EB"
-                            />
-                            <DetailInfoRow
-                                label="Sub-Category"
-                                value={lv(inv?.subCategory)}
-                                icon="layers-outline"
-                                iconColor="#8B5CF6"
-                            />
-                            <DetailInfoRow
-                                label="Size Label"
-                                value={resolvedSizeLabel}
-                                icon="cube-outline"
-                                iconColor="#2563EB"
-                                accent
-                            />
-                            <DetailInfoRow
-                                label="Facing"
-                                value={lv(inv?.facing)}
-                                icon="compass-outline"
-                                iconColor="#0891B2"
-                            />
-                            <DetailInfoRow
-                                label="Floor"
-                                value={lv(inv?.floor)}
-                                icon="layers-outline"
-                                iconColor="#059669"
-                            />
-                            <DetailInfoRow
-                                label="Road Width"
-                                value={lv(inv?.roadWidth)}
-                                icon="trail-sign-outline"
-                                iconColor="#D97706"
-                            />
-                        </DetailCard>
+                        <BuiltupDetailsSection
+                            item={inv}
+                            onEdit={() => router.push(`/add-builtup-details?id=${id}&type=Inventory`)}
+                        />
 
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Area Breakdown"
-                                icon="resize-outline"
-                                color="#8B5CF6"
-                            />
-                            <DetailInfoRow
-                                label="Built-up Area"
-                                value={formatSize(inv?.builtUpArea, "Sq.Ft.", getLookupValue)}
-                                icon="business-outline"
-                                iconColor="#8B5CF6"
-                            />
-                            <DetailInfoRow
-                                label="Carpet Area"
-                                value={formatSize(inv?.carpetArea, "Sq.Ft.", getLookupValue)}
-                                icon="grid-outline"
-                                iconColor="#2563EB"
-                            />
-                        </DetailCard>
+                        {(inv?.builtUpArea || inv?.carpetArea) ? (
+                            <DetailCard>
+                                <DetailSectionHeader
+                                    title="Area Breakdown"
+                                    icon="resize-outline"
+                                    color="#8B5CF6"
+                                />
+                                <DetailInfoRow
+                                    label="Built-up Area"
+                                    value={formatSize(inv?.builtUpArea, "Sq.Ft.", getLookupValue)}
+                                    icon="business-outline"
+                                    iconColor="#8B5CF6"
+                                />
+                                <DetailInfoRow
+                                    label="Carpet Area"
+                                    value={formatSize(inv?.carpetArea, "Sq.Ft.", getLookupValue)}
+                                    icon="grid-outline"
+                                    iconColor="#2563EB"
+                                />
+                            </DetailCard>
+                        ) : null}
 
                         <DetailCard>
                             <DetailSectionHeader
@@ -600,12 +535,6 @@ export default function InventoryDetailScreen() {
                                 icon="people-outline"
                                 iconColor="#8B5CF6"
                             />
-                            <DetailInfoRow
-                                label="Intent"
-                                value={lv(inv?.intent, getLookupValue)}
-                                icon="flag-outline"
-                                iconColor="#EC4899"
-                            />
                         </DetailCard>
                     </ScrollView>
                 </View>
@@ -613,62 +542,21 @@ export default function InventoryDetailScreen() {
                 {/* 2. Location */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Property Location"
-                                icon="location-outline"
-                                color="#EF4444"
-                                rightElement={
-                                    <TouchableOpacity
-                                        onPress={() => router.push(`/add-inventory?id=${id}&step=2`)}
-                                        style={styles.headerAddPill}
-                                    >
-                                        <Ionicons name="create-outline" size={16} color="#2563EB" />
-                                    </TouchableOpacity>
-                                }
-                            />
-                            <DetailInfoRow
-                                label="City"
-                                value={lv(inv?.address?.city || inv?.city, getLookupValue)}
-                                icon="business-outline"
-                                iconColor="#2563EB"
-                            />
-                            <DetailInfoRow
-                                label="Sector/Locality"
-                                value={lv(
-                                    inv?.address?.locality || inv?.sector || inv?.locArea,
-                                    getLookupValue
-                                )}
-                                icon="map-outline"
-                                iconColor="#8B5CF6"
-                            />
-                            <DetailInfoRow
-                                label="Pin Code"
-                                value={lv(inv?.address?.pincode || inv?.pincode, getLookupValue)}
-                                icon="pin-outline"
-                                iconColor="#D97706"
-                            />
-                            <DetailInfoRow
-                                label="Address"
-                                value={lv(inv?.address?.street || inv?.address?.hNo)}
-                                icon="location-outline"
-                                iconColor="#EF4444"
-                            />
-                        </DetailCard>
+                        <LocationIntelligenceSection
+                            item={inv}
+                            onEditLocation={() => router.push(`/add-inventory?id=${id}&step=2`)}
+                        />
+                    </ScrollView>
+                </View>
 
-                        {(inv?.latitude || inv?.address?.lat) && (
-                            <TouchableOpacity
-                                style={[styles.googleMapsBtn, { backgroundColor: "#0B1E3D" }]}
-                                onPress={() => {
-                                    const lat = inv?.latitude || inv?.address?.lat;
-                                    const lng = inv?.longitude || inv?.address?.lng;
-                                    Linking.openURL(`geo:${lat},${lng}?q=${lat},${lng}(${unitNo})`);
-                                }}
-                            >
-                                <Ionicons name="map" size={18} color="#60A5FA" />
-                                <Text style={styles.googleMapsBtnText}>Open in Google Maps</Text>
-                            </TouchableOpacity>
-                        )}
+                {/* 3. Authority */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <AuthorityVerificationSection
+                            inventory={inv}
+                            onRefresh={() => fetchData(true)}
+                            onManageOwners={() => router.push(`/manage-owners?id=${id}&type=Inventory`)}
+                        />
                     </ScrollView>
                 </View>
 

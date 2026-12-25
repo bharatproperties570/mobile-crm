@@ -91,11 +91,10 @@ jest.mock('@/context/ProjectContext', () => ({
   useProjects: () => ({ projects: [] }),
 }));
 
-jest.mock('@/components/FilterModal', () => () => null);
-
 jest.mock('@/services/inventory.service', () => ({
   getInventory: jest.fn(),
   updateInventory: jest.fn(),
+  getInventoryBlocks: jest.fn().mockResolvedValue(['Block A', 'Block B']),
 }));
 
 describe('InventoryScreen Lead-Style UI & Full Field Preservation', () => {
@@ -221,6 +220,62 @@ describe('InventoryScreen Lead-Style UI & Full Field Preservation', () => {
       backgroundColor: '#dbeafe',
       borderLeftColor: '#3b82f6',
       borderLeftWidth: 4,
+    });
+  });
+
+  it('aligns with Web CRM Inventory filters: opens InventoryFilterModal, syncs Active statusCategory, and applies Web sort options', async () => {
+    const { getByLabelText, getByText, queryByText } = render(<InventoryScreen />);
+    await waitFor(() => expect(getByText('A-101')).toBeTruthy(), { timeout: 4000 });
+
+    // Open Web-CRM-aligned Sort modal (7 sort options)
+    fireEvent.press(getByLabelText('Sort inventory'));
+    expect(getByText('Unit Sequence')).toBeTruthy();
+    expect(getByText('Size (Small to Large)')).toBeTruthy();
+    expect(getByText('Price (High to Low)')).toBeTruthy();
+    expect(getByText('Last Contacted')).toBeTruthy();
+    fireEvent.press(getByText('Size (Small to Large)'));
+
+    await waitFor(() => {
+      expect(getInventory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sortBy: 'size', sortOrder: '1' }),
+        expect.any(Object)
+      );
+    });
+
+    // Quick Active metric sends statusCategory: 'Active' without polluting filters.status
+    fireEvent.press(getByText('ACTIVE'));
+    await waitFor(() => {
+      expect(getInventory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ statusCategory: 'Active' }),
+        expect.any(Object)
+      );
+    });
+
+    // Open Enterprise Filter Drawer
+    fireEvent.press(getByLabelText('Filter inventory'));
+    expect(getByText('SAVED VIEWS')).toBeTruthy();
+    expect(getByText('DEAL INTENT & PIPELINE LINK')).toBeTruthy();
+    expect(getByText('OWNER & STAKEHOLDER READINESS')).toBeTruthy();
+    expect(getByText('BUDGET / VALUATION')).toBeTruthy();
+    expect(getByText('Rental & Mandate Controls')).toBeTruthy();
+
+    fireEvent.press(getByText('For Sale'));
+    fireEvent.press(getByText('No Owner'));
+    fireEvent.press(getByText('Apply Filters (2)'));
+
+    await waitFor(() => {
+      expect(getInventory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ intent: 'For Sale', ownerStatus: 'no_owner' }),
+        expect.any(Object)
+      );
+    });
+
+    // Active Filter Chips appear and remove cleanly
+    expect(getByText('Intent: For Sale')).toBeTruthy();
+    expect(getByText('Owner Readiness: No Owner (Outreach)')).toBeTruthy();
+    fireEvent.press(getByText('Clear All'));
+    await waitFor(() => {
+      expect(queryByText('Intent: For Sale')).toBeNull();
     });
   });
 });

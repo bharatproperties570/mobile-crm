@@ -20,7 +20,15 @@ import { useTheme } from "@/context/ThemeContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { useAuth } from "@/context/AuthContext";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import DealFilterModal from "@/components/filter/DealFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    DealFilters,
+    EMPTY_DEAL_FILTERS,
+    buildDealApiParams,
+    countActiveDealFilters,
+} from "@/utils/dealFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { getDealScores } from "@/services/stageEngine.service";
 import { formatSize, formatPrice, getSizeLabel } from "@/utils/format.utils";
 import { LivePulseDot } from "@/components/common/LivePulseDot";
@@ -29,14 +37,6 @@ import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 if (Platform.OS === 'android' && UIManager?.setLayoutAnimationEnabledExperimental) {
     try { UIManager.setLayoutAnimationEnabledExperimental(true); } catch (e) { }
 }
-
-const DEAL_FILTER_FIELDS: FilterField[] = [
-    { key: "stage", label: "Stage", type: "lookup", lookupType: "Stage" },
-    { key: "propertyType", label: "Property Type", type: "lookup", lookupType: "PropertyType" },
-    { key: "category", label: "Category", type: "lookup", lookupType: "Category" },
-    { key: "transactionType", label: "Transaction Type", type: "lookup", lookupType: "TransactionType" },
-    { key: "price", label: "Price Range", type: "range" },
-];
 
 const STAGE_COLORS_LIGHT: Record<string, string> = {
     open: "#6366F1",
@@ -610,11 +610,14 @@ export default function DealsScreen() {
     const router = useRouter();
     const { getLookupValue } = useLookup();
     const isAuthenticated = useAuth().isAuthenticated;
-    const { users, loading: loadingUsers, findUser } = useUsers();
+    const userCtx = (useUsers() as any) || {};
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
+    const findUser = userCtx.findUser;
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [showSortModal, setShowSortModal] = useState(false);
     const [sortBy, setSortBy] = useState("newest");
-    const [filters, setFilters] = useState<any>({});
+    const [filters, setFilters] = useState<DealFilters>(EMPTY_DEAL_FILTERS);
     const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
     const activeRowRef = useRef<any>(null);
 
@@ -643,6 +646,7 @@ export default function DealsScreen() {
     const [pendingAction, setPendingAction] = useState<{ type: string; deal: Deal } | null>(null);
     const [activePipelineStage, setActivePipelineStage] = useState<string | null>(null);
     const [isPublishing, setIsPublishing] = useState(false);
+    const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
 
     // Match Centre States
     const [matchesVisible, setMatchesVisible] = useState(false);
@@ -666,8 +670,8 @@ export default function DealsScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadDeals,
-    } = usePaginatedSearch<Deal, { sortBy: string; filters: any; activePipelineStage: string | null }>({
-        initialFilters: { sortBy: "newest", filters: {}, activePipelineStage: null },
+    } = usePaginatedSearch<Deal, { sortBy: string; filters: DealFilters; activePipelineStage: string | null }>({
+        initialFilters: { sortBy: "newest", filters: EMPTY_DEAL_FILTERS, activePipelineStage: null },
         limit: 20,
         debounceMs: 350,
         cacheKey: "@cache_deals_list_default_v1",
@@ -675,7 +679,7 @@ export default function DealsScreen() {
         isDefaultFilterFn: (f) =>
             f.sortBy === "newest" &&
             !f.activePipelineStage &&
-            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+            countActiveDealFilters(f.filters) === 0,
         fetcher: (params, opts) => getDeals(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
             const sortField =
@@ -685,7 +689,9 @@ export default function DealsScreen() {
                     ? 'price'
                     : f.sortBy;
             const sortOrder = f.sortBy === 'oldest' || f.sortBy === 'amount-low' ? '1' : '-1';
+            const apiFilters = buildDealApiParams(f.filters);
             const params: Record<string, any> = {
+                ...apiFilters,
                 page: String(pg),
                 limit: String(lim),
                 view: 'compact',
@@ -694,17 +700,13 @@ export default function DealsScreen() {
             };
             if (q) params.search = q;
             if (f.activePipelineStage) params.stage = f.activePipelineStage;
-            if (f.filters) {
-                Object.entries(f.filters).forEach(([k, v]) => {
-                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(',');
-                    else if (v !== undefined && v !== null && v !== '') params[k] = v;
-                });
-            }
             return params;
         },
-        onResponse: (_res, meta) => {
+        onResponse: (res, meta) => {
             if (meta.page === 1) {
                 if (!meta.isSearch) lastFetchTime.current = Date.now();
+                if (typeof res?.totalCount === 'number') setServerTotalCount(res.totalCount);
+                else if (typeof res?.total === 'number') setServerTotalCount(res.total);
                 getDealScores().then(scores => setDealScores(scores)).catch(() => {});
             }
         },
@@ -769,7 +771,62 @@ export default function DealsScreen() {
         });
     }, [deals]);
 
-    const filtersCount = Object.keys(filters).filter(k => filters[k] && (Array.isArray(filters[k]) ? filters[k].length > 0 : true)).length;
+    const filtersCount = useMemo(() => countActiveDealFilters(filters), [filters]);
+
+    const dealFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<DealFilters>(
+                filters,
+                EMPTY_DEAL_FILTERS,
+                {
+                    intent: 'Intent',
+                    stage: 'Stage',
+                    scoreBand: 'Score',
+                    activityFilter: 'Activity',
+                    hasLeads: 'Matched Leads',
+                    negotiable: 'Pricing',
+                    isPublished: 'Published',
+                    verificationStatus: 'Authority',
+                    assignedTo: 'Assigned',
+                    team: 'Team',
+                    category: 'Category',
+                    subCategory: 'Sub-Category',
+                    unitType: 'Unit Type',
+                    builtupType: 'Built-up',
+                    sizeType: 'Size',
+                    minSize: 'Min Size',
+                    maxSize: 'Max Size',
+                    project: 'Project',
+                    block: 'Block',
+                    location: 'Area',
+                    direction: 'Direction',
+                    roadWidth: 'Road Width',
+                    facing: 'Facing',
+                    minPrice: 'Min Price',
+                    maxPrice: 'Max Price',
+                    minRate: 'Min Rate',
+                    maxRate: 'Max Rate',
+                    dealType: 'Deal Type',
+                    transactionType: 'Txn Type',
+                    source: 'Source',
+                    tags: 'Tags',
+                    mandateType: 'Mandate',
+                    heartbeatStatus: 'Heartbeat',
+                    tenantType: 'Tenant Type',
+                    datePreset: 'Date',
+                    createdFrom: 'From',
+                    createdTo: 'To',
+                },
+                (key) => setFilters((prev) => ({ ...prev, [key]: EMPTY_DEAL_FILTERS[key] })),
+                (key, val) => {
+                    if (key === 'assignedTo' && Array.isArray(val)) {
+                        return val.map((id) => findUser?.(id)?.fullName || id).join(', ');
+                    }
+                    return '';
+                }
+            ),
+        [filters, findUser]
+    );
 
     const handleSearch = (text: string) => {
         setSearch(text);
@@ -789,10 +846,10 @@ export default function DealsScreen() {
                         <View style={styles.headerTitleLine}>
                             <Text style={styles.headerTitle}>Deals</Text>
                             <View style={styles.whiteCountBadge}>
-                                <Text style={styles.whiteCountBadgeText}>{filteredDeals.length}</Text>
+                                <Text style={styles.whiteCountBadgeText}>{serverTotalCount ?? filteredDeals.length}</Text>
                             </View>
                         </View>
-                        <Text style={styles.headerSubtitle}>{filteredDeals.length} active opportunities</Text>
+                        <Text style={styles.headerSubtitle}>{serverTotalCount ?? filteredDeals.length} active opportunities</Text>
                     </TouchableOpacity>
 
                     <View style={styles.headerRightBtns}>
@@ -853,16 +910,23 @@ export default function DealsScreen() {
                     <Ionicons name="search" size={17} color="#94A3B8" />
                     <TextInput
                         style={styles.commandInput}
-                        placeholder="Search Deals or Properties..."
+                        placeholder="Search unit, project, block or location..."
                         placeholderTextColor="#94A3B8"
                         value={search}
                         onChangeText={handleSearch}
+                        returnKeyType="search"
+                        accessibilityLabel="Search deals"
                     />
                     {(searching || (loading && deals.length > 0)) && (
                         <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
                     )}
                     {search.length > 0 && (
-                        <TouchableOpacity onPress={() => handleSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                        <TouchableOpacity
+                            onPress={() => handleSearch("")}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Clear deal search"
+                        >
                             <Ionicons name="close-circle" size={17} color="#94A3B8" />
                         </TouchableOpacity>
                     )}
@@ -1325,6 +1389,7 @@ export default function DealsScreen() {
             ) : (
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
+                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
                     <FlatList
                         data={filteredDeals}
                         keyExtractor={(item) => item._id}
@@ -1866,12 +1931,20 @@ export default function DealsScreen() {
                 <Ionicons name="add" size={32} color="#fff" />
             </TouchableOpacity>
 
-            <FilterModal
+            <DealFilterModal
                 visible={showFilterModal}
+                filters={filters}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setFilters(next);
+                    setShowFilterModal(false);
+                }}
+                onReset={() => {
+                    setFilters(EMPTY_DEAL_FILTERS);
+                    setShowFilterModal(false);
+                }}
                 onClose={() => setShowFilterModal(false)}
-                onApply={setFilters}
-                initialFilters={filters}
-                fields={DEAL_FILTER_FIELDS}
             />
         </GestureHandlerRootView>
     );

@@ -308,7 +308,13 @@ export default function ContactDetailScreen() {
 
     const firstName = contact.name ?? "";
     const lastName = contact.surname ?? "";
-    const fullName = [firstName, lastName].filter(Boolean).join(" ") || contact.fullName || "Unknown";
+    const baseFullName = [firstName, lastName].filter(Boolean).join(" ") || contact.fullName || "Unknown";
+    const rawContactTitle = getLookupValue("Title", contact.title);
+    const contactTitlePrefix = rawContactTitle && rawContactTitle !== "—" ? rawContactTitle.trim() : "";
+    const fullName =
+        contactTitlePrefix && !baseFullName.toLowerCase().startsWith(contactTitlePrefix.toLowerCase())
+            ? `${contactTitlePrefix} ${baseFullName}`.trim()
+            : baseFullName;
     const phone = contact.phones?.[0]?.number ?? contact.mobile ?? "";
     const email = contact.emails?.[0]?.address ?? contact.email ?? "";
     const allPhones = [
@@ -590,7 +596,6 @@ export default function ContactDetailScreen() {
 
                         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <Text style={[styles.cardTitle, { color: theme.text }]}>Personal & Management</Text>
-                            <InfoRow label="Title" value={getLookupValue("Title", contact.title)} icon="person-circle-outline" />
                             <InfoRow label="Father's Name" value={contact.fatherName} icon="people-outline" />
                             <InfoRow label="Gender" value={contact.gender} icon="person-outline" />
                             <InfoRow label="Marital Status" value={contact.maritalStatus} icon="heart-outline" />

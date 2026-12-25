@@ -18,7 +18,21 @@ import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/componen
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import InventoryFilterModal from "./inventory/InventoryFilterModal";
+import {
+    DEFAULT_INVENTORY_FILTERS,
+    DEFAULT_INVENTORY_SORT,
+    INVENTORY_FILTER_CHIP_LABELS,
+    INVENTORY_SORT_OPTIONS,
+    InventoryFilters,
+    InventorySortOption,
+    TECHNICAL_INVENTORY_FILTER_KEYS,
+    buildInventoryFilterParams,
+    countActiveInventoryFilters,
+    formatInventoryFilterChipValue,
+    inferInventoryStatsCategoryFromStatus,
+    sanitizeInventoryFilters,
+} from "@/utils/inventoryFilterUtils";
 import { formatSize, getSizeLabel } from "@/utils/format.utils";
 import { shareContent } from "@/utils/share";
 import { useAppWidth } from "@/utils/responsive";
@@ -455,10 +469,11 @@ export default function InventoryScreen() {
     const { trackCall } = useCallTracking();
     const router = useRouter();
     const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
-    const [filters, setFilters] = useState<any>({});
+    const [filters, setFilters] = useState<InventoryFilters>(DEFAULT_INVENTORY_FILTERS);
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [activeCount, setActiveCount] = useState(0);
     const [inactiveCount, setInactiveCount] = useState(0);
+    const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
     const activeRowRef = useRef<any>(null);
 
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
@@ -469,42 +484,20 @@ export default function InventoryScreen() {
     }, []);
 
     const lastFetchTime = useRef<number>(0);
-    const [activeQuickFilter, setActiveQuickFilter] = useState<'active' | 'inactive' | null>(null);
+    const [activeQuickFilter, setActiveQuickFilter] = useState<'Active' | 'InActive' | ''>('');
     const [sortVisible, setSortVisible] = useState(false);
-    const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
+    const [sortConfig, setSortConfig] = useState<InventorySortOption>(DEFAULT_INVENTORY_SORT);
     const { getLookupsByType, getLookupValue } = useLookup();
     const { projects } = useProjects();
-
-    const inventoryFilterFields = useMemo<FilterField[]>(() => [
-        { key: "header_status", label: "Status", type: "header" },
-        { key: "status", label: "Specific Status", type: "lookup", lookupType: "Status" },
-        
-        { key: "header_property", label: "Property Information", type: "header" },
-        { key: "category", label: "Category", type: "lookup", lookupType: "Category" },
-        { key: "subCategory", label: "Sub Category", type: "lookup", lookupType: "SubCategory" },
-        { key: "unitType", label: "Unit Type", type: "lookup", lookupType: "UnitType" },
-        { key: "size", label: "Size (Sq.Ft.)", type: "range" },
-        
-        { key: "header_location", label: "Location & Project", type: "header" },
-        { key: "project", label: "Project Name", type: "select", options: projects.map(p => ({ label: p.name, value: p.name })) },
-        
-        { key: "header_orientation", label: "Orientation", type: "header" },
-        { key: "direction", label: "Direction", type: "lookup", lookupType: "Direction" },
-        { key: "facing", label: "Facing", type: "lookup", lookupType: "Facing" },
-        { key: "roadWidth", label: "Road Width", type: "lookup", lookupType: "RoadWidth" },
-    
-        { key: "header_activity", label: "Feedback & Activity", type: "header" },
-        { key: "feedbackOutcome", label: "Feedback Outcome", type: "lookup", lookupType: "PropertyOwnerFeedback" },
-        { key: "followUpFrom", label: "Follow-up From", type: "date" },
-        { key: "followUpTo", label: "Follow-up To", type: "date" },
-    ], [projects]);
 
     // Action Hub State
     const [selectedInv, setSelectedInv] = useState<Inventory | null>(null);
     const [hubVisible, setHubVisible] = useState(false);
     const [showReassign, setShowReassign] = useState(false);
     const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
-    const { users } = useUsers();
+    const userContext = useUsers() as { users?: any[]; teams?: any[] } | undefined;
+    const users = userContext?.users || [];
+    const teams = userContext?.teams || [];
 
     // Contact Picker State
     const [contactPickerVisible, setContactPickerVisible] = useState(false);
@@ -547,24 +540,19 @@ export default function InventoryScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadInventory,
-    } = usePaginatedSearch<Inventory, { filters: any; sortBy: string; sortOrder: number; activeQuickFilter: 'active' | 'inactive' | null }>({
-        initialFilters: { filters: {}, sortBy: sortConfig.by, sortOrder: sortConfig.order, activeQuickFilter: null },
+    } = usePaginatedSearch<Inventory, { filters: InventoryFilters; sortBy: string; sortOrder: number; activeQuickFilter: 'Active' | 'InActive' | '' }>({
+        initialFilters: { filters: DEFAULT_INVENTORY_FILTERS, sortBy: sortConfig.by, sortOrder: sortConfig.order, activeQuickFilter: '' },
         limit: 20,
         debounceMs: 350,
         cacheKey: "@cache_inventory_list_default_v1",
         isDefaultFilterFn: (f) =>
             !f.activeQuickFilter &&
-            f.sortBy === 'createdAt' &&
-            f.sortOrder === -1 &&
-            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+            f.sortBy === DEFAULT_INVENTORY_SORT.by &&
+            f.sortOrder === DEFAULT_INVENTORY_SORT.order &&
+            countActiveInventoryFilters(f.filters) === 0,
         fetcher: (params, opts) => getInventory(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
-            const apiFilters: Record<string, any> = { ...(f.filters || {}) };
-            Object.keys(apiFilters).forEach((key) => {
-                if (Array.isArray(apiFilters[key])) {
-                    apiFilters[key] = apiFilters[key].join(',');
-                }
-            });
+            const apiFilters = buildInventoryFilterParams(f.filters);
             const params: Record<string, any> = {
                 ...apiFilters,
                 page: String(pg),
@@ -582,6 +570,7 @@ export default function InventoryScreen() {
                 if (!meta.isSearch) lastFetchTime.current = Date.now();
                 if (typeof res?.activeCount === 'number') setActiveCount(res.activeCount);
                 if (typeof res?.inactiveCount === 'number') setInactiveCount(res.inactiveCount);
+                if (typeof res?.totalCount === 'number') setServerTotalCount(res.totalCount);
             }
         },
     });
@@ -619,16 +608,9 @@ export default function InventoryScreen() {
             const id = i?._id || i?.id;
             if (!id || seen.has(id)) return false;
             seen.add(id);
-
-            if (activeQuickFilter) {
-                const statusStr = getLookupValue("Status", i.status);
-                const isItemInactive = INACTIVE_STATUSES.some(s => s.toLowerCase() === statusStr.toLowerCase());
-                if (activeQuickFilter === 'inactive' && !isItemInactive) return false;
-                if (activeQuickFilter === 'active' && isItemInactive) return false;
-            }
             return true;
         });
-    }, [inventory, activeQuickFilter, getLookupValue]);
+    }, [inventory]);
 
     // Communication Logic with Multi-Contact Support
     const getContactsForInventory = (item: Inventory) => {
@@ -739,16 +721,42 @@ export default function InventoryScreen() {
     };
 
     const handleQuickFilter = (type: 'active' | 'inactive') => {
-        if (activeQuickFilter === type) {
-            setActiveQuickFilter(null);
-            setFilters((prev: any) => ({ ...prev, status: [] }));
-            return;
-        }
+        const nextCat: 'Active' | 'InActive' = type === 'active' ? 'Active' : 'InActive';
+        const isClearing = activeQuickFilter === nextCat;
+        setActiveQuickFilter(isClearing ? '' : nextCat);
+        setFilters((prev) => {
+            if (!prev.status?.length) return prev;
+            const next = { ...prev };
+            delete next.status;
+            return sanitizeInventoryFilters(next);
+        });
+    };
 
-        console.log(`[Frontend] Applying Quick Filter: ${type}`);
+    const handleRemoveFilterChip = (key: string) => {
+        setFilters((prev) => {
+            const next: Record<string, any> = { ...prev };
+            delete next[key];
+            if (key === 'minSize' || key === 'maxSize') {
+                if (!next.minSize && !next.maxSize) delete next.sizeUnit;
+            }
+            if (key === 'minPrice' || key === 'maxPrice') {
+                if (!next.minPrice && !next.maxPrice) delete next.priceUnit;
+            }
+            if (key === 'feedbackOutcome') delete next.feedbackReason;
+            if (key === 'location') {
+                delete next.locationLat;
+                delete next.locationLng;
+                delete next.range;
+            }
+            const cleaned = sanitizeInventoryFilters(next);
+            if (key === 'status') setActiveQuickFilter('');
+            return cleaned;
+        });
+    };
 
-        setActiveQuickFilter(type);
-        setFilters((prev: any) => ({ ...prev, status: [type] }));
+    const handleClearAllFilters = () => {
+        setFilters(DEFAULT_INVENTORY_FILTERS);
+        setActiveQuickFilter('');
     };
 
     const handleCall = (item: Inventory) => handleCommunicationAction(item, 'CALL');
@@ -759,7 +767,18 @@ export default function InventoryScreen() {
     const totalMetrics = activeCount + inactiveCount;
     const activePct = totalMetrics > 0 ? Math.round((activeCount / totalMetrics) * 100) : 0;
     const inactivePct = totalMetrics > 0 ? Math.round((inactiveCount / totalMetrics) * 100) : 0;
-    const filtersCount = Object.keys(filters).filter(k => filters[k]?.length > 0).length;
+    const filtersCount = countActiveInventoryFilters(filters);
+    const activeFilterEntries = useMemo(
+        () =>
+            Object.entries(filters).filter(([key, val]) => {
+                if (TECHNICAL_INVENTORY_FILTER_KEYS.has(key)) return false;
+                if (val === undefined || val === null || val === '') return false;
+                if (Array.isArray(val)) return val.filter(Boolean).length > 0;
+                if (key === 'range' && val === 'Exact') return false;
+                return true;
+            }),
+        [filters]
+    );
 
     return (
         <View style={[styles.safeArea, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
@@ -775,10 +794,10 @@ export default function InventoryScreen() {
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.headerTitle}>Inventory</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{filtered.length}</Text>
+                                    <Text style={styles.whiteCountBadgeText}>{serverTotalCount ?? filtered.length}</Text>
                                 </View>
                             </View>
-                            <Text style={styles.headerSubtitle}>{totalMetrics || inventory.length} Property Units</Text>
+                            <Text style={styles.headerSubtitle}>{totalMetrics || serverTotalCount || inventory.length} Property Units</Text>
                         </View>
 
                         <View style={styles.headerActions}>
@@ -843,16 +862,16 @@ export default function InventoryScreen() {
                             style={[
                                 styles.flowSegment,
                                 styles.inactiveSegment,
-                                activeQuickFilter === 'inactive' && styles.inactiveSegmentActive,
+                                activeQuickFilter === 'InActive' && styles.inactiveSegmentActive,
                             ]}
                             onPress={() => handleQuickFilter('inactive')}
                             activeOpacity={0.75}
                         >
                             <View style={styles.segmentContent}>
-                                <Text style={[styles.segmentLabel, activeQuickFilter === 'inactive' && { color: '#FBBF24' }]}>INACTIVE</Text>
+                                <Text style={[styles.segmentLabel, activeQuickFilter === 'InActive' && { color: '#FBBF24' }]}>INACTIVE</Text>
                                 <View style={styles.segmentStats}>
-                                    <Text style={[styles.segmentCount, activeQuickFilter === 'inactive' && { color: '#FDE68A' }]}>{inactiveCount}</Text>
-                                    <Text style={[styles.segmentPercent, activeQuickFilter === 'inactive' && { color: '#FCD34D' }]}>{inactivePct}%</Text>
+                                    <Text style={[styles.segmentCount, activeQuickFilter === 'InActive' && { color: '#FDE68A' }]}>{inactiveCount}</Text>
+                                    <Text style={[styles.segmentPercent, activeQuickFilter === 'InActive' && { color: '#FCD34D' }]}>{inactivePct}%</Text>
                                 </View>
                             </View>
                         </TouchableOpacity>
@@ -861,23 +880,66 @@ export default function InventoryScreen() {
                             style={[
                                 styles.flowSegment,
                                 styles.activeSegment,
-                                activeQuickFilter === 'active' && styles.activeSegmentActive,
+                                activeQuickFilter === 'Active' && styles.activeSegmentActive,
                             ]}
                             onPress={() => handleQuickFilter('active')}
                             activeOpacity={0.75}
                         >
                             <View style={styles.activeContent}>
-                                <Text style={[styles.segmentLabel, activeQuickFilter === 'active' && { color: '#34D399' }]}>ACTIVE</Text>
+                                <Text style={[styles.segmentLabel, activeQuickFilter === 'Active' && { color: '#34D399' }]}>ACTIVE</Text>
                                 <View style={styles.segmentStats}>
-                                    <Text style={[styles.segmentCount, activeQuickFilter === 'active' && { color: '#A7F3D0' }]}>{activeCount}</Text>
-                                    <Text style={[styles.segmentPercent, activeQuickFilter === 'active' && { color: '#6EE7B7' }]}>{activePct}%</Text>
+                                    <Text style={[styles.segmentCount, activeQuickFilter === 'Active' && { color: '#A7F3D0' }]}>{activeCount}</Text>
+                                    <Text style={[styles.segmentPercent, activeQuickFilter === 'Active' && { color: '#6EE7B7' }]}>{activePct}%</Text>
                                 </View>
                             </View>
-                            <View style={[styles.flowArrow, { borderLeftColor: activeQuickFilter === 'inactive' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.12)' }]} />
+                            <View style={[styles.flowArrow, { borderLeftColor: activeQuickFilter === 'InActive' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.12)' }]} />
                         </TouchableOpacity>
                     </View>
                 </SafeAreaView>
             </View>
+
+            {/* Active Web-Aligned Filter Chips Bar */}
+            {activeFilterEntries.length > 0 && (
+                <View style={[styles.activeChipsBar, { backgroundColor: isDark ? '#0F172A' : '#FFFFFF', borderBottomColor: theme.border }]}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.activeChipsScroll}>
+                        {activeFilterEntries.map(([key, val]) => {
+                            const label = INVENTORY_FILTER_CHIP_LABELS[key] || key;
+                            const valueText = formatInventoryFilterChipValue(key, val, {
+                                filters,
+                                users,
+                                teams,
+                                getLookupValue,
+                            });
+                            return (
+                                <View
+                                    key={key}
+                                    style={[
+                                        styles.activeChip,
+                                        {
+                                            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF',
+                                            borderColor: isDark ? 'rgba(96, 165, 250, 0.4)' : '#BFDBFE',
+                                        },
+                                    ]}
+                                >
+                                    <Text style={[styles.activeChipText, { color: isDark ? '#93C5FD' : '#1D4ED8' }]} numberOfLines={1}>
+                                        {label}: {valueText}
+                                    </Text>
+                                    <TouchableOpacity
+                                        onPress={() => handleRemoveFilterChip(key)}
+                                        accessibilityLabel={`Remove ${label} filter`}
+                                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                    >
+                                        <Ionicons name="close-circle" size={14} color={isDark ? '#93C5FD' : '#2563EB'} />
+                                    </TouchableOpacity>
+                                </View>
+                            );
+                        })}
+                        <TouchableOpacity onPress={handleClearAllFilters} style={styles.clearAllChip}>
+                            <Text style={styles.clearAllChipText}>Clear All</Text>
+                        </TouchableOpacity>
+                    </ScrollView>
+                </View>
+            )}
 
             {loading && inventory.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
@@ -955,19 +1017,14 @@ export default function InventoryScreen() {
                     >
                         <ActionSheetHeader
                             title="Sort Inventory"
-                            subtitle="Order units by date, project, or unit number"
+                            subtitle="Order units by sequence, project, size, price, or activity"
                             accentColor="#2563EB"
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort modal"
                         />
                         <View style={{ padding: 18, gap: 10 }}>
-                            {[
-                                { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
-                                { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
-                                { label: 'Project Name (A-Z)', by: 'projectName', order: 1, icon: 'business-outline' },
-                                { label: 'Unit Number (1-99)', by: 'unitNo', order: 1, icon: 'grid-outline' },
-                            ].map((opt: any) => {
+                            {INVENTORY_SORT_OPTIONS.map((opt) => {
                                 const selected = sortConfig.label === opt.label;
                                 const activeColor = isDark ? '#60A5FA' : '#2563EB';
                                 return (
@@ -1258,13 +1315,19 @@ export default function InventoryScreen() {
                 </Pressable >
             </Modal >
 
-            {/* Upgraded Filter Modal (Professional Grade) */}
-            <FilterModal
+            {/* Enterprise Inventory Filter Drawer (1:1 aligned with Web CRM) */}
+            <InventoryFilterModal
                 visible={showFilterModal}
                 onClose={() => setShowFilterModal(false)}
-                onApply={(newFilters) => setFilters(newFilters)}
-                initialFilters={filters}
-                fields={inventoryFilterFields}
+                filters={filters}
+                statusCategory={activeQuickFilter}
+                onStatusCategoryChange={(cat) => setActiveQuickFilter(cat)}
+                onApply={(newFilters) => setFilters(sanitizeInventoryFilters(newFilters))}
+                onReset={handleClearAllFilters}
+                projects={projects}
+                users={users}
+                teams={teams}
+                totalRecords={totalMetrics || serverTotalCount || inventory.length}
             />
         </View>
     );
@@ -1338,6 +1401,40 @@ const styles = StyleSheet.create({
         borderTopWidth: 25, borderBottomWidth: 25,
         borderLeftWidth: 14, borderTopColor: 'transparent',
         borderBottomColor: 'transparent', zIndex: 0
+    },
+    activeChipsBar: {
+        borderBottomWidth: 1,
+        paddingVertical: 8,
+    },
+    activeChipsScroll: {
+        paddingHorizontal: 12,
+        gap: 8,
+        alignItems: 'center',
+    },
+    activeChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 999,
+        borderWidth: 1,
+        maxWidth: 240,
+    },
+    activeChipText: {
+        fontSize: 11.5,
+        fontWeight: '700',
+    },
+    clearAllChip: {
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 999,
+        backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    },
+    clearAllChipText: {
+        fontSize: 11.5,
+        fontWeight: '800',
+        color: '#EF4444',
     },
 
     list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110 },

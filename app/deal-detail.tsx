@@ -48,6 +48,12 @@ import JourneyIntel, {
 } from "@/components/detail/JourneyIntel";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import {
+    UnitSpecificationsSection,
+    BuiltupDetailsSection,
+    LocationIntelligenceSection,
+} from "@/components/detail/PropertySpecsSections";
+import AuthorityVerificationSection from "@/components/detail/AuthorityVerificationSection";
+import {
     DetailCard,
     DetailEmptyBox,
     DetailInfoRow,
@@ -70,6 +76,7 @@ const TABS = [
     "Financial",
     "Marketing",
     "Location",
+    "Authority",
     "Match",
     "Owner",
     "History",
@@ -157,25 +164,31 @@ function resolveNameFromObject(
     return lv(fallback, getLookupValue, findUser);
 }
 
-function resolvePhoneFromObject(obj: any): string {
-    if (!obj) return "";
-    if (typeof obj === "string") return obj;
-    if (obj.mobile) return String(obj.mobile);
-    if (obj.phone) return String(obj.phone);
-    if (Array.isArray(obj.phones) && obj.phones.length > 0) {
-        return String(obj.phones[0].number || obj.phones[0]);
+function extractScalarText(val: any, candidateKeys: string[]): string {
+    if (typeof val === "string") return val.trim();
+    if (typeof val === "number") return String(val);
+    if (Array.isArray(val)) {
+        for (const item of val) {
+            const found = extractScalarText(item, candidateKeys);
+            if (found) return found;
+        }
+        return "";
+    }
+    if (val && typeof val === "object") {
+        for (const key of candidateKeys) {
+            const found = extractScalarText(val[key], candidateKeys);
+            if (found) return found;
+        }
     }
     return "";
 }
 
+function resolvePhoneFromObject(obj: any): string {
+    return extractScalarText(obj, ["mobile", "phone", "phones", "number", "value"]);
+}
+
 function resolveEmailFromObject(obj: any): string {
-    if (!obj) return "";
-    if (typeof obj === "string") return obj;
-    if (obj.email) return String(obj.email);
-    if (Array.isArray(obj.emails) && obj.emails.length > 0) {
-        return String(obj.emails[0].address || obj.emails[0]);
-    }
-    return "";
+    return extractScalarText(obj, ["email", "emails", "address", "value"]);
 }
 
 function formatTimeAgo(dateString?: string) {
@@ -830,8 +843,8 @@ export default function DealDetailScreen() {
 
                         <DetailCard>
                             <DetailSectionHeader
-                                title="Property Configuration"
-                                icon="cube-outline"
+                                title="Property Identity"
+                                icon="business-outline"
                                 color="#2563EB"
                             />
                             <DetailInfoRow
@@ -846,67 +859,18 @@ export default function DealDetailScreen() {
                                 icon="grid-outline"
                                 iconColor="#8B5CF6"
                             />
-                            <DetailInfoRow
-                                label="Unit Type"
-                                value={unitType}
-                                icon="home-outline"
-                                iconColor="#0891B2"
-                            />
-                            <DetailInfoRow
-                                label="Category"
-                                value={lv(
-                                    deal.category || deal.inventoryId?.category,
-                                    getLookupValue,
-                                    findUser
-                                )}
-                                icon="list-outline"
-                                iconColor="#2563EB"
-                            />
-                            <DetailInfoRow
-                                label="Sub-Category"
-                                value={lv(
-                                    deal.subCategory || deal.inventoryId?.subCategory,
-                                    getLookupValue,
-                                    findUser
-                                )}
-                                icon="layers-outline"
-                                iconColor="#8B5CF6"
-                            />
-                            <DetailInfoRow
-                                label="Direction"
-                                value={lv(
-                                    deal.direction || deal.inventoryId?.direction,
-                                    getLookupValue,
-                                    findUser
-                                )}
-                                icon="compass-outline"
-                                iconColor="#059669"
-                            />
                         </DetailCard>
 
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Size & Dimensions"
-                                icon="resize-outline"
-                                color="#10B981"
-                            />
-                            <DetailInfoRow
-                                label="Total Area"
-                                value={getSizeLabel(deal, getLookupValue) || "—"}
-                                icon="cube-outline"
-                                iconColor="#2563EB"
-                                accent
-                            />
-                            <DetailInfoRow
-                                label="Dimensions"
-                                value={
-                                    deal.inventoryId?.dimensions ||
-                                    `${lv(deal.width)} x ${lv(deal.length)}`
-                                }
-                                icon="resize-outline"
-                                iconColor="#10B981"
-                            />
-                        </DetailCard>
+                        <UnitSpecificationsSection
+                            item={deal}
+                            linkedInventory={deal.inventoryId}
+                        />
+
+                        <BuiltupDetailsSection
+                            item={deal}
+                            linkedInventory={deal.inventoryId}
+                            onEdit={() => router.push(`/add-builtup-details?id=${id}&type=Deal`)}
+                        />
                     </ScrollView>
                 </View>
 
@@ -1455,67 +1419,43 @@ export default function DealDetailScreen() {
                 {/* 5. Location */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Regional Geography"
-                                icon="map-outline"
-                                color="#2563EB"
-                            />
-                            <DetailInfoRow
-                                label="City"
-                                value={lv(deal.city || deal.inventoryId?.city, getLookupValue, findUser)}
-                                icon="business-outline"
-                                iconColor="#2563EB"
-                            />
-                            <DetailInfoRow
-                                label="Sector/Locality"
-                                value={lv(
-                                    deal.sector || deal.inventoryId?.sector,
-                                    getLookupValue,
-                                    findUser
-                                )}
-                                icon="map-outline"
-                                iconColor="#8B5CF6"
-                            />
-                            <DetailInfoRow
-                                label="Location"
-                                value={lv(
-                                    deal.location || deal.inventoryId?.location,
-                                    getLookupValue,
-                                    findUser
-                                )}
-                                icon="navigate-outline"
-                                iconColor="#EF4444"
-                            />
-                        </DetailCard>
+                        <LocationIntelligenceSection
+                            item={deal}
+                            linkedInventory={deal.inventoryId}
+                            onEditLocation={
+                                deal.inventoryId?._id
+                                    ? () => router.push(`/add-inventory?id=${deal.inventoryId._id}&step=2`)
+                                    : undefined
+                            }
+                        />
+                    </ScrollView>
+                </View>
 
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Digital Signature (GPS)"
-                                icon="location-outline"
-                                color="#EF4444"
-                            />
-                            <DetailInfoRow
-                                label="Lat/Long"
-                                value={`${deal.inventoryId?.address?.lat || "—"} , ${deal.inventoryId?.address?.lng || "—"}`}
-                                icon="location-outline"
-                                iconColor="#EF4444"
-                            />
-                            <TouchableOpacity
-                                style={[styles.googleMapsBtn, { backgroundColor: "#0B1E3D" }]}
-                                onPress={() => {
-                                    const lat = deal.inventoryId?.address?.lat;
-                                    const lng = deal.inventoryId?.address?.lng;
-                                    if (!lat || !lng) {
-                                        return Alert.alert("No Location", "GPS coordinates are not available.");
-                                    }
-                                    Linking.openURL(`geo:${lat},${lng}?q=${lat},${lng}`);
-                                }}
-                            >
-                                <Ionicons name="map" size={18} color="#60A5FA" />
-                                <Text style={styles.googleMapsBtnText}>Navigate with Maps</Text>
-                            </TouchableOpacity>
-                        </DetailCard>
+                {/* 6. Authority */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <AuthorityVerificationSection
+                            inventory={
+                                deal.inventoryId && typeof deal.inventoryId === "object"
+                                    ? deal.inventoryId
+                                    : deal.inventoryId
+                                    ? {
+                                          _id: String(deal.inventoryId),
+                                          unitNo: deal.unitNo,
+                                          projectName: deal.projectName,
+                                      }
+                                    : null
+                            }
+                            onRefresh={fetchData}
+                            onManageOwners={
+                                deal.inventoryId?._id || deal.inventoryId
+                                    ? () =>
+                                          router.push(
+                                              `/manage-owners?id=${deal.inventoryId?._id || deal.inventoryId}&type=Inventory`
+                                          )
+                                    : undefined
+                            }
+                        />
                     </ScrollView>
                 </View>
 

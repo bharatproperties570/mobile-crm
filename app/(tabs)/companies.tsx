@@ -16,18 +16,19 @@ import { useUsers } from "@/context/UserContext";
 import { Vibration, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { updateCompany } from "@/services/companies.service";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import CompanyFilterModal from "@/components/filter/CompanyFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    CompanyFilters,
+    EMPTY_COMPANY_FILTERS,
+    buildCompanyApiParams,
+    countActiveCompanyFilters,
+} from "@/utils/companyFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { getCompanyGroups, CompanyGroup, bulkAssignCompanies, createCompanyGroup, deleteCompanyGroup } from "@/services/companyGroups.service";
 import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
-
-const COMPANY_FILTER_FIELDS: FilterField[] = [
-    { key: "relationshipType", label: "Relationship Type", type: "lookup", lookupType: "RelationshipType" },
-    { key: "industry", label: "Industry", type: "lookup", lookupType: "Industry" },
-    { key: "category", label: "Category", type: "lookup", lookupType: "Category" },
-    { key: "source", label: "Source", type: "lookup", lookupType: "Source" },
-];
 
 const RELATIONSHIP_COLORS_LIGHT: Record<string, string> = {
     'Developer': '#3B82F6',
@@ -47,12 +48,47 @@ const RELATIONSHIP_COLORS_DARK: Record<string, string> = {
     'Other': '#94A3B8'
 };
 
+const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
+
+function resolveCompanyField(
+    val: unknown,
+    lookupType: string,
+    getLookupValue?: (t: string, v: any) => string
+): string {
+    if (!val) return "";
+    if (typeof val === "object" && val !== null) {
+        const obj = val as Record<string, any>;
+        const direct = obj.lookup_value || obj.fullName || obj.name || obj.label || obj.value;
+        if (direct && typeof direct !== "object") {
+            const s = String(direct).trim();
+            if (s && s !== "—" && !OBJECT_ID_HEX_RE.test(s)) return s;
+        }
+        if (obj._id && getLookupValue) {
+            const fromId = getLookupValue(lookupType, obj._id);
+            if (fromId && fromId !== "—" && !OBJECT_ID_HEX_RE.test(fromId)) return fromId;
+        }
+        return "";
+    }
+    if (typeof getLookupValue === "function") {
+        const looked = getLookupValue(lookupType, val);
+        if (looked && looked !== "—" && !OBJECT_ID_HEX_RE.test(String(looked).trim())) {
+            return String(looked).trim();
+        }
+    }
+    const raw = lookupVal(val).trim();
+    if (!raw || raw === "—" || raw === "[object Object]" || OBJECT_ID_HEX_RE.test(raw)) return "";
+    return raw;
+}
+
 const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeWillOpen }: { company: Company, onPress: () => void, onMenuPress: () => void, idx: number, groups?: CompanyGroup[], onSwipeWillOpen?: (ref: any) => void }) => {
     if (!company) return null;
     const { theme, isDarkMode } = useTheme();
+    const lookupCtx = (useLookup() as any) || {};
+    const getLookupValue = lookupCtx.getLookupValue;
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const { trackCall } = useCallTracking();
-    const color = (isDark ? RELATIONSHIP_COLORS_DARK : RELATIONSHIP_COLORS_LIGHT)[lookupVal(company.relationshipType)] || '#64748B';
+    const relLabel = resolveCompanyField(company.relationshipType, 'RelationshipType', getLookupValue);
+    const color = (isDark ? RELATIONSHIP_COLORS_DARK : RELATIONSHIP_COLORS_LIGHT)[relLabel] || '#64748B';
 
     const phone = company.phones?.[0]?.phoneNumber;
     const email = company.emails?.[0]?.address;
@@ -165,8 +201,10 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
                                 </View>
 
                                 {(() => {
-                                    const typeName = lookupVal((company as any).companyType) || lookupVal((company as any).category);
-                                    const indName = lookupVal(company.industry);
+                                    const typeName =
+                                        resolveCompanyField((company as any).companyType, 'CompanyType', getLookupValue) ||
+                                        resolveCompanyField((company as any).category, 'Category', getLookupValue);
+                                    const indName = resolveCompanyField(company.industry, 'Industry', getLookupValue);
                                     const isAgent = (typeName?.toLowerCase() === 'real estate agent' || indName?.toLowerCase() === 'real estate agent' || typeName?.toLowerCase() === 'channel partner');
 
                                     const textColor = isAgent ? (isDark ? '#FB923C' : '#EA580C') : '#2563EB';
@@ -209,43 +247,61 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
                             </View>
                         )}
 
-                        {Boolean(phone || email || (company as any).addresses?.registeredOffice) && (
-                            <View
-                                style={[
-                                    styles.metaFooterBox,
-                                    {
-                                        backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
-                                        borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
-                                    },
-                                ]}
-                            >
-                                {Boolean(phone || email) && (
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                                        {Boolean(phone) && (
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                                                <Ionicons name="call-outline" size={12.5} color="#22C55E" />
-                                                <Text style={{ fontSize: 12.5, color: theme.textSecondary, fontWeight: '600' }}>{phone}</Text>
-                                            </View>
-                                        )}
-                                        {Boolean(email) && (
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
-                                                <Ionicons name="mail-outline" size={12.5} color="#38BDF8" />
-                                                <Text style={{ fontSize: 12.5, color: theme.textSecondary, fontWeight: '600' }} numberOfLines={1}>{email}</Text>
-                                            </View>
-                                        )}
-                                    </View>
-                                )}
+                        {(() => {
+                            const addrObj =
+                                (company as any).addresses?.registeredOffice ||
+                                (company as any).addresses?.headOffice ||
+                                (company as any).addresses?.corporateOffice ||
+                                (Array.isArray((company as any).addresses?.branchOffice)
+                                    ? (company as any).addresses?.branchOffice[0]
+                                    : (company as any).addresses?.branchOffice) ||
+                                (Array.isArray((company as any).addresses?.siteOffice)
+                                    ? (company as any).addresses?.siteOffice[0]
+                                    : (company as any).addresses?.siteOffice);
+                            const cityText = resolveCompanyField(addrObj?.city, 'City', getLookupValue);
+                            const stateText = resolveCompanyField(addrObj?.state, 'State', getLookupValue);
+                            const locString = [cityText, stateText].filter(Boolean).join(', ');
 
-                                {Boolean((company as any).addresses?.registeredOffice) && (
-                                    <View style={[styles.locationRow, Boolean(phone || email) && { marginTop: 6 }]}>
-                                        <Ionicons name="location-outline" size={13} color="#EF4444" />
-                                        <Text style={[styles.locationText, { color: theme.textSecondary }]} numberOfLines={1}>
-                                            {lookupVal((company as any).addresses.registeredOffice.city)}, {lookupVal((company as any).addresses.registeredOffice.state)}
-                                        </Text>
-                                    </View>
-                                )}
-                            </View>
-                        )}
+                            if (!phone && !email && !locString) return null;
+
+                            return (
+                                <View
+                                    style={[
+                                        styles.metaFooterBox,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                >
+                                    {Boolean(phone || email) && (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                                            {Boolean(phone) && (
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                                    <Ionicons name="call-outline" size={12.5} color="#22C55E" />
+                                                    <Text style={{ fontSize: 12.5, color: theme.textSecondary, fontWeight: '600' }}>{phone}</Text>
+                                                </View>
+                                            )}
+                                            {Boolean(email) && (
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                                                    <Ionicons name="mail-outline" size={12.5} color="#38BDF8" />
+                                                    <Text style={{ fontSize: 12.5, color: theme.textSecondary, fontWeight: '600' }} numberOfLines={1}>{email}</Text>
+                                                </View>
+                                            )}
+                                        </View>
+                                    )}
+
+                                    {Boolean(locString) && (
+                                        <View style={[styles.locationRow, Boolean(phone || email) && { marginTop: 6 }]}>
+                                            <Ionicons name="location-outline" size={13} color="#EF4444" />
+                                            <Text style={[styles.locationText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                {locString}
+                                            </Text>
+                                        </View>
+                                    )}
+                                </View>
+                            );
+                        })()}
                     </View>
                 </Animated.View>
             </Pressable>
@@ -258,7 +314,7 @@ export default function CompaniesScreen() {
     const isDark = isDarkMode;
     const router = useRouter();
     const [showFilterModal, setShowFilterModal] = useState(false);
-    const [filters, setFilters] = useState<any>({});
+    const [filters, setFilters] = useState<CompanyFilters>(EMPTY_COMPANY_FILTERS);
     const [activeTab, setActiveTab] = useState<'all' | 'verified' | 'partners' | 'developers'>('all');
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
@@ -279,8 +335,8 @@ export default function CompaniesScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadCompanies,
-    } = usePaginatedSearch<Company, { activeTab: string; sortBy: string; sortOrder: number; filters: any }>({
-        initialFilters: { activeTab: 'all', sortBy: 'createdAt', sortOrder: -1, filters: {} },
+    } = usePaginatedSearch<Company, { activeTab: string; sortBy: string; sortOrder: number; filters: CompanyFilters }>({
+        initialFilters: { activeTab: 'all', sortBy: 'createdAt', sortOrder: -1, filters: EMPTY_COMPANY_FILTERS },
         limit: 20,
         debounceMs: 350,
         cacheKey: "@cache_companies_list_default_v1",
@@ -288,10 +344,12 @@ export default function CompaniesScreen() {
             f.activeTab === 'all' &&
             f.sortBy === 'createdAt' &&
             f.sortOrder === -1 &&
-            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+            countActiveCompanyFilters(f.filters) === 0,
         fetcher: (params, opts) => getCompanies(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const apiFilters = buildCompanyApiParams(f.filters);
             const params: Record<string, any> = {
+                ...apiFilters,
                 page: String(pg),
                 limit: String(lim),
                 view: 'compact',
@@ -301,12 +359,6 @@ export default function CompaniesScreen() {
             if (q) params.search = q;
             if (f.activeTab === 'verified') params.isVerifiedBroker = 'true';
             else if (f.activeTab !== 'all') params.tab = f.activeTab;
-            if (f.filters) {
-                Object.entries(f.filters).forEach(([k, v]) => {
-                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(',');
-                    else if (v !== undefined && v !== null && v !== '') params[k] = v;
-                });
-            }
             return params;
         },
         onResponse: (_res, meta) => {
@@ -350,7 +402,9 @@ export default function CompaniesScreen() {
     const [showGlobalGroups, setShowGlobalGroups] = useState(false);
     
     const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
-    const { users } = useUsers();
+    const userCtx = (useUsers() as any) || {};
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
 
     const fetchGroups = async () => {
         setLoadingGroups(true);
@@ -489,9 +543,41 @@ export default function CompaniesScreen() {
         });
     }, [companies, activeTab]);
 
-    const activeFilterCount = Object.keys(filters).filter((k) =>
-        Array.isArray(filters[k]) ? filters[k].length > 0 : Boolean(filters[k])
-    ).length;
+    const activeFilterCount = useMemo(() => countActiveCompanyFilters(filters), [filters]);
+
+    const companyFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<CompanyFilters>(
+                filters,
+                EMPTY_COMPANY_FILTERS,
+                {
+                    groups: 'Groups',
+                    industry: 'Industry',
+                    companyType: 'Type',
+                    source: 'Source',
+                    subSource: 'Sub-Source',
+                    employeesCount: 'Employees',
+                    state: 'State',
+                    city: 'City',
+                    location: 'Location',
+                    pincode: 'Pincode',
+                    teams: 'Teams',
+                    assignedTo: 'Assigned',
+                    relationshipType: 'Relationship',
+                    commissionAgreementStatus: 'Agreement',
+                    isVerifiedBroker: 'Verified Broker',
+                    isPreferredPartner: 'Preferred Partner',
+                    reachability: 'Reachability',
+                    visibleTo: 'Visibility',
+                    activityFilter: 'Activity',
+                    datePreset: 'Date',
+                    createdFrom: 'From',
+                    createdTo: 'To',
+                },
+                (key) => setFilters((prev) => ({ ...prev, [key]: EMPTY_COMPANY_FILTERS[key] }))
+            ),
+        [filters]
+    );
 
     return (
         <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
@@ -540,6 +626,11 @@ export default function CompaniesScreen() {
                                 accessibilityLabel="Filter companies"
                             >
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                                {activeFilterCount > 0 && (
+                                    <View style={styles.filterBadge}>
+                                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                    </View>
+                                )}
                             </TouchableOpacity>
                             <TouchableOpacity
                                 style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
@@ -620,6 +711,8 @@ export default function CompaniesScreen() {
                     </ScrollView>
                 </View>
             </View>
+
+            <ActiveFilterChipsBar chips={companyFilterChips} onClearAll={() => setFilters(EMPTY_COMPANY_FILTERS)} />
 
             {loading && companies.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
@@ -1023,12 +1116,20 @@ export default function CompaniesScreen() {
                 </View>
             </Modal>
 
-            <FilterModal
+            <CompanyFilterModal
                 visible={showFilterModal}
+                filters={filters}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setFilters(next);
+                    setShowFilterModal(false);
+                }}
+                onReset={() => {
+                    setFilters(EMPTY_COMPANY_FILTERS);
+                    setShowFilterModal(false);
+                }}
                 onClose={() => setShowFilterModal(false)}
-                onApply={setFilters}
-                initialFilters={filters}
-                fields={COMPANY_FILTER_FIELDS}
             />
         </View>
     );
@@ -1136,4 +1237,6 @@ const styles = StyleSheet.create({
     actionLabel: { fontSize: 10, fontWeight: "800", color: "#475569", textAlign: "center" },
     sortBtn: { padding: 4, marginLeft: 8 },
     sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 });

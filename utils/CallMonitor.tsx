@@ -102,10 +102,11 @@ export const useCallMonitor = () => {
                 await CallKeep.setup({
                     ios: { appName: 'Bharat Properties' },
                     android: {
-                        alertTitle: 'Permissions required',
-                        alertDescription: 'This app needs access to your phone state to identify leads.',
+                        alertTitle: '',
+                        alertDescription: '',
                         cancelButton: 'Cancel',
                         okButton: 'OK',
+                        additionalPermissions: [],
                         selfManaged: true,
                     }
                 });

@@ -336,6 +336,7 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
         team: [{ name: 'Alpha Team' }],
       },
       contactDetails: {
+        title: 'Mr.',
         phones: [{ number: '9988776655' }, { number: '9876543210' }],
         emails: [{ address: 'aarav.mehta@example.com' }],
         company: 'Mehta Infra',
@@ -394,7 +395,7 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
 
     const { getAllByText, getByText, getByLabelText, queryByText } = render(<LeadDetailScreen />);
 
-    await waitFor(() => expect(getByText(/Aarav Mehta/)).toBeTruthy(), { timeout: 4000 });
+    await waitFor(() => expect(getByText('Mr. Aarav Mehta')).toBeTruthy(), { timeout: 4000 });
 
     // Hero header parity (stage pill under name removed since stage arrows are in hero)
     expect(getByText('Lead Details')).toBeTruthy();
@@ -413,10 +414,12 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     expect(getAllByText('SMS')).toHaveLength(1);
     expect(getByText('Share')).toBeTruthy();
 
-    // Details section: Lead Information (First Name / Last Name) removed
+    // Details section: Lead Information (First Name / Last Name) and Title removed; Requirement Main Need removed
     expect(queryByText('Lead Information')).toBeNull();
     expect(queryByText('First Name')).toBeNull();
     expect(queryByText('Last Name')).toBeNull();
+    expect(queryByText('Title')).toBeNull();
+    expect(queryByText('Main Need')).toBeNull();
 
     // Match card: all horizontal tags visible, stage above price, sticky Share button on selection
     expect(getByText('92% Match')).toBeTruthy();

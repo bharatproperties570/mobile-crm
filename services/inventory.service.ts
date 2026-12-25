@@ -86,3 +86,21 @@ export const getInventoryMatchingLeads = async (inventoryId: string) => {
     return res.data;
 };
 
+export const getInventoryBlocks = async (projects: string[] | string): Promise<string[]> => {
+    const list = Array.isArray(projects)
+        ? projects.map((p) => String(p || "").trim()).filter(Boolean)
+        : [String(projects || "").trim()].filter(Boolean);
+    if (list.length === 0) return [];
+    const res = await api.get("/inventory/blocks", { params: { project: list.join(",") } });
+    const rawBlocks = res.data?.blocks || res.data?.data || [];
+    if (!Array.isArray(rawBlocks)) return [];
+    return Array.from(
+        new Set(
+            rawBlocks
+                .map((b: any) => (typeof b === "object" && b !== null ? (b.name || b.block || b.lookup_value || "") : String(b || "")))
+                .map((s: string) => s.trim())
+                .filter(Boolean)
+        )
+    );
+};
+

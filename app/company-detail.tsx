@@ -13,6 +13,7 @@ import {
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
 import api from "@/services/api";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { getActivities } from "@/services/activities.service";
@@ -48,31 +49,59 @@ const getInitials = (name?: string) => {
         .toUpperCase();
 };
 
-function lv(field: unknown): string {
+const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
+
+function lv(
+    field: unknown,
+    typeHint = "Any",
+    getLookupValue?: (type: string, val: any) => string
+): string {
     if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
         return "—";
     }
 
     if (Array.isArray(field)) {
         if (field.length === 0) return "—";
-        return field.map((item) => lv(item)).filter((v) => v !== "—").join(", ") || "—";
+        return field.map((item) => lv(item, typeHint, getLookupValue)).filter((v) => v !== "—").join(", ") || "—";
     }
 
     if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field && (field as any).lookup_value) return String((field as any).lookup_value);
-        if ("fullName" in field && (field as any).fullName) return String((field as any).fullName);
-        if ("name" in field && (field as any).name) return String((field as any).name);
+        const obj = field as any;
+        const resolved = obj.lookup_value || obj.fullName || obj.name || obj.label || obj.value;
+        if (resolved && typeof resolved !== "object") {
+            const s = String(resolved).trim();
+            if (s && !OBJECT_ID_HEX_RE.test(s)) return s;
+        }
+        if (obj._id && getLookupValue) {
+            const looked = getLookupValue(typeHint, obj._id);
+            if (looked && looked !== "—" && !OBJECT_ID_HEX_RE.test(looked)) return looked;
+        }
+        return "—";
     }
     const str = String(field).trim();
-    return str && str !== "[object Object]" ? str : "—";
+    if (!str || str === "[object Object]") return "—";
+    if (OBJECT_ID_HEX_RE.test(str)) {
+        if (getLookupValue) {
+            const looked = getLookupValue(typeHint, str);
+            if (looked && looked !== "—" && !OBJECT_ID_HEX_RE.test(looked)) return looked;
+        }
+        return "—";
+    }
+    return str;
 }
 
-function formatOfficeAddress(office: any): string {
+function formatOfficeAddress(
+    office: any,
+    getLookupValue?: (type: string, val: any) => string
+): string {
     if (!office) return "";
     const streetLine = [office.hNo, office.street, office.area].filter(Boolean).join(", ");
-    const cityState = [lv(office.city), lv(office.state)].filter((v) => v && v !== "—").join(", ");
+    const cityVal = lv(office.city, "City", getLookupValue);
+    const stateVal = lv(office.state, "State", getLookupValue);
+    const cityState = [cityVal, stateVal].filter((v) => v && v !== "—").join(", ");
     const pinPart = office.pincode ? ` - ${office.pincode}` : "";
-    const countryPart = lv(office.country) !== "—" ? lv(office.country) : "";
+    const countryVal = lv(office.country, "Country", getLookupValue);
+    const countryPart = countryVal !== "—" ? countryVal : "";
     return [streetLine, `${cityState}${pinPart}`.trim(), countryPart].filter(Boolean).join("\n");
 }
 
@@ -84,6 +113,8 @@ export default function CompanyDetailScreen() {
     const appWidth = useAppWidth();
     const isDark = Boolean(isDarkMode) || theme.background === "#0F172A";
     const { trackCall } = useCallTracking();
+    const lookupCtx = (useLookup() as any) || {};
+    const getLookupValue = lookupCtx.getLookupValue;
 
     const [loading, setLoading] = useState(true);
     const [company, setCompany] = useState<any>(null);
@@ -92,7 +123,8 @@ export default function CompanyDetailScreen() {
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const [projects, setProjects] = useState<any[]>([]);
-    const [inventory, setInventory] = useState<any[]>([]);
+    const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
+    const [associateInventory, setAssociateInventory] = useState<any[]>([]);
     const [deals, setDeals] = useState<any[]>([]);
     const [employees, setEmployees] = useState<any[]>([]);
     const [activities, setActivities] = useState<any[]>([]);
@@ -106,12 +138,14 @@ export default function CompanyDetailScreen() {
             const emps = comp.employees || [];
             setEmployees(emps);
 
-            const empIds = emps.map((e: any) => e._id).filter(Boolean);
+            const empIds = emps.map((e: any) => String(e._id || e)).filter(Boolean);
+            const empIdSet = new Set(empIds);
             const empIdsString = empIds.join(",");
 
             const requests: Promise<any>[] = [
                 api.get(`/projects`, { params: { developerId: compId } }),
                 getActivities({ entityId: compId, limit: 100 }),
+                api.get(`/companies/${compId}/associated-assets`).catch(() => ({ data: { data: {} } })),
             ];
 
             if (empIdsString) {
@@ -122,15 +156,63 @@ export default function CompanyDetailScreen() {
                 requests.push(Promise.resolve({ data: { records: [] } }));
             }
 
-            const [projRes, actRes, dRes, iRes] = await Promise.all(requests);
+            const [projRes, actRes, assetsRes, dRes, iRes] = await Promise.all(requests);
 
             const projs = projRes.data?.data || [];
-            const fetchedDeals = dRes.data?.records || [];
-            const fetchedInv = iRes.data?.records || iRes.data?.data || [];
+            const assetProps = assetsRes?.data?.data?.properties || [];
+            const assetDeals = assetsRes?.data?.data?.deals || [];
+
+            let projInv: any[] = [];
+            if (projs.length > 0) {
+                const projectIds = projs.map((p: any) => p._id).filter(Boolean).join(",");
+                if (projectIds) {
+                    const projInvRes = await api.get(`/inventory`, { params: { projectIds, limit: "200" } }).catch(() => null);
+                    projInv = projInvRes?.data?.records || projInvRes?.data?.data || [];
+                }
+            }
+
+            const dealMap = new Map<string, any>();
+            [...(dRes?.data?.records || []), ...assetDeals].forEach((d: any) => {
+                if (d?._id) dealMap.set(String(d._id), d);
+            });
+            const fetchedDeals = Array.from(dealMap.values());
+
+            const invMap = new Map<string, any>();
+            [...(iRes?.data?.records || iRes?.data?.data || []), ...assetProps, ...projInv].forEach((item: any) => {
+                if (item?._id) invMap.set(String(item._id), item);
+            });
+            const allInv = Array.from(invMap.values());
+
+            const ownedList: any[] = [];
+            const assocList: any[] = [];
+
+            allInv.forEach((inv: any) => {
+                const ownersArr = Array.isArray(inv.owners) ? inv.owners : [];
+                const associatesArr = Array.isArray(inv.associates) ? inv.associates : [];
+                const isOwnedByEmp = ownersArr.some((o: any) => empIdSet.has(String(o?._id || o)));
+                const matchedAssoc = associatesArr.find((a: any) =>
+                    empIdSet.has(String(a?.contact?._id || a?.contact || a?._id || ""))
+                );
+
+                if (isOwnedByEmp) {
+                    ownedList.push({ ...inv, _companyRelation: "Owner" });
+                } else if (matchedAssoc) {
+                    assocList.push({
+                        ...inv,
+                        _companyRelation: matchedAssoc.relationship || "Associate",
+                    });
+                } else {
+                    assocList.push({
+                        ...inv,
+                        _companyRelation: "Associated",
+                    });
+                }
+            });
 
             setProjects(projs);
             setDeals(fetchedDeals);
-            setInventory(fetchedInv);
+            setOwnedInventory(ownedList);
+            setAssociateInventory(assocList);
             setActivities(Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : []);
 
             const rev = fetchedDeals
@@ -138,7 +220,7 @@ export default function CompanyDetailScreen() {
                 .reduce((acc: number, curr: any) => acc + (curr.price || curr.amount || 0), 0);
             setStats({
                 projects: projs.length,
-                inventory: fetchedInv.length,
+                inventory: allInv.length,
                 deals: fetchedDeals.length,
                 revenue: rev,
             });
@@ -203,18 +285,18 @@ export default function CompanyDetailScreen() {
 
     const primaryPhone = company.phones?.[0]?.phoneNumber || company.authorizedSignatory?.mobile;
     const primaryEmail = company.emails?.[0]?.address || company.authorizedSignatory?.email;
-    const companyTypeLabel = lv(company.companyType);
-    const industryLabel = lv(company.industry);
+    const companyTypeLabel = lv(company.companyType, "CompanyType", getLookupValue);
+    const industryLabel = lv(company.industry, "Industry", getLookupValue);
     const regOffice = company.addresses?.registeredOffice;
     const regOfficeInline = [
         regOffice?.area,
-        lv(regOffice?.city) !== "—" ? lv(regOffice?.city) : "",
-        lv(regOffice?.state) !== "—" ? lv(regOffice?.state) : "",
+        lv(regOffice?.city, "City", getLookupValue) !== "—" ? lv(regOffice?.city, "City", getLookupValue) : "",
+        lv(regOffice?.state, "State", getLookupValue) !== "—" ? lv(regOffice?.state, "State", getLookupValue) : "",
     ]
         .filter(Boolean)
         .join(", ");
-    const regOfficeText = formatOfficeAddress(regOffice);
-    const branchOfficeText = formatOfficeAddress(company.addresses?.branchOffice);
+    const regOfficeText = formatOfficeAddress(regOffice, getLookupValue);
+    const branchOfficeText = formatOfficeAddress(company.addresses?.branchOffice, getLookupValue);
     const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
 
     const handleCompleteActivity = (act: any) => {
@@ -380,13 +462,13 @@ export default function CompanyDetailScreen() {
                             />
                             <DetailInfoRow
                                 label="Industry"
-                                value={lv(company.industry)}
+                                value={lv(company.industry, "Industry", getLookupValue)}
                                 icon="business-outline"
                                 iconColor="#2563EB"
                             />
                             <DetailInfoRow
                                 label="Sub-Category"
-                                value={lv(company.companySubCategory)}
+                                value={lv(company.companySubCategory, "SubCategory", getLookupValue)}
                                 icon="list-outline"
                                 iconColor="#8B5CF6"
                             />
@@ -437,20 +519,20 @@ export default function CompanyDetailScreen() {
                             />
                             <DetailInfoRow
                                 label="Assigned To"
-                                value={lv(company.owner)}
+                                value={lv(company.owner, "Any", getLookupValue)}
                                 icon="person-circle-outline"
                                 iconColor="#2563EB"
                                 accent
                             />
                             <DetailInfoRow
                                 label="Team(s)"
-                                value={lv(company.teams || company.team)}
+                                value={lv(company.teams || company.team, "Team", getLookupValue)}
                                 icon="people-outline"
                                 iconColor="#8B5CF6"
                             />
                             <DetailInfoRow
                                 label="Source"
-                                value={lv(company.source)}
+                                value={lv(company.source, "Source", getLookupValue)}
                                 icon="share-social-outline"
                                 iconColor="#0891B2"
                             />
@@ -576,45 +658,55 @@ export default function CompanyDetailScreen() {
                                     message="No employees linked to this company."
                                 />
                             ) : (
-                                employees.map((emp, idx) => (
-                                    <TouchableOpacity
-                                        key={emp._id || idx}
-                                        style={[
-                                            styles.partyCard,
-                                            {
-                                                backgroundColor: isDark
-                                                    ? "rgba(255,255,255,0.03)"
-                                                    : "#F8FAFC",
-                                                borderColor: theme.border,
-                                            },
-                                        ]}
-                                        onPress={() => router.push(`/contact-detail?id=${emp._id}`)}
-                                    >
-                                        <View style={styles.matchLeft}>
-                                            <View style={[styles.avatarMini, { backgroundColor: "#0B1E3D" }]}>
-                                                <Text style={styles.avatarMiniText}>
-                                                    {getInitials(emp.name || emp.fullName)}
-                                                </Text>
+                                employees.map((emp, idx) => {
+                                    const empName =
+                                        [emp.name, emp.surname].filter(Boolean).join(" ").trim() ||
+                                        lv(emp.fullName, "Any", getLookupValue);
+                                    const desig = lv(emp.designation, "Designation", getLookupValue);
+                                    const roleFallback =
+                                        desig !== "—"
+                                            ? desig
+                                            : lv(emp.professionSubCategory || emp.professionCategory, "ProfessionSubCategory", getLookupValue);
+                                    const roleDisplay = roleFallback !== "—" ? roleFallback : "Employee";
+
+                                    return (
+                                        <TouchableOpacity
+                                            key={emp._id || idx}
+                                            style={[
+                                                styles.partyCard,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => emp._id && router.push(`/contact-detail?id=${emp._id}`)}
+                                        >
+                                            <View style={styles.matchLeft}>
+                                                <View style={[styles.avatarMini, { backgroundColor: "#0B1E3D" }]}>
+                                                    <Text style={styles.avatarMiniText}>
+                                                        {getInitials(empName !== "—" ? empName : "EMP")}
+                                                    </Text>
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={[styles.matchUnit, { color: theme.text }]}>
+                                                        {empName !== "—" ? empName : "Employee"}
+                                                    </Text>
+                                                    <Text
+                                                        style={[
+                                                            styles.matchProject,
+                                                            { color: theme.textSecondary },
+                                                        ]}
+                                                    >
+                                                        {roleDisplay}
+                                                    </Text>
+                                                </View>
                                             </View>
-                                            <View style={{ flex: 1 }}>
-                                                <Text style={[styles.matchUnit, { color: theme.text }]}>
-                                                    {emp.name || emp.fullName}
-                                                </Text>
-                                                <Text
-                                                    style={[
-                                                        styles.matchProject,
-                                                        { color: theme.textSecondary },
-                                                    ]}
-                                                >
-                                                    {lv(emp.designation) !== "—"
-                                                        ? lv(emp.designation)
-                                                        : "Employee"}
-                                                </Text>
-                                            </View>
-                                        </View>
-                                        <Ionicons name="chevron-forward" size={16} color={theme.textLight} />
-                                    </TouchableOpacity>
-                                ))
+                                            <Ionicons name="chevron-forward" size={16} color={theme.textLight} />
+                                        </TouchableOpacity>
+                                    );
+                                })
                             )}
                         </DetailCard>
                     </ScrollView>
@@ -689,71 +781,153 @@ export default function CompanyDetailScreen() {
                     </ScrollView>
                 </View>
 
-                {/* 5. Inventory */}
+                {/* 5. Inventory (Owned & Associated, No Price) */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
-                                title="Associated Inventory"
-                                icon="grid-outline"
+                                title="Owned Inventory"
+                                icon="home-outline"
                                 color="#2563EB"
-                                count={inventory.length}
+                                count={ownedInventory.length}
                             />
-                            {inventory.length === 0 ? (
-                                <DetailEmptyBox icon="grid-outline" message="No inventory recorded." />
+                            {ownedInventory.length === 0 ? (
+                                <DetailEmptyBox icon="home-outline" message="No owned inventory recorded." />
                             ) : (
-                                inventory.map((inv, i) => (
-                                    <TouchableOpacity
-                                        key={inv._id || i}
-                                        style={[
-                                            styles.listItemCard,
-                                            {
-                                                backgroundColor: isDark
-                                                    ? "rgba(255,255,255,0.03)"
-                                                    : "#F8FAFC",
-                                                borderColor: theme.border,
-                                            },
-                                        ]}
-                                        onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}
-                                    >
-                                        <View style={styles.listItemHeader}>
-                                            <Text style={[styles.listItemTitle, { color: theme.text }]}>
-                                                Unit {inv.unitNo || inv.unitNumber}
-                                            </Text>
-                                            <View
-                                                style={[
-                                                    styles.statusPill,
-                                                    {
-                                                        backgroundColor:
-                                                            inv.status === "Available"
-                                                                ? "#10B98118"
-                                                                : "#EF444418",
-                                                    },
-                                                ]}
-                                            >
-                                                <Text
+                                ownedInventory.map((inv, i) => {
+                                    const statusText = lv(inv.status || "Available", "Status", getLookupValue);
+                                    const projText = lv(inv.projectName, "Any", getLookupValue);
+                                    const unitTypeText = lv(inv.unitType, "UnitType", getLookupValue);
+                                    return (
+                                        <TouchableOpacity
+                                            key={inv._id || i}
+                                            style={[
+                                                styles.listItemCard,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    Unit {inv.unitNo || inv.unitNumber || "—"}
+                                                </Text>
+                                                <View
                                                     style={[
-                                                        styles.statusPillText,
+                                                        styles.statusPill,
                                                         {
-                                                            color:
-                                                                inv.status === "Available"
-                                                                    ? "#059669"
-                                                                    : "#DC2626",
+                                                            backgroundColor:
+                                                                statusText === "Available"
+                                                                    ? "#10B98118"
+                                                                    : "#EF444418",
                                                         },
                                                     ]}
                                                 >
-                                                    {lv(inv.status || "Available").toUpperCase()}
-                                                </Text>
+                                                    <Text
+                                                        style={[
+                                                            styles.statusPillText,
+                                                            {
+                                                                color:
+                                                                    statusText === "Available"
+                                                                        ? "#059669"
+                                                                        : "#DC2626",
+                                                            },
+                                                        ]}
+                                                    >
+                                                        {statusText.toUpperCase()}
+                                                    </Text>
+                                                </View>
                                             </View>
-                                        </View>
-                                        <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
-                                            {lv(inv.projectName)}
-                                        </Text>
-                                        <Text style={[styles.listItemPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
-                                            {formatCurrency(inv.price)}
-                                        </Text>
-                                    </TouchableOpacity>
-                                ))
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                {[projText !== "—" ? projText : "", inv.block || "", unitTypeText !== "—" ? unitTypeText : ""]
+                                                    .filter(Boolean)
+                                                    .join(" • ") || "Property Unit"}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </DetailCard>
+
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Associated Inventory"
+                                icon="grid-outline"
+                                color="#4F46E5"
+                                count={associateInventory.length}
+                            />
+                            {associateInventory.length === 0 ? (
+                                <DetailEmptyBox icon="grid-outline" message="No associated inventory recorded." />
+                            ) : (
+                                associateInventory.map((inv, i) => {
+                                    const statusText = lv(inv.status || "Available", "Status", getLookupValue);
+                                    const projText = lv(inv.projectName, "Any", getLookupValue);
+                                    const unitTypeText = lv(inv.unitType, "UnitType", getLookupValue);
+                                    return (
+                                        <TouchableOpacity
+                                            key={inv._id || i}
+                                            style={[
+                                                styles.listItemCard,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    Unit {inv.unitNo || inv.unitNumber || "—"}
+                                                </Text>
+                                                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                                    {inv._companyRelation ? (
+                                                        <View style={[styles.statusPill, { backgroundColor: "#4F46E518" }]}>
+                                                            <Text style={[styles.statusPillText, { color: "#4F46E5" }]}>
+                                                                {String(inv._companyRelation).toUpperCase()}
+                                                            </Text>
+                                                        </View>
+                                                    ) : null}
+                                                    <View
+                                                        style={[
+                                                            styles.statusPill,
+                                                            {
+                                                                backgroundColor:
+                                                                    statusText === "Available"
+                                                                        ? "#10B98118"
+                                                                        : "#EF444418",
+                                                            },
+                                                        ]}
+                                                    >
+                                                        <Text
+                                                            style={[
+                                                                styles.statusPillText,
+                                                                {
+                                                                    color:
+                                                                        statusText === "Available"
+                                                                            ? "#059669"
+                                                                            : "#DC2626",
+                                                                },
+                                                            ]}
+                                                        >
+                                                            {statusText.toUpperCase()}
+                                                        </Text>
+                                                    </View>
+                                                </View>
+                                            </View>
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                {[projText !== "—" ? projText : "", inv.block || "", unitTypeText !== "—" ? unitTypeText : ""]
+                                                    .filter(Boolean)
+                                                    .join(" • ") || "Property Unit"}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
                             )}
                         </DetailCard>
                     </ScrollView>
@@ -797,7 +971,7 @@ export default function CompanyDetailScreen() {
                                             />
                                         </View>
                                         <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
-                                            {lv(p.category)}
+                                            {lv(p.category, "Category", getLookupValue)}
                                         </Text>
                                     </TouchableOpacity>
                                 ))

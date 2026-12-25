@@ -87,6 +87,16 @@ export const getDeals = async (params?: Record<string, any>, options?: { signal?
     return res.data;
 };
 
+export const getDealBlocks = async (projects: string[] | string): Promise<string[]> => {
+    const list = Array.isArray(projects) ? projects : [projects];
+    const clean = list.map((p) => String(p || "").trim()).filter(Boolean);
+    if (clean.length === 0) return [];
+    const res = await api.get("/deals/blocks", { params: { project: clean.join(",") } });
+    const raw = res.data?.blocks || res.data?.data || [];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((b: any) => String(typeof b === "object" ? b.name || b.lookup_value || b._id : b)).filter(Boolean);
+};
+
 export const getDealById = async (id: string) => {
     const res = await api.get(`/deals/${id}`);
     return res.data;

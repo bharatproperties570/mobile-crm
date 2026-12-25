@@ -36,23 +36,17 @@ import { getOrCreateCallActivity } from "@/services/activities.service";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import ContactFilterModal from "@/components/filter/ContactFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    ContactFilters,
+    EMPTY_CONTACT_FILTERS,
+    buildContactApiParams,
+    countActiveContactFilters,
+} from "@/utils/contactFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { useAuth } from "@/context/AuthContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
-
-const CONTACT_FILTER_FIELDS: FilterField[] = [
-    { key: "source", label: "Source", type: "lookup", lookupType: "Source" },
-    { key: "professionCategory", label: "Category", type: "lookup", lookupType: "ProfessionalCategory" },
-    { key: "professionSubCategory", label: "Sub-Category", type: "lookup", lookupType: "ProfessionalSubCategory" },
-    { key: "designation", label: "Designation", type: "lookup", lookupType: "ProfessionalDesignation" },
-    { key: "personalAddress.country", label: "Country", type: "lookup", lookupType: "Country" },
-    { key: "personalAddress.state", label: "State", type: "lookup", lookupType: "State" },
-    { key: "personalAddress.city", label: "City", type: "lookup", lookupType: "City" },
-    { key: "personalAddress.location", label: "Location", type: "lookup", lookupType: "Location" },
-    { key: "personalAddress.tehsil", label: "Tehsil", type: "lookup", lookupType: "Tehsil" },
-    { key: "personalAddress.postOffice", label: "Post Office", type: "lookup", lookupType: "PostOffice" },
-    { key: "personalAddress.pinCode", label: "Pin Code", type: "lookup", lookupType: "Pincode" },
-];
 
 const AVATAR_COLORS = ["#2563EB", "#8B5CF6", "#EC4899", "#F59E0B", "#10B981", "#0891B2"];
 
@@ -345,10 +339,12 @@ export default function ContactsScreen() {
     const isDark = Boolean(isDarkMode) || theme.background === "#121212" || theme.background === "#0F172A";
     const router = useRouter();
     const { isAuthenticated } = useAuth();
-    const { users } = useUsers();
+    const userCtx = (useUsers() as any) || {};
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
     const [activeFilter, setActiveFilter] = useState("all");
     const [showFilterModal, setShowFilterModal] = useState(false);
-    const [filters, setFilters] = useState<any>({});
+    const [filters, setFilters] = useState<ContactFilters>(EMPTY_CONTACT_FILTERS);
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({
         label: "Newest First",
@@ -372,18 +368,22 @@ export default function ContactsScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadContacts,
-    } = usePaginatedSearch<Contact, { activeFilter: string; sortBy: string; sortOrder: number; filters: any }>({
-        initialFilters: { activeFilter: "all", sortBy: "createdAt", sortOrder: -1, filters: {} },
+    } = usePaginatedSearch<Contact, { activeFilter: string; sortBy: string; sortOrder: number; filters: ContactFilters }>({
+        initialFilters: { activeFilter: "all", sortBy: "createdAt", sortOrder: -1, filters: EMPTY_CONTACT_FILTERS },
         limit: 20,
         debounceMs: 350,
         cacheKey: "@contacts_list_default_v1",
         enabled: isAuthenticated,
         isDefaultFilterFn: (f) =>
             f.activeFilter === "all" &&
-            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+            f.sortBy === "createdAt" &&
+            f.sortOrder === -1 &&
+            countActiveContactFilters(f.filters) === 0,
         fetcher: (params, opts) => getContacts(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const apiFilters = buildContactApiParams(f.filters);
             const params: Record<string, any> = {
+                ...apiFilters,
                 page: String(pg),
                 limit: String(lim),
                 sortBy: f.sortBy,
@@ -392,12 +392,6 @@ export default function ContactsScreen() {
             if (q) params.search = q;
             if (f.activeFilter === "business") params.type = "business";
             else if (f.activeFilter === "individual") params.type = "individual";
-            if (f.filters) {
-                Object.entries(f.filters).forEach(([k, v]) => {
-                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(",");
-                    else if (v) params[k] = v;
-                });
-            }
             return params;
         },
         onResponse: (_res, meta) => {
@@ -535,9 +529,48 @@ export default function ContactsScreen() {
         </View>
     );
 
-    const activeFilterCount = Object.keys(filters).filter((k) =>
-        Array.isArray(filters[k]) ? filters[k].length > 0 : Boolean(filters[k])
-    ).length;
+    const activeFilterCount = useMemo(() => countActiveContactFilters(filters), [filters]);
+
+    const contactFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<ContactFilters>(
+                filters,
+                EMPTY_CONTACT_FILTERS,
+                {
+                    contactType: 'Type',
+                    role: 'Role',
+                    status: 'Status',
+                    source: 'Source',
+                    subSource: 'Sub-Source',
+                    campaign: 'Campaign',
+                    professionCategory: 'Profession',
+                    professionSubCategory: 'Sub-Profession',
+                    designation: 'Designation',
+                    company: 'Company',
+                    country: 'Country',
+                    state: 'State',
+                    city: 'City',
+                    location: 'Locality',
+                    tehsil: 'Tehsil',
+                    postOffice: 'Post Office',
+                    pincode: 'Pincode',
+                    groups: 'Groups',
+                    teams: 'Teams',
+                    assignedTo: 'Assigned',
+                    visibleTo: 'Visibility',
+                    tags: 'Tags',
+                    reachability: 'Reachability',
+                    consentOptOut: 'Consent',
+                    crmLinkage: 'Linkage',
+                    activityFilter: 'Activity',
+                    datePreset: 'Date',
+                    createdFrom: 'From',
+                    createdTo: 'To',
+                },
+                (key) => setFilters((prev) => ({ ...prev, [key]: EMPTY_CONTACT_FILTERS[key] }))
+            ),
+        [filters]
+    );
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -578,6 +611,11 @@ export default function ContactsScreen() {
                                 accessibilityLabel="Filter contacts"
                             >
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                                {activeFilterCount > 0 && (
+                                    <View style={styles.filterBadge}>
+                                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                    </View>
+                                )}
                             </TouchableOpacity>
 
                             <TouchableOpacity
@@ -662,6 +700,7 @@ export default function ContactsScreen() {
 
             {/* Body List */}
             <View style={{ flex: 1 }}>
+                <ActiveFilterChipsBar chips={contactFilterChips} onClearAll={() => setFilters(EMPTY_CONTACT_FILTERS)} />
                 {loading && contacts.length === 0 ? (
                     <ActivityIndicator color="#2563EB" size="large" style={{ marginTop: 80 }} />
                 ) : (
@@ -1068,12 +1107,20 @@ export default function ContactsScreen() {
                 </Pressable>
             </Modal>
 
-            <FilterModal
+            <ContactFilterModal
                 visible={showFilterModal}
+                filters={filters}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setFilters(next);
+                    setShowFilterModal(false);
+                }}
+                onReset={() => {
+                    setFilters(EMPTY_CONTACT_FILTERS);
+                    setShowFilterModal(false);
+                }}
                 onClose={() => setShowFilterModal(false)}
-                onApply={setFilters}
-                initialFilters={filters}
-                fields={CONTACT_FILTER_FIELDS}
             />
 
             {/* Sort Modal */}
@@ -1470,4 +1517,6 @@ const styles = StyleSheet.create({
         borderRadius: 12,
         borderWidth: 1,
     },
+    filterBadge: { position: "absolute", top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: "#FFFFFF", justifyContent: "center", alignItems: "center" },
+    filterBadgeText: { color: "#0B1E3D", fontSize: 9, fontWeight: "900" },
 });

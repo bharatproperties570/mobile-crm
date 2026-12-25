@@ -71,6 +71,29 @@ jest.mock('@/context/UserContext', () => ({
   useUsers: () => ({ users: [] }),
 }));
 
+const COMP_TYPE_ID = '64c100000000000000000001';
+const IND_ID = '64c100000000000000000002';
+const CITY_ID = '64c100000000000000000003';
+const STATE_ID = '64c100000000000000000004';
+
+jest.mock('@/context/LookupContext', () => ({
+  useLookup: () => ({
+    lookups: [],
+    getLookupValue: (_type: string, val: any) => {
+      const map: Record<string, string> = {
+        [COMP_TYPE_ID]: 'Developer',
+        [IND_ID]: 'Real Estate',
+        [CITY_ID]: 'Panchkula',
+        [STATE_ID]: 'Haryana',
+      };
+      const idStr = typeof val === 'object' && val !== null ? String(val._id || '') : String(val ?? '');
+      if (map[idStr]) return map[idStr];
+      if (/^[a-f0-9]{24}$/i.test(idStr)) return '—';
+      return idStr || '—';
+    },
+  }),
+}));
+
 jest.mock('@/components/FilterModal', () => () => null);
 
 jest.mock('@/services/companies.service', () => ({
@@ -149,5 +172,30 @@ describe('CompaniesScreen Lead-Style UI & Full Data Preservation', () => {
     const errors = errorSpy.mock.calls.flat().map(String).join(' ');
     expect(errors).not.toContain('Unexpected text node');
     expect(errors).not.toContain('Objects are not valid as a React child');
+  });
+
+  it('resolves raw 24-hex ObjectIds on company cards into human-readable lookup values', async () => {
+    (getCompanies as jest.Mock).mockResolvedValueOnce({
+      data: [
+        {
+          _id: 'comp-2',
+          name: 'Horizon Estates',
+          companyType: COMP_TYPE_ID,
+          industry: IND_ID,
+          phones: [{ phoneNumber: '9988001122' }],
+          addresses: {
+            registeredOffice: { city: CITY_ID, state: STATE_ID },
+          },
+        },
+      ],
+    });
+
+    const { getByText, queryByText } = render(<CompaniesScreen />);
+    await waitFor(() => expect(getByText('Horizon Estates')).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText('Developer • Real Estate')).toBeTruthy();
+    expect(getByText('Panchkula, Haryana')).toBeTruthy();
+    expect(queryByText(COMP_TYPE_ID)).toBeNull();
+    expect(queryByText(CITY_ID)).toBeNull();
   });
 });

@@ -22,6 +22,15 @@ import { extractList, extractTotal, safeApiCall } from "@/services/api.helpers";
 import api from "@/services/api";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import LeadFilterModal from "@/components/filter/LeadFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    EMPTY_LEAD_FILTERS,
+    LeadFilters,
+    buildLeadApiParams,
+    countActiveLeadFilters,
+} from "@/utils/leadFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -97,129 +106,6 @@ const LeadScoreRing = memo(({ score, color, size = 40 }: any) => {
                 <Text style={{ fontSize: 10, fontWeight: '900', color: theme.text }}>{String(Math.round(s))}</Text>
             </View>
         </View>
-    );
-});
-
-const AdvancedFilterModal = memo(({ visible, onClose, filters, setFilters, users, projects }: any) => {
-    const { theme, isDarkMode } = useTheme();
-    const { getLookupsByType } = useLookup();
-    const insets = useSafeAreaInsets();
-    
-    const sources = getLookupsByType("Source");
-    const stages = getLookupsByType("Stage");
-    const intents = getLookupsByType("Requirement");
-    const categories = getLookupsByType("Category");
-    const subCategories = getLookupsByType("SubCategory");
-    const sizes = getLookupsByType("UnitType");
-    const facings = getLookupsByType("Facing");
-    const directions = getLookupsByType("Direction");
-    const roadWidths = getLookupsByType("RoadWidth");
-
-    const toggleArrayFilter = (key: string, val: string) => {
-        const current = filters[key] || [];
-        if (current.includes(val)) {
-            setFilters({ ...filters, [key]: current.filter((item: string) => item !== val) });
-        } else {
-            setFilters({ ...filters, [key]: [...current, val] });
-        }
-    };
-
-    const isSelected = (key: string, val: string) => (filters[key] || []).includes(val);
-
-    const FilterSection = ({ title, children }: any) => (
-        <View style={styles.filterSection}>
-            <Text style={[styles.filterSectionTitle, { color: theme.textMuted }]}>{title}</Text>
-            {children}
-        </View>
-    );
-
-    const SelectChips = ({ data, filterKey, labelKey = "lookup_value", idKey = "_id" }: any) => (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 8 }}>
-            {data.map((item: any) => {
-                const id = item[idKey];
-                const label = item[labelKey];
-                const active = isSelected(filterKey, id);
-                return (
-                    <TouchableOpacity 
-                        key={id} 
-                        onPress={() => toggleArrayFilter(filterKey, id)} 
-                        style={[styles.filterChip, { borderColor: theme.border }, active && { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                    >
-                        <Text style={{ color: active ? "#fff" : theme.textSecondary, fontSize: 12, fontWeight: '700' }}>{String(label)}</Text>
-                    </TouchableOpacity>
-                );
-            })}
-        </ScrollView>
-    );
-
-    return (
-        <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-            <View style={{ flex: 1, backgroundColor: theme.background }}>
-                <View style={styles.filterNavyHeader}>
-                    <TouchableOpacity onPress={onClose} style={styles.filterCloseBtn}><Ionicons name="close" size={22} color="#FFFFFF" /></TouchableOpacity>
-                    <Text style={styles.filterNavyTitle}>ADVANCED FILTERS</Text>
-                    <TouchableOpacity onPress={() => { setFilters({}); onClose(); }}><Text style={{ color: '#93C5FD', fontWeight: '700' }}>Reset</Text></TouchableOpacity>
-                </View>
-
-                <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 20, paddingBottom: 100 }}>
-                    <FilterSection title="REQUIREMENT INTENT">
-                        <View style={{ flexDirection: 'row', gap: 10 }}>
-                            {intents.map((it: any) => (
-                                <TouchableOpacity 
-                                    key={it._id} 
-                                    onPress={() => setFilters({ ...filters, requirement: filters.requirement === it._id ? "" : it._id })}
-                                    style={[styles.filterChip, { flex: 1, alignItems: 'center', borderColor: theme.border }, filters.requirement === it._id && { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                                >
-                                    <Text style={{ color: filters.requirement === it._id ? "#fff" : theme.textSecondary, fontWeight: '700' }}>{String(it.lookup_value)}</Text>
-                                </TouchableOpacity>
-                            ))}
-                        </View>
-                    </FilterSection>
-
-                    <FilterSection title="LEAD STAGE"><SelectChips data={stages} filterKey="stage" /></FilterSection>
-                    <FilterSection title="LEAD SOURCE"><SelectChips data={sources} filterKey="source" /></FilterSection>
-                    <FilterSection title="OWNER / ASSIGNED TO"><SelectChips data={users} filterKey="userId" labelKey="fullName" /></FilterSection>
-                    
-                    <FilterSection title="PROPERTY DETAILS">
-                        <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginTop: 10, marginBottom: 5 }]}>Category</Text><SelectChips data={categories} filterKey="category" />
-                        <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginTop: 10, marginBottom: 5 }]}>Sub Category</Text><SelectChips data={subCategories} filterKey="subCategory" />
-                        <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginTop: 10, marginBottom: 5 }]}>Size Type</Text><SelectChips data={sizes} filterKey="size" />
-                    </FilterSection>
-
-                    <FilterSection title="BUDGET RANGE (₹)">
-                        <View style={{ flexDirection: 'row', gap: 12 }}>
-                            <TextInput placeholder="Min Budget" style={[styles.filterInput, { flex: 1, backgroundColor: theme.card, color: theme.text, borderColor: theme.border }]} keyboardType="numeric" value={filters.budgetMin} onChangeText={(t) => setFilters({ ...filters, budgetMin: t })} placeholderTextColor={theme.textMuted} />
-                            <TextInput placeholder="Max Budget" style={[styles.filterInput, { flex: 1, backgroundColor: theme.card, color: theme.text, borderColor: theme.border }]} keyboardType="numeric" value={filters.budgetMax} onChangeText={(t) => setFilters({ ...filters, budgetMax: t })} placeholderTextColor={theme.textMuted} />
-                        </View>
-                    </FilterSection>
-
-                    <FilterSection title="LOCATION & PROJECT">
-                        <TextInput placeholder="Search Area..." style={[styles.filterInput, { backgroundColor: theme.card, color: theme.text, borderColor: theme.border, marginBottom: 10 }]} value={filters.location} onChangeText={(t) => setFilters({ ...filters, location: t })} placeholderTextColor={theme.textMuted} />
-                        <View style={{ height: 120, borderWidth: 1, borderColor: theme.border, borderRadius: 12, overflow: 'hidden' }}>
-                            <ScrollView nestedScrollEnabled>
-                                {projects.map((p: any) => (
-                                    <TouchableOpacity key={p._id} onPress={() => setFilters({ ...filters, project: filters.project === p._id ? "" : p._id })} style={{ padding: 12, borderBottomWidth: 1, borderColor: theme.border, backgroundColor: filters.project === p._id ? theme.primary + '10' : 'transparent' }}>
-                                        <Text style={{ color: filters.project === p._id ? theme.primary : theme.text, fontSize: 13, fontWeight: filters.project === p._id ? '700' : '400' }}>{p.name}</Text>
-                                    </TouchableOpacity>
-                                ))}
-                            </ScrollView>
-                        </View>
-                    </FilterSection>
-
-                    <FilterSection title="ORIENTATION">
-                        <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginTop: 10, marginBottom: 5 }]}>Facing</Text><SelectChips data={facings} filterKey="facing" />
-                        <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginTop: 10, marginBottom: 5 }]}>Direction</Text><SelectChips data={directions} filterKey="direction" />
-                        <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginTop: 10, marginBottom: 5 }]}>Road Width</Text><SelectChips data={roadWidths} filterKey="roadWidth" />
-                    </FilterSection>
-                </ScrollView>
-
-                <View style={[styles.filterFooter, { paddingBottom: Math.max(insets.bottom, 20), borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.card }]}>
-                    <TouchableOpacity style={[styles.applyBtn, { backgroundColor: isDarkMode ? '#2563EB' : '#0B1E3D', width: '100%' }]} onPress={onClose}>
-                        <Text style={styles.applyBtnText}>Apply Filters</Text>
-                    </TouchableOpacity>
-                </View>
-            </View>
-        </Modal>
     );
 });
 
@@ -697,7 +583,10 @@ export default function LeadsScreen() {
     const { isAuthenticated } = useAuth();
     const insets = useSafeAreaInsets();
     const { getLookupValue, getLookupsByType } = useLookup();
-    const { findUser, users } = useUsers();
+    const userCtx = (useUsers() as any) || {};
+    const findUser = userCtx.findUser;
+    const users = userCtx.users || [];
+    const teams = userCtx.teams || [];
     const { projects } = useProjects();
     const { trackCall } = useCallTracking();
 
@@ -731,7 +620,7 @@ export default function LeadsScreen() {
     const [filterVisible, setFilterVisible] = useState(false);
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1 });
-    const [advFilters, setAdvFilters] = useState<any>({});
+    const [advFilters, setAdvFilters] = useState<LeadFilters>(EMPTY_LEAD_FILTERS);
     const [liveScores, setLiveScores] = useState<any>({});
 
     const {
@@ -747,10 +636,15 @@ export default function LeadsScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadLeads,
-    } = usePaginatedSearch<any, { activeTab: string; sortBy: string; sortOrder: number; advFilters: any }>({
-        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, advFilters: {} },
+    } = usePaginatedSearch<any, { activeTab: string; sortBy: string; sortOrder: number; advFilters: LeadFilters }>({
+        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, advFilters: EMPTY_LEAD_FILTERS },
         limit: 20,
         debounceMs: 350,
+        isDefaultFilterFn: (f) =>
+            f.activeTab === "all" &&
+            f.sortBy === "createdAt" &&
+            f.sortOrder === -1 &&
+            countActiveLeadFilters(f.advFilters) === 0,
         fetcher: async (params, opts) => {
             const [res, densityRes] = await Promise.all([
                 getLeads(params, opts),
@@ -767,13 +661,14 @@ export default function LeadsScreen() {
             return res;
         },
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const apiFilters = buildLeadApiParams(f.advFilters);
             const params: any = {
+                ...apiFilters,
                 view: 'compact',
                 page: String(pg),
                 limit: String(lim),
                 sortBy: f.sortBy,
                 sortOrder: String(f.sortOrder),
-                ...(f.advFilters || {}),
             };
             if (q) params.search = q;
 
@@ -783,14 +678,7 @@ export default function LeadsScreen() {
                 } else {
                     params.status = f.activeTab;
                 }
-            } else if (f.advFilters?.status) {
-                params.status = f.advFilters.status;
             }
-
-            if (f.advFilters?.stage) params.stage = f.advFilters.stage;
-            if (f.advFilters?.category) { params.propertyType = f.advFilters.category; delete params.category; }
-            if (f.advFilters?.subCategory) { params.subType = f.advFilters.subCategory; delete params.subCategory; }
-            if (f.advFilters?.size) { params.unitType = f.advFilters.size; delete params.size; }
             return params;
         },
         onResponse: (res, meta) => {
@@ -1015,9 +903,63 @@ export default function LeadsScreen() {
         return 'archive';
     };
 
-    const activeFilterCount = Object.keys(advFilters).filter((k) =>
-        Array.isArray(advFilters[k]) ? advFilters[k].length > 0 : Boolean(advFilters[k])
-    ).length;
+    const activeFilterCount = useMemo(() => countActiveLeadFilters(advFilters), [advFilters]);
+
+    const leadFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<LeadFilters>(
+                advFilters,
+                EMPTY_LEAD_FILTERS,
+                {
+                    intent: 'Intent',
+                    stage: 'Stage',
+                    status: 'Status',
+                    source: 'Source',
+                    subSource: 'Sub-Source',
+                    campaign: 'Campaign',
+                    category: 'Category',
+                    subCategory: 'Sub-Category',
+                    unitType: 'Unit Type',
+                    sizeType: 'Size',
+                    minSize: 'Min Size',
+                    maxSize: 'Max Size',
+                    budgetMin: 'Min Budget',
+                    budgetMax: 'Max Budget',
+                    locCity: 'City',
+                    location: 'Area',
+                    project: 'Project',
+                    direction: 'Direction',
+                    roadWidth: 'Road Width',
+                    facing: 'Facing',
+                    teams: 'Teams',
+                    assignedTo: 'Assigned',
+                    visibleTo: 'Visibility',
+                    scoreBand: 'Score',
+                    leadClassification: 'Class',
+                    funding: 'Funding',
+                    timeline: 'Timeline',
+                    tags: 'Tags',
+                    reachability: 'Reachability',
+                    consentOptOut: 'Consent',
+                    crmLinkage: 'Linkage',
+                    atRisk: 'At Risk SLA',
+                    nri: 'NRI',
+                    activityFilter: 'Activity',
+                    datePreset: 'Date',
+                    createdFrom: 'From',
+                    createdTo: 'To',
+                    showDormant: 'Dormant',
+                },
+                (key) => setAdvFilters((prev) => ({ ...prev, [key]: EMPTY_LEAD_FILTERS[key] })),
+                (key, val) => {
+                    if (key === 'assignedTo' && Array.isArray(val)) {
+                        return val.map((id) => findUser?.(id)?.fullName || id).join(', ');
+                    }
+                    return '';
+                }
+            ),
+        [advFilters, findUser]
+    );
 
     const getLiveStageMetrics = useCallback((label: string) => {
         const lower = String(label || "").trim().toLowerCase();
@@ -1227,6 +1169,11 @@ export default function LeadsScreen() {
                             accessibilityLabel="Filter leads"
                         >
                             <Ionicons name="options-outline" size={18} color="#FFFFFF" />
+                            {activeFilterCount > 0 && (
+                                <View style={styles.filterBadge}>
+                                    <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                </View>
+                            )}
                         </TouchableOpacity>
                         <TouchableOpacity
                             onPress={() => router.push("/add-lead")}
@@ -1267,6 +1214,7 @@ export default function LeadsScreen() {
         <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
             <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
             {renderHeader()}
+            <ActiveFilterChipsBar chips={leadFilterChips} onClearAll={() => setAdvFilters(EMPTY_LEAD_FILTERS)} />
             <FlatList
                 data={leads}
                 renderItem={({ item, index }) => (
@@ -1322,7 +1270,22 @@ export default function LeadsScreen() {
                 }
             />
             <ActionSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} lead={selectedLead} onUpdate={() => reloadLeads(1)} users={users} onMatch={handleRunMatch} />
-            <AdvancedFilterModal visible={filterVisible} onClose={() => setFilterVisible(false)} filters={advFilters} setFilters={setAdvFilters} users={users} projects={projects} />
+            <LeadFilterModal
+                visible={filterVisible}
+                filters={advFilters}
+                projects={projects}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setAdvFilters(next);
+                    setFilterVisible(false);
+                }}
+                onReset={() => {
+                    setAdvFilters(EMPTY_LEAD_FILTERS);
+                    setFilterVisible(false);
+                }}
+                onClose={() => setFilterVisible(false)}
+            />
             <Modal visible={closedSheetVisible} transparent animationType="slide">
                 <Pressable style={styles.modalOverlay} onPress={() => setClosedSheetVisible(false)}>
                     <View style={[styles.sheetContainer, { backgroundColor: theme.card }]}>
@@ -1840,4 +1803,6 @@ const styles = StyleSheet.create({
     applyBtnText: { color: '#fff', fontSize: 16, fontWeight: '900' },
     fieldLabel: { fontSize: 12, fontWeight: '700' },
     sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 });
