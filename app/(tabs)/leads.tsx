@@ -10,13 +10,14 @@ import { Ionicons } from "@expo/vector-icons";
 import { Swipeable } from "react-native-gesture-handler";
 import { getLeads, leadName, updateLead, deleteLead } from "@/services/leads.service";
 import { getMatchingDeals } from "@/services/deals.service";
-import { getLeadScores } from "@/services/stageEngine.service";
+import { getLeadScores, getStageDensity } from "@/services/stageEngine.service";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { extractList, extractTotal, safeApiCall } from "@/services/api.helpers";
 import api from "@/services/api";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -77,11 +78,7 @@ function resolveName(field: any, getLookupValue: any, findUser: any) {
     return String(field);
 }
 
-const KPIItem = memo(({ label, value, color, icon }: any) => (
-<View style={styles.kpiItem}><View style={[styles.kpiIcon, { backgroundColor: color + '25' }]}><Ionicons name={icon} size={13} color={color} /></View><View><Text style={styles.kpiValue}>{String(value || 0)}</Text><Text style={styles.kpiLabel}>{String(label)}</Text></View></View>
-));
-
-const LeadScoreRing = memo(({ score, color, size = 44 }: any) => {
+const LeadScoreRing = memo(({ score, color, size = 40 }: any) => {
     const { theme } = useTheme();
     const s = Number(score) || 0;
     return (
@@ -607,7 +604,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
                 >
                     <View style={styles.cardInner}>
                         <View style={styles.leftScoreCol}>
-                            <LeadScoreRing score={scoreVal} color={scoreColor} />
+                            <LeadScoreRing score={scoreVal} color={scoreColor} size={40} />
                             <View style={[styles.ownerBadge, { backgroundColor: stageCfg.color + '16' }]}>
                                 <Text style={[styles.ownerText, { color: stageCfg.color, fontSize: 8.5, fontWeight: '800' }]} numberOfLines={1}>
                                     {stageLabel.toUpperCase()}
@@ -666,25 +663,25 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
                                     )}
                                 </View>
                             )}
+                        </View>
+                    </View>
 
-                            <View
-                                style={[
-                                    styles.footerRow,
-                                    {
-                                        backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
-                                        borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0',
-                                    },
-                                ]}
-                            >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, paddingRight: 8 }}>
-                                    <Ionicons name="location-outline" size={12} color="#EF4444" />
-                                    <Text style={{ fontSize: 11.5, color: theme.textSecondary, fontWeight: '700', marginLeft: 4, flex: 1 }} numberOfLines={1}>{combinedLocation}</Text>
-                                </View>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' }}>
-                                    <Text style={[styles.ownerText, { color: isDark ? '#60A5FA' : '#2563EB', fontWeight: '700', marginRight: 6 }]}>{resolveName(lead.owner, getLookupValue, findUser)}</Text>
-                                    <Text style={[styles.timeText, { color: theme.textMuted }]}>{formatTimeAgo(lead.createdAt)}</Text>
-                                </View>
-                            </View>
+                    <View
+                        style={[
+                            styles.footerRow,
+                            {
+                                backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0',
+                            },
+                        ]}
+                    >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, paddingRight: 8 }}>
+                            <Ionicons name="location-outline" size={12} color="#EF4444" />
+                            <Text style={{ fontSize: 11.5, color: theme.textSecondary, fontWeight: '700', marginLeft: 4, flex: 1 }} numberOfLines={1}>{combinedLocation}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' }}>
+                            <Text style={[styles.ownerText, { color: isDark ? '#60A5FA' : '#2563EB', fontWeight: '700', marginRight: 6 }]}>{resolveName(lead.owner, getLookupValue, findUser)}</Text>
+                            <Text style={[styles.timeText, { color: theme.textMuted }]}>{formatTimeAgo(lead.createdAt)}</Text>
                         </View>
                     </View>
                 </View>
@@ -726,14 +723,9 @@ export default function LeadsScreen() {
     const [closedSheetVisible, setClosedSheetVisible] = useState(false);
     const [terminalOptions, setTerminalOptions] = useState<any[]>([]);
 
-    const [leads, setLeads] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [search, setSearch] = useState("");
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
     const [activeTab, setActiveTab] = useState("all");
-    const [stats, setStats] = useState({ total: 0, hot: 0, today: 0, fresh: 0 });
+    const [stats, setStats] = useState<any>({ total: 0, hot: 0, today: 0, fresh: 0, pipeline: {} });
+    const [stageDensity, setStageDensity] = useState<{ totalLeads: number; density: { stage: string; count: number }[] }>({ totalLeads: 0, density: [] });
     const [selectedLead, setSelectedLead] = useState<any | null>(null);
     const [sheetVisible, setSheetVisible] = useState(false);
     const [filterVisible, setFilterVisible] = useState(false);
@@ -741,6 +733,89 @@ export default function LeadsScreen() {
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1 });
     const [advFilters, setAdvFilters] = useState<any>({});
     const [liveScores, setLiveScores] = useState<any>({});
+
+    const {
+        items: leads,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        hasMore,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadLeads,
+    } = usePaginatedSearch<any, { activeTab: string; sortBy: string; sortOrder: number; advFilters: any }>({
+        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, advFilters: {} },
+        limit: 20,
+        debounceMs: 350,
+        fetcher: async (params, opts) => {
+            const [res, densityRes] = await Promise.all([
+                getLeads(params, opts),
+                params.page === "1" && typeof getStageDensity === "function"
+                    ? getStageDensity("lead").catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            if (densityRes?.success && Array.isArray(densityRes?.density)) {
+                setStageDensity({
+                    totalLeads: Number(densityRes.totalLeads || 0),
+                    density: densityRes.density,
+                });
+            }
+            return res;
+        },
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const params: any = {
+                view: 'compact',
+                page: String(pg),
+                limit: String(lim),
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
+                ...(f.advFilters || {}),
+            };
+            if (q) params.search = q;
+
+            if (f.activeTab !== "all") {
+                if (/^[0-9a-fA-F]{24}$/.test(f.activeTab)) {
+                    params.stage = f.activeTab;
+                } else {
+                    params.status = f.activeTab;
+                }
+            } else if (f.advFilters?.status) {
+                params.status = f.advFilters.status;
+            }
+
+            if (f.advFilters?.stage) params.stage = f.advFilters.stage;
+            if (f.advFilters?.category) { params.propertyType = f.advFilters.category; delete params.category; }
+            if (f.advFilters?.subCategory) { params.subType = f.advFilters.subCategory; delete params.subCategory; }
+            if (f.advFilters?.size) { params.unitType = f.advFilters.size; delete params.size; }
+            return params;
+        },
+        onResponse: (res, meta) => {
+            if (meta.page === 1 && res?.stats) {
+                setStats(res.stats);
+            }
+        },
+        onError: (err) => {
+            console.warn("FetchLeads Error:", err?.message || err);
+        },
+    });
+
+    const didMountFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountFiltersRef.current) {
+            didMountFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({
+            activeTab,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+            advFilters,
+        });
+    }, [activeTab, sortConfig, advFilters, setHookFilters]);
 
     const activeRowRef = useRef<any>(null);
 
@@ -907,56 +982,8 @@ export default function LeadsScreen() {
         }
     };
 
-    const fetchLeads = async (pageNum = 1, shouldAppend = false, isRefresh = false) => {
-        if (isRefresh) setRefreshing(true); else if (!shouldAppend) setLoading(true);
-        try {
-            const limit = 20;
-            const params: any = { view: 'compact', page: String(pageNum), limit: String(limit), sortBy: sortConfig.by, sortOrder: String(sortConfig.order), ...advFilters };
-            if (search) params.search = search;
-            
-            // Sync with Web CRM logic: activeTab is the Status ID or Value
-            if (activeTab !== "all") {
-                if (/^[0-9a-fA-F]{24}$/.test(activeTab)) {
-                    // It's an ObjectId — pipeline stages in backend are primarily queried via 'stage' field
-                    params.stage = activeTab;
-                } else {
-                    // It's a keyword (e.g. 'incoming', 'prospect') — backend maps these via 'status' param
-                    params.status = activeTab;
-                }
-            } else if (advFilters.status) {
-                params.status = advFilters.status;
-            }
-            
-            if (advFilters.stage) params.stage = advFilters.stage;
-            
-            // Map frontend array filters to backend expected parameter names
-            if (advFilters.category) { params.propertyType = advFilters.category; delete params.category; }
-            if (advFilters.subCategory) { params.subType = advFilters.subCategory; delete params.subCategory; }
-            if (advFilters.size) { params.unitType = advFilters.size; delete params.size; }
-
-            const res = await getLeads(params);
-            const newLeads = extractList(res);
-            
-            if (pageNum === 1 && res?.stats) setStats(res.stats);
-            
-            setLeads(prev => shouldAppend ? [...prev, ...newLeads] : newLeads);
-            setHasMore(newLeads.length > 0 && newLeads.length === limit);
-            setPage(pageNum);
-            
-            if (newLeads.length > 0) {
-                // No longer fetching redundant live scores; using lead.leadScore directly from database.
-            }
-        } catch (err: any) { 
-            console.warn("FetchLeads Error:", err?.message || err); 
-        } finally { 
-            setLoading(false); 
-            setRefreshing(false); 
-        }
-    };
-
-    useEffect(() => { fetchLeads(1, false); }, [search, activeTab, sortConfig, advFilters]);
-
-    const onRefresh = () => fetchLeads(1, false, true);
+    const reloadLeadsRef = useRef(reloadLeads);
+    reloadLeadsRef.current = reloadLeads;
 
     // Global Sync Listener
     useEffect(() => {
@@ -965,7 +992,7 @@ export default function LeadsScreen() {
         
         const handleSync = (detail: any) => {
             console.log("[LeadsList] Sync event received, refreshing list:", detail);
-            fetchLeads(1, false); 
+            reloadLeadsRef.current(1);
         };
 
         const subs = [
@@ -977,8 +1004,6 @@ export default function LeadsScreen() {
             subs.forEach(s => s.remove());
         };
     }, []);
-
-    const loadMore = () => { if (!loading && hasMore) fetchLeads(page + 1, true); };
 
     const getStageIcon = (label: string) => {
         const l = label.toLowerCase();
@@ -993,6 +1018,63 @@ export default function LeadsScreen() {
     const activeFilterCount = Object.keys(advFilters).filter((k) =>
         Array.isArray(advFilters[k]) ? advFilters[k].length > 0 : Boolean(advFilters[k])
     ).length;
+
+    const getLiveStageMetrics = useCallback((label: string) => {
+        const lower = String(label || "").trim().toLowerCase();
+        const densityList = stageDensity?.density || [];
+        const pipeline = stats?.pipeline || {};
+        const totalRecords = stageDensity?.totalLeads || stats?.total || 0;
+
+        const sumDensity = (names: string[]) => {
+            if (!densityList.length) return null;
+            const targets = new Set(names.map((n) => n.toLowerCase()));
+            let sum = 0;
+            let matched = false;
+            densityList.forEach((d: any) => {
+                if (targets.has(String(d?.stage || "").trim().toLowerCase())) {
+                    sum += Number(d?.count || 0);
+                    matched = true;
+                }
+            });
+            return matched ? sum : null;
+        };
+
+        let count = 0;
+        if (lower === "all") {
+            count = totalRecords;
+        } else if (lower.includes("incoming") || lower === "new" || lower === "open") {
+            const dCount = sumDensity(["Incoming", "New", "Open"]);
+            count = dCount !== null ? dCount : Number(pipeline.incoming || 0);
+        } else if (lower.includes("prospect")) {
+            const dCount = sumDensity(["Prospect"]);
+            count = dCount !== null ? dCount : Number(pipeline.prospect || 0);
+        } else if (lower.includes("opportunity")) {
+            const dCount = sumDensity(["Opportunity"]);
+            count = dCount !== null ? dCount : Number(pipeline.opportunity || 0);
+        } else if (lower.includes("negotiation")) {
+            const dCount = sumDensity(["Negotiation"]);
+            count = dCount !== null ? dCount : Number(pipeline.negotiation || 0);
+        } else if (lower.includes("won")) {
+            const dCount = sumDensity(["Closed Won", "Closed (Won)", "Won"]);
+            count = dCount !== null ? dCount : Number(pipeline.won || 0);
+        } else if (lower.includes("lost")) {
+            const dCount = sumDensity(["Closed Lost", "Closed (Lost)", "Lost"]);
+            count = dCount !== null ? dCount : Number(pipeline.lost || 0);
+        } else if (lower.includes("unqualified") || lower.includes("cancelled")) {
+            const dCount = sumDensity(["Unqualified", "Cancelled"]);
+            count = dCount !== null ? dCount : 0;
+        } else if (lower.includes("closed")) {
+            const dCount = sumDensity(["Closed Won", "Closed (Won)", "Won", "Closed", "Unqualified", "Cancelled", "Closed Lost", "Closed (Lost)", "Lost"]);
+            count = dCount !== null ? dCount : Number(pipeline.won || 0) + Number(pipeline.lost || 0);
+        } else {
+            const exact = sumDensity([label]);
+            count = exact !== null ? exact : 0;
+        }
+
+        const denom = totalRecords > 0 ? totalRecords : 0;
+        const pct = denom > 0 ? Math.round((count / denom) * 100) : 0;
+        return { count, pct };
+    }, [stageDensity, stats]);
 
     const renderTabs = () => (
         <View style={styles.heroStageBox}>
@@ -1011,7 +1093,8 @@ export default function LeadsScreen() {
                     const arrowBg = isActive ? stageAccent : "rgba(255, 255, 255, 0.13)";
                     const iconColor = isActive ? "#FFFFFF" : stageAccent;
                     const labelColor = isActive ? "#FFFFFF" : "#E2E8F0";
-                    const stepHeight = 36 + Math.min(idx, 5) * 2;
+                    const { count: stageCount, pct: stagePct } = getLiveStageMetrics(tab.label);
+                    const stepHeight = 42 + Math.min(idx, 5) * 2;
                     const halfHeight = stepHeight / 2;
 
                     return (
@@ -1023,7 +1106,6 @@ export default function LeadsScreen() {
                             onPress={() => {
                                 Vibration.vibrate(10);
                                 setActiveTab(tab.id);
-                                setPage(1);
                             }}
                             style={[
                                 styles.stageArrowTouchable,
@@ -1058,7 +1140,7 @@ export default function LeadsScreen() {
                                 <View style={styles.stageArrowTopLine}>
                                     <Ionicons
                                         name={getStageIcon(tab.label) as any}
-                                        size={12}
+                                        size={11}
                                         color={iconColor}
                                     />
                                     <Text
@@ -1074,6 +1156,26 @@ export default function LeadsScreen() {
                                         {tab.label}
                                     </Text>
                                     {isActive && <View style={styles.stageActiveDot} />}
+                                </View>
+                                <View style={styles.stageArrowMetricsLine}>
+                                    <Text
+                                        style={[
+                                            styles.stageArrowCount,
+                                            { color: isActive ? "#FFFFFF" : stageAccent },
+                                        ]}
+                                        numberOfLines={1}
+                                    >
+                                        {stageCount}
+                                    </Text>
+                                    <Text
+                                        style={[
+                                            styles.stageArrowPct,
+                                            { color: isActive ? "rgba(255,255,255,0.85)" : "#94A3B8" },
+                                        ]}
+                                        numberOfLines={1}
+                                    >
+                                        {stagePct}%
+                                    </Text>
                                 </View>
                             </View>
                             <View
@@ -1137,12 +1239,6 @@ export default function LeadsScreen() {
                     </View>
                 </View>
 
-                <View style={styles.kpiRow}>
-                    <KPIItem label="Hot" value={stats.hot} color="#F87171" icon="flame" theme={theme} />
-                    <KPIItem label="Today" value={stats.today} color="#34D399" icon="calendar" theme={theme} />
-                    <KPIItem label="Fresh" value={stats.fresh} color="#A78BFA" icon="leaf" theme={theme} />
-                </View>
-
                 <View style={styles.searchBar}>
                     <Ionicons name="search" size={17} color="#94A3B8" />
                     <TextInput
@@ -1152,6 +1248,9 @@ export default function LeadsScreen() {
                         value={search}
                         onChangeText={setSearch}
                     />
+                    {(searching || (loading && leads.length > 0)) && (
+                        <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                    )}
                     {search.length > 0 && (
                         <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                             <Ionicons name="close-circle" size={17} color="#94A3B8" />
@@ -1210,10 +1309,19 @@ export default function LeadsScreen() {
                 }}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
                 contentContainerStyle={{ paddingTop: 12, paddingHorizontal: 10, paddingBottom: 110 }}
-                ListEmptyComponent={Boolean(!loading) ? <View style={styles.empty}><Ionicons name="person-outline" size={64} color={theme.textMuted} /><Text style={[styles.emptyText, { color: theme.textMuted }]}>No leads found matching criteria.</Text></View> : null}
+                ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color="#2563EB" style={{ marginVertical: 16 }} /> : null}
+                ListEmptyComponent={
+                    loading ? (
+                        <View style={styles.empty}>
+                            <ActivityIndicator size="large" color="#2563EB" />
+                            <Text style={[styles.emptyText, { color: theme.textMuted }]}>Loading leads...</Text>
+                        </View>
+                    ) : (
+                        <View style={styles.empty}><Ionicons name="person-outline" size={64} color={theme.textMuted} /><Text style={[styles.emptyText, { color: theme.textMuted }]}>No leads found matching criteria.</Text></View>
+                    )
+                }
             />
-            {!!loading && <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(255,255,255,0.4)', justifyContent: 'center', alignItems: 'center', zIndex: 9999 }]}><ActivityIndicator size="large" color={theme.primary} /></View>}
-            <ActionSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} lead={selectedLead} onUpdate={() => fetchLeads(1, false)} users={users} onMatch={handleRunMatch} />
+            <ActionSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} lead={selectedLead} onUpdate={() => reloadLeads(1)} users={users} onMatch={handleRunMatch} />
             <AdvancedFilterModal visible={filterVisible} onClose={() => setFilterVisible(false)} filters={advFilters} setFilters={setAdvFilters} users={users} projects={projects} />
             <Modal visible={closedSheetVisible} transparent animationType="slide">
                 <Pressable style={styles.modalOverlay} onPress={() => setClosedSheetVisible(false)}>
@@ -1227,7 +1335,6 @@ export default function LeadsScreen() {
                                     style={[styles.dropdownItem, { backgroundColor: activeTab === opt.id ? theme.primary + '15' : theme.background }]}
                                     onPress={() => {
                                         setActiveTab(opt.id);
-                                        setPage(1);
                                         setClosedSheetVisible(false);
                                     }}
                                 >
@@ -1587,16 +1694,6 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(255, 255, 255, 0.10)',
         alignItems: 'center', justifyContent: 'center',
     },
-    kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
-    kpiItem: {
-        flex: 1, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12,
-        borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.14)',
-        backgroundColor: 'rgba(255, 255, 255, 0.08)',
-        flexDirection: 'row', alignItems: 'center', gap: 8
-    },
-    kpiIcon: { width: 28, height: 28, borderRadius: 9, justifyContent: 'center', alignItems: 'center' },
-    kpiValue: { fontSize: 15, fontWeight: '800', color: '#FFFFFF' },
-    kpiLabel: { fontSize: 9.5, fontWeight: '700', color: '#CBD5E1', textTransform: 'uppercase' },
     searchBar: {
         height: 42, borderRadius: 12, borderWidth: 1,
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
@@ -1654,7 +1751,22 @@ const styles = StyleSheet.create({
         gap: 5,
     },
     stageArrowLabel: {
+        fontSize: 11,
+    },
+    stageArrowMetricsLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 6,
+        marginTop: 1,
+    },
+    stageArrowCount: {
         fontSize: 11.5,
+        fontWeight: '900',
+    },
+    stageArrowPct: {
+        fontSize: 9.5,
+        fontWeight: '700',
     },
     stageActiveDot: {
         width: 5,
@@ -1673,20 +1785,20 @@ const styles = StyleSheet.create({
     },
     tabItem: { paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center', borderBottomWidth: 3, borderBottomColor: 'transparent', marginRight: 10 },
     tabText: { fontSize: 11, fontWeight: '800' },
-    card: { padding: 14, borderRadius: 16, borderWidth: 1, marginBottom: 6, overflow: 'hidden' },
+    card: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16, borderWidth: 1, marginBottom: 6, overflow: 'hidden' },
     cardInner: { flexDirection: 'row', alignItems: 'flex-start' },
-    leftScoreCol: { alignItems: 'center', width: 54, gap: 6, paddingTop: 2 },
-    cardContent: { flex: 1, marginLeft: 11 },
-    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
-    cardName: { fontSize: 15.5, fontWeight: '800', flex: 1, letterSpacing: -0.2 },
-    moreBtn: { padding: 4 },
-    metaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginBottom: 7 },
-    requirementRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 9 },
-    sizeBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
+    leftScoreCol: { alignItems: 'center', width: 50, gap: 4, paddingTop: 0 },
+    cardContent: { flex: 1, marginLeft: 10 },
+    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 },
+    cardName: { fontSize: 15, fontWeight: '800', flex: 1, letterSpacing: -0.2 },
+    moreBtn: { padding: 2 },
+    metaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 },
+    requirementRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 0 },
+    sizeBadge: { paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 6 },
     sizeText: { fontSize: 10, fontWeight: '800' },
     footerRow: {
         flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-        paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, borderWidth: 1,
+        marginTop: 7, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 9, borderWidth: 1,
     },
     ownerText: { fontSize: 10.5 },
     timeText: { fontSize: 10, fontWeight: '600', color: '#64748B' },

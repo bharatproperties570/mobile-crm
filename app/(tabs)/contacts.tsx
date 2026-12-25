@@ -38,6 +38,7 @@ import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import FilterModal, { FilterField } from "@/components/FilterModal";
 import { useAuth } from "@/context/AuthContext";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 const CONTACT_FILTER_FIELDS: FilterField[] = [
     { key: "source", label: "Source", type: "lookup", lookupType: "Source" },
@@ -345,13 +346,7 @@ export default function ContactsScreen() {
     const router = useRouter();
     const { isAuthenticated } = useAuth();
     const { users } = useUsers();
-    const [contacts, setContacts] = useState<Contact[]>([]);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
     const [activeFilter, setActiveFilter] = useState("all");
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [filters, setFilters] = useState<any>({});
     const [sortVisible, setSortVisible] = useState(false);
@@ -361,6 +356,70 @@ export default function ContactsScreen() {
         order: -1,
         icon: "time-outline",
     });
+    const lastFocusRefreshRef = useRef<number>(0);
+
+    const {
+        items: contacts,
+        setItems: setContacts,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        total: totalContactsCount,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadContacts,
+    } = usePaginatedSearch<Contact, { activeFilter: string; sortBy: string; sortOrder: number; filters: any }>({
+        initialFilters: { activeFilter: "all", sortBy: "createdAt", sortOrder: -1, filters: {} },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@contacts_list_default_v1",
+        enabled: isAuthenticated,
+        isDefaultFilterFn: (f) =>
+            f.activeFilter === "all" &&
+            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+        fetcher: (params, opts) => getContacts(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const params: Record<string, any> = {
+                page: String(pg),
+                limit: String(lim),
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
+            };
+            if (q) params.search = q;
+            if (f.activeFilter === "business") params.type = "business";
+            else if (f.activeFilter === "individual") params.type = "individual";
+            if (f.filters) {
+                Object.entries(f.filters).forEach(([k, v]) => {
+                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(",");
+                    else if (v) params[k] = v;
+                });
+            }
+            return params;
+        },
+        onResponse: (_res, meta) => {
+            if (meta.page === 1 && !meta.isSearch) {
+                lastFocusRefreshRef.current = Date.now();
+            }
+        },
+    });
+
+    const didMountContactsFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountContactsFiltersRef.current) {
+            didMountContactsFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({
+            activeFilter,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+            filters,
+        });
+    }, [activeFilter, sortConfig, filters, setHookFilters]);
 
     const activeRowRef = useRef<any>(null);
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
@@ -401,106 +460,23 @@ export default function ContactsScreen() {
         });
     };
 
-    const fetchContacts = useCallback(
-        async (pageNum = 1, shouldAppend = false) => {
-            if (!isAuthenticated) {
-                setLoading(false);
-                setRefreshing(false);
-                return;
-            }
-            setLoading(true);
-            const cacheKey = `@contacts_list_p${pageNum}`;
-
-            if (pageNum === 1 && !shouldAppend) {
-                try {
-                    const cached = await AsyncStorage.getItem(cacheKey);
-                    if (cached) {
-                        const parsed = JSON.parse(cached);
-                        setContacts(parsed);
-                        setLoading(false);
-                    }
-                } catch (e) {
-                    console.error("Cache read error:", e);
-                }
-            }
-
-            const result = await safeApiCall<Contact>(() =>
-                getContacts({
-                    page: String(pageNum),
-                    limit: "20",
-                    sortBy: sortConfig.by,
-                    sortOrder: String(sortConfig.order),
-                })
-            );
-
-            if (!result.error && result.data) {
-                const newContacts = extractList(result.data);
-
-                setContacts((prev) => {
-                    const combined = shouldAppend ? [...prev, ...newContacts] : newContacts;
-                    const seen = new Set();
-                    const unique = combined.filter((c: any) => {
-                        const cid = c?._id || c?.id;
-                        if (!cid || seen.has(cid)) return false;
-                        seen.add(cid);
-                        return true;
-                    });
-                    if (pageNum === 1 && !shouldAppend) {
-                        AsyncStorage.setItem(cacheKey, JSON.stringify(unique)).catch(console.error);
-                    }
-                    return unique;
-                });
-
-                setHasMore(pageNum * 20 < (result.total || 0));
-                setPage(pageNum);
-            }
-            setLoading(false);
-            setRefreshing(false);
-        },
-        [isAuthenticated, sortConfig.by, sortConfig.order]
-    );
-
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchContacts(1, false);
-    }, [fetchContacts]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchContacts(page + 1, true);
-        }
-    }, [loading, hasMore, page, fetchContacts]);
-
     useFocusEffect(
         useCallback(() => {
-            fetchContacts(1, false);
-        }, [fetchContacts, sortConfig])
+            const now = Date.now();
+            if (isAuthenticated && lastFocusRefreshRef.current > 0 && now - lastFocusRefreshRef.current > 120000) {
+                reloadContacts(1);
+            }
+        }, [isAuthenticated, reloadContacts])
     );
 
+    // Server-driven contacts list; group into A-Z sections without redundant client-side search .filter()
     const sections = useMemo(() => {
-        const q = search.toLowerCase();
-        const filtered = contacts.filter((c) => {
-            const name = contactFullName(c).toLowerCase();
-            const phone = contactPhone(c);
-            const email = contactEmail(c).toLowerCase();
-            const comp = (c.company || "").toLowerCase();
-            const tags = (c.tags || []).join(" ").toLowerCase();
-
-            const matchesSearch =
-                name.includes(q) || phone.includes(q) || email.includes(q) || comp.includes(q) || tags.includes(q);
-            if (!matchesSearch) return false;
-
-            if (activeFilter === "business" && !(c.company && c.company.trim().length > 0)) return false;
-            if (activeFilter === "individual" && c.company && c.company.trim().length > 0) return false;
-
-            if (filters.stage?.length > 0 && !filters.stage.includes(c.stage)) return false;
-            if (filters.source?.length > 0 && !filters.source.includes(c.source)) return false;
-
-            return true;
-        });
-
+        const seen = new Set<string>();
         const groups: Record<string, Contact[]> = {};
-        filtered.forEach((c) => {
+        contacts.forEach((c) => {
+            const cid = c?._id || (c as any)?.id;
+            if (!cid || seen.has(cid)) return;
+            seen.add(cid);
             const firstLetter = contactFullName(c)[0]?.toUpperCase() || "#";
             const key = /[A-Z]/.test(firstLetter) ? firstLetter : "#";
             if (!groups[key]) groups[key] = [];
@@ -513,7 +489,7 @@ export default function ContactsScreen() {
                 title: key,
                 data: groups[key].sort((a, b) => contactFullName(a).localeCompare(contactFullName(b))),
             }));
-    }, [contacts, search, activeFilter, filters]);
+    }, [contacts]);
 
     const filteredCount = useMemo(
         () => sections.reduce((sum, sec) => sum + sec.data.length, 0),
@@ -579,7 +555,7 @@ export default function ContactsScreen() {
                                     <Text style={styles.whiteCountBadgeText}>{filteredCount}</Text>
                                 </View>
                             </View>
-                            <Text style={styles.headerCount}>{contacts.length} CRM Relationships</Text>
+                            <Text style={styles.headerCount}>{totalContactsCount || contacts.length} CRM Relationships</Text>
                         </View>
 
                         <View style={styles.headerRightBtns}>
@@ -625,6 +601,9 @@ export default function ContactsScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
+                        {(searching || (loading && contacts.length > 0)) && (
+                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
@@ -683,7 +662,7 @@ export default function ContactsScreen() {
 
             {/* Body List */}
             <View style={{ flex: 1 }}>
-                {loading && page === 1 && contacts.length === 0 ? (
+                {loading && contacts.length === 0 ? (
                     <ActivityIndicator color="#2563EB" size="large" style={{ marginTop: 80 }} />
                 ) : (
                     <SectionList
@@ -752,7 +731,7 @@ export default function ContactsScreen() {
                             });
                         }}
                         ListFooterComponent={
-                            loading && page > 1 ? (
+                            loadingMore ? (
                                 <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} />
                             ) : null
                         }

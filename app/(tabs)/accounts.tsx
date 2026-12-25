@@ -1,15 +1,16 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
+    View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput,
     RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
-import { safeApiCall } from "@/services/api.helpers";
+import { getBookings } from "@/services/bookings.service";
 import { shareContent } from "@/utils/share";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void }) {
     const { theme } = useTheme();
@@ -44,15 +45,65 @@ export default function AccountsScreen() {
     const router = useRouter();
     const { theme, isDarkMode } = useTheme();
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
-    const [transactions, setTransactions] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
     // Action Hub State
     const [selectedItem, setSelectedItem] = useState<any>(null);
     const [hubVisible, setHubVisible] = useState(false);
     const slideAnim = useRef(new Animated.Value(350)).current;
+
+    const mapBookingsToLedger = useCallback((bookings: any[]) => {
+        return (bookings || []).flatMap((b: any) => {
+            const partyName = b.customer?.buyer?.name || b.lead?.name || "General Client";
+            const ref = b.applicationNo || b.id || "Booking";
+            const realTx = Array.isArray(b.transactions) && b.transactions.length > 0
+                ? b.transactions.map((t: any, idx: number) => ({
+                    _id: `${b._id}_tx_${t._id || idx}`,
+                    bookingId: b._id,
+                    paymentId: t._id,
+                    clientName: partyName,
+                    reference: `${ref} • ${t.paymentMode || 'Payment'}`,
+                    date: t.paidDate || t.date || b.bookingDate || b.dealDate,
+                    amount: Number(t.amount || 0),
+                    type: 'Credit',
+                    status: t.status || t.paymentMode || 'Paid',
+                }))
+                : [
+                    b.tokenAmount ? { _id: b._id + '_token', bookingId: b._id, clientName: partyName, reference: `${ref} • Token`, date: b.bookingDate || b.dealDate, amount: Number(b.tokenAmount), type: 'Credit', status: 'Token' } : null,
+                    b.agreementAmount ? { _id: b._id + '_aggr', bookingId: b._id, clientName: partyName, reference: `${ref} • Agreement`, date: b.agreementDate || b.bookingDate, amount: Number(b.agreementAmount), type: 'Credit', status: 'Agreement' } : null
+                ].filter(Boolean);
+            return realTx;
+        }).filter((row: any) => row && row.amount > 0);
+    }, []);
+
+    const {
+        items: transactions,
+        search,
+        setSearch,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+    } = usePaginatedSearch<any>({
+        limit: 25,
+        debounceMs: 350,
+        cacheKey: "@cache_accounts_ledger_default_v1",
+        fetcher: (params, opts) => getBookings(params, opts),
+        buildParams: ({ search: q, page: pg, limit: lim }) => ({
+            page: String(pg),
+            limit: String(lim),
+            ...(q ? { search: q } : {}),
+        }),
+        extractItems: (res) => {
+            const bookings = res?.records || res?.data || (Array.isArray(res) ? res : []);
+            return mapBookingsToLedger(bookings);
+        },
+        onResponse: () => {
+            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
+        },
+    });
 
     const openHub = (item: any) => {
         setSelectedItem(item);
@@ -76,41 +127,6 @@ export default function AccountsScreen() {
         });
     };
 
-    const fetchLedger = useCallback(async () => {
-        const result = await safeApiCall<any>(() => api.get("/bookings"));
-        if (!result.error) {
-            const data = result.data as any;
-            const bookings = data?.records || data?.data || (Array.isArray(data) ? data : []);
-            const lines = bookings.flatMap((b: any) => {
-                const partyName = b.customer?.buyer?.name || b.lead?.name || "General Client";
-                const ref = b.applicationNo || b.id || "Booking";
-                const realTx = Array.isArray(b.transactions) && b.transactions.length > 0
-                    ? b.transactions.map((t: any, idx: number) => ({
-                        _id: `${b._id}_tx_${t._id || idx}`,
-                        bookingId: b._id,
-                        paymentId: t._id,
-                        clientName: partyName,
-                        reference: `${ref} • ${t.paymentMode || 'Payment'}`,
-                        date: t.paidDate || t.date || b.bookingDate || b.dealDate,
-                        amount: Number(t.amount || 0),
-                        type: 'Credit',
-                        status: t.status || t.paymentMode || 'Paid',
-                    }))
-                    : [
-                        b.tokenAmount ? { _id: b._id + '_token', bookingId: b._id, clientName: partyName, reference: `${ref} • Token`, date: b.bookingDate || b.dealDate, amount: Number(b.tokenAmount), type: 'Credit', status: 'Token' } : null,
-                        b.agreementAmount ? { _id: b._id + '_aggr', bookingId: b._id, clientName: partyName, reference: `${ref} • Agreement`, date: b.agreementDate || b.bookingDate, amount: Number(b.agreementAmount), type: 'Credit', status: 'Agreement' } : null
-                    ].filter(Boolean);
-                return realTx;
-            }).filter((row: any) => row && row.amount > 0);
-            setTransactions(lines);
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, []);
-
-    useEffect(() => { fetchLedger(); }, []);
-
     const totalIn = transactions.reduce((acc, curr) => acc + (curr.amount || 0), 0);
 
     return (
@@ -125,9 +141,26 @@ export default function AccountsScreen() {
                     <Ionicons name="wallet-outline" size={32} color="#fff" />
                     <View style={styles.glowEffect} />
                 </View>
+
+                <View style={[styles.searchBox, { backgroundColor: isDark ? "rgba(255,255,255,0.06)" : "#F8FAFC", borderColor: theme.border }]}>
+                    <Ionicons name="search" size={16} color={theme.textLight} />
+                    <TextInput
+                        style={[styles.searchInput, { color: theme.text }]}
+                        placeholder="Search client, booking ID, reference..."
+                        placeholderTextColor={theme.textLight}
+                        value={search}
+                        onChangeText={setSearch}
+                    />
+                    {searching && <ActivityIndicator size="small" color={theme.primary} style={{ marginRight: 6 }} />}
+                    {search.length > 0 && (
+                        <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
+                            <Ionicons name="close-circle" size={16} color={theme.textLight} />
+                        </TouchableOpacity>
+                    )}
+                </View>
             </View>
 
-            {loading ? (
+            {loading && transactions.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
             ) : (
                 <Animated.FlatList
@@ -141,7 +174,10 @@ export default function AccountsScreen() {
                         />
                     )}
                     contentContainerStyle={styles.list}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchLedger(); }} tintColor={theme.primary} />}
+                    onEndReached={loadMore}
+                    onEndReachedThreshold={0.5}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={theme.primary} style={{ marginVertical: 16 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
                     ListEmptyComponent={
                         <View style={styles.empty}>
                             <Ionicons name="receipt-outline" size={60} color={theme.border} />
@@ -268,6 +304,8 @@ const styles = StyleSheet.create({
     header: { padding: 20, paddingTop: 56, borderBottomLeftRadius: 30, borderBottomRightRadius: 30, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 15, elevation: 5 },
     title: { fontSize: 24, fontWeight: "800", marginBottom: 20 },
     summaryCard: { borderRadius: 24, padding: 24, flexDirection: "row", justifyContent: "space-between", alignItems: "center", position: 'relative', overflow: 'hidden' },
+    searchBox: { flexDirection: "row", alignItems: "center", borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, height: 42, marginTop: 14 },
+    searchInput: { flex: 1, marginLeft: 8, fontSize: 14, fontWeight: "600" },
     sumLabel: { color: "rgba(255,255,255,0.7)", fontSize: 13, fontWeight: "700", textTransform: "uppercase", letterSpacing: 1 },
     sumValue: { color: "#fff", fontSize: 28, fontWeight: "800", marginTop: 4 },
     glowEffect: { position: 'absolute', top: -50, right: -50, width: 150, height: 150, borderRadius: 75, backgroundColor: 'rgba(255,255,255,0.1)' },

@@ -20,6 +20,7 @@ import FilterModal, { FilterField } from "@/components/FilterModal";
 import { getCompanyGroups, CompanyGroup, bulkAssignCompanies, createCompanyGroup, deleteCompanyGroup } from "@/services/companyGroups.service";
 import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 const COMPANY_FILTER_FIELDS: FilterField[] = [
     { key: "relationshipType", label: "Relationship Type", type: "lookup", lookupType: "RelationshipType" },
@@ -256,12 +257,6 @@ export default function CompaniesScreen() {
     const { theme, isDarkMode } = useTheme();
     const isDark = isDarkMode;
     const router = useRouter();
-    const [companies, setCompanies] = useState<Company[]>([]);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [filters, setFilters] = useState<any>({});
     const [activeTab, setActiveTab] = useState<'all' | 'verified' | 'partners' | 'developers'>('all');
@@ -270,6 +265,70 @@ export default function CompaniesScreen() {
 
     const activeRowRef = useRef<any>(null);
     const lastFetchTime = useRef<number>(0);
+
+    const {
+        items: companies,
+        setItems: setCompanies,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadCompanies,
+    } = usePaginatedSearch<Company, { activeTab: string; sortBy: string; sortOrder: number; filters: any }>({
+        initialFilters: { activeTab: 'all', sortBy: 'createdAt', sortOrder: -1, filters: {} },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@cache_companies_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            f.activeTab === 'all' &&
+            f.sortBy === 'createdAt' &&
+            f.sortOrder === -1 &&
+            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+        fetcher: (params, opts) => getCompanies(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const params: Record<string, any> = {
+                page: String(pg),
+                limit: String(lim),
+                view: 'compact',
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
+            };
+            if (q) params.search = q;
+            if (f.activeTab === 'verified') params.isVerifiedBroker = 'true';
+            else if (f.activeTab !== 'all') params.tab = f.activeTab;
+            if (f.filters) {
+                Object.entries(f.filters).forEach(([k, v]) => {
+                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(',');
+                    else if (v !== undefined && v !== null && v !== '') params[k] = v;
+                });
+            }
+            return params;
+        },
+        onResponse: (_res, meta) => {
+            if (meta.page === 1 && !meta.isSearch) {
+                lastFetchTime.current = Date.now();
+            }
+        },
+    });
+
+    const didMountCompanyFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountCompanyFiltersRef.current) {
+            didMountCompanyFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({
+            activeTab,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+            filters,
+        });
+    }, [activeTab, sortConfig, filters, setHookFilters]);
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
         if (activeRowRef.current && activeRowRef.current !== rowRef) {
             activeRowRef.current.close();
@@ -397,109 +456,38 @@ export default function CompaniesScreen() {
         });
     };
 
-    const fetchCompanies = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        // 1. Instant Cache Load (only on first page, non-append load)
-        if (pageNum === 1 && !shouldAppend && companies.length === 0) {
-            try {
-                const cached = await AsyncStorage.getItem("@cache_companies_list");
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        setCompanies(parsed);
-                        setLoading(false); // Show cached data instantly
-                    }
-                }
-            } catch (e) { console.warn("[Companies] Cache read failed", e); }
-        }
-
-        if (companies.length === 0) setLoading(true);
-
-        const result = await safeApiCall<any>(() => getCompanies({ 
-            page: String(pageNum), 
-            limit: "20",           // 🚀 SENIOR: Reduced from 50→20
-            view: 'compact',       // 🚀 SENIOR: Skips 46 address populate paths
-            sortBy: sortConfig.by,
-            sortOrder: String(sortConfig.order)
-        }));
-
-        if (!result.error && result.data) {
-            const newRecords = extractList(result.data);
-            
-            setCompanies(prev => {
-                const combined = shouldAppend ? [...prev, ...newRecords] : newRecords;
-                const seen = new Set();
-                const filtered = combined.filter((c: any) => {
-                    const id = c?._id || c?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-
-                // 2. Update Cache (only for first page)
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem("@cache_companies_list", JSON.stringify(filtered.slice(0, 20))).catch(() => {});
-                    lastFetchTime.current = Date.now();
-                }
-
-                return filtered;
-            });
-            
-            setHasMore(newRecords.length === 20); // ✅ Synced with limit=20
-            setPage(pageNum);
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, [sortConfig.by, sortConfig.order, companies.length]);
+    const fetchCompanies = useCallback(() => {
+        reloadCompanies(1);
+    }, [reloadCompanies]);
 
     useFocusEffect(
         useCallback(() => {
             const now = Date.now();
-            // 🚀 Stale-while-revalidate: Only refetch if cache is stale (>2 min) or empty
-            if (companies.length === 0 || (now - lastFetchTime.current > 120000)) {
-                fetchCompanies(1, false);
+            if (lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+                reloadCompanies(1);
             }
-        }, [fetchCompanies, companies.length, sortConfig])
+        }, [reloadCompanies])
     );
 
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchCompanies(1, false);
-    }, [fetchCompanies]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchCompanies(page + 1, true);
-        }
-    }, [loading, hasMore, page, fetchCompanies]);
-
     const filtered = useMemo(() => {
-        const q = search.toLowerCase();
-        return companies.filter(c => {
-            // Search match
-            const matchesSearch = c.name.toLowerCase().includes(q) ||
-                (c.relationshipType || "").toLowerCase().includes(q) ||
-                lookupVal(c.industry).toLowerCase().includes(q);
-            if (!matchesSearch) return false;
+        const seen = new Set<string>();
+        return companies.filter((c: any) => {
+            const id = c?._id || c?.id;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
 
-            if (activeTab === 'verified' && !(c as any).isVerifiedBroker) return false;
+            if (activeTab === 'verified' && !c.isVerifiedBroker) return false;
             if (activeTab === 'partners') {
-                const t = (lookupVal((c as any).companyType) || lookupVal(c.relationshipType) || '').toLowerCase();
+                const t = (lookupVal(c.companyType) || lookupVal(c.relationshipType) || '').toLowerCase();
                 if (!t.includes('partner') && !t.includes('agent') && !t.includes('broker')) return false;
             }
             if (activeTab === 'developers') {
-                const t = (lookupVal((c as any).companyType) || lookupVal(c.relationshipType) || '').toLowerCase();
+                const t = (lookupVal(c.companyType) || lookupVal(c.relationshipType) || '').toLowerCase();
                 if (!t.includes('developer') && !t.includes('builder')) return false;
             }
-
-            // Filter matches
-            if (filters.relationshipType?.length > 0 && !filters.relationshipType.includes(c.relationshipType)) return false;
-            if (filters.industry?.length > 0 && !filters.industry.includes(c.industry)) return false;
-            if (filters.category?.length > 0 && !filters.category.includes(c.category)) return false;
-            if (filters.source?.length > 0 && !filters.source.includes(c.source)) return false;
-
             return true;
         });
-    }, [companies, search, filters, activeTab]);
+    }, [companies, activeTab]);
 
     const activeFilterCount = Object.keys(filters).filter((k) =>
         Array.isArray(filters[k]) ? filters[k].length > 0 : Boolean(filters[k])
@@ -573,6 +561,9 @@ export default function CompaniesScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
+                        {(searching || (loading && companies.length > 0)) && (
+                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
@@ -630,7 +621,7 @@ export default function CompaniesScreen() {
                 </View>
             </View>
 
-            {loading && page === 1 ? (
+            {loading && companies.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
             ) : (
                     <FlatList
@@ -667,7 +658,7 @@ export default function CompaniesScreen() {
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                        ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
                         ListEmptyComponent={
                             <View style={styles.empty}>
                                 <Ionicons name="business-outline" size={64} color={theme.border} />

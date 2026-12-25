@@ -22,8 +22,8 @@ export interface Company {
     createdAt?: string;
 }
 
-export const getCompanies = async (params?: Record<string, string>) => {
-    const res = await api.get("/companies", { params: { limit: "200", ...params } });
+export const getCompanies = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/companies", { params: { limit: "200", ...params }, signal: options?.signal });
     return res.data;
 };
 

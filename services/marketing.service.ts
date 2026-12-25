@@ -34,14 +34,22 @@ export const marketingService = {
   /**
    * Fetch Omnichannel Campaign Reports (Professional feature)
    */
-  getCampaignReports: async () => {
+  getCampaignReports: async (params: Record<string, any> = {}, options?: { signal?: AbortSignal }) => {
     try {
-      const { data } = await api.get("/marketing/campaign-runs");
+      const { data } = await api.get("/marketing/campaign-runs", { params, signal: options?.signal });
       return data;
     } catch (error) {
       console.error("[MARKETING SERVICE]: Failed to fetch campaign reports", error);
       return { success: false, data: [] };
     }
+  },
+
+  /**
+   * Fetch Campaigns Registry (with server search & pagination)
+   */
+  getCampaigns: async (params: Record<string, any> = {}, options?: { signal?: AbortSignal }) => {
+    const { data } = await api.get("/marketing/campaigns", { params, signal: options?.signal });
+    return data;
   },
 
   /**

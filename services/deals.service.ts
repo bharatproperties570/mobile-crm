@@ -82,8 +82,8 @@ export interface Deal {
     score?: number;
 }
 
-export const getDeals = async (params?: Record<string, string>) => {
-    const res = await api.get("/deals", { params });
+export const getDeals = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/deals", { params, signal: options?.signal });
     return res.data;
 };
 

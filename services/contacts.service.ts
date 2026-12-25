@@ -47,8 +47,8 @@ export function lookupVal(field: unknown): string {
     return String(field);
 }
 
-export const getContacts = async (params?: Record<string, string>) => {
-    const res = await api.get("/contacts", { params: { ...params } });
+export const getContacts = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/contacts", { params: { ...params }, signal: options?.signal });
     return res.data;
 };
 

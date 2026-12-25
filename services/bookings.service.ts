@@ -40,8 +40,8 @@ export interface Booking {
     createdAt?: string;
 }
 
-export const getBookings = async (params?: any) => {
-    const res = await api.get("/bookings", { params: { limit: "200", ...params } });
+export const getBookings = async (params?: any, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/bookings", { params: { limit: "200", ...params }, signal: options?.signal });
     return res.data;
 };
 

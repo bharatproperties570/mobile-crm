@@ -9,8 +9,9 @@ import { useTheme } from "@/context/ThemeContext";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
-import { closeBooking } from "@/services/bookings.service";
+import { closeBooking, getBookings } from "@/services/bookings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import * as Print from "expo-print";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
@@ -248,14 +249,9 @@ export default function BookingsScreen() {
     const accentBlue = isDark ? '#60A5FA' : '#2563EB';
 
     const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>('Deals');
-    const [bookings, setBookings] = useState<any[]>([]);
     const [stats, setStats] = useState<any>(null);
     const [facets, setFacets] = useState<any>(null);
     const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
-    const [search, setSearch] = useState("");
-    const [debouncedSearch, setDebouncedSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
 
     // Filter & Sort State (aligned with Web CRM Post-Sales Filters)
     const [activeFilters, setActiveFilters] = useState<BookingFilters>({ ...DEFAULT_BOOKING_FILTERS });
@@ -284,49 +280,71 @@ export default function BookingsScreen() {
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
+    const {
+        items: bookings,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefreshBookings,
+        reload: reloadBookings,
+    } = usePaginatedSearch<any, { activeFilters: BookingFilters; sortConfig: BookingSortConfig }>({
+        initialFilters: { activeFilters: { ...DEFAULT_BOOKING_FILTERS }, sortConfig: { ...DEFAULT_BOOKING_SORT } },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@cache_bookings_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            countActiveBookingFilters(f.activeFilters) === 0 &&
+            f.sortConfig.sortBy === DEFAULT_BOOKING_SORT.sortBy &&
+            f.sortConfig.sortOrder === DEFAULT_BOOKING_SORT.sortOrder,
+        fetcher: (params, opts) => getBookings(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => ({
+            ...buildBookingApiParams(f.activeFilters, f.sortConfig, q),
+            page: String(pg),
+            limit: String(lim),
+        }),
+        onResponse: (resData, meta) => {
+            if (resData?.facets) setFacets(resData.facets);
+            if (typeof resData?.totalCount === 'number') setServerTotalCount(resData.totalCount);
+            else if (meta.page === 1) setServerTotalCount(null);
+            Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
+        },
+        onError: (err) => {
+            console.error("Failed to fetch bookings data:", err);
+        },
+    });
+
+    const didMountBookingFiltersRef = useRef(false);
     useEffect(() => {
-        const timer = setTimeout(() => {
-            setDebouncedSearch(search.trim());
-        }, 300);
-        return () => clearTimeout(timer);
-    }, [search]);
+        if (!didMountBookingFiltersRef.current) {
+            didMountBookingFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({ activeFilters, sortConfig });
+    }, [activeFilters, sortConfig, setHookFilters]);
 
-    const fetchData = useCallback(async () => {
-        setLoading(true);
+    const fetchBookingStats = useCallback(async () => {
         try {
-            const apiParams = buildBookingApiParams(activeFilters, sortConfig, debouncedSearch);
-            const qs = Object.entries(apiParams)
-                .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
-                .join('&');
-
-            const result = await safeApiCallSingle<any>(() => api.get(`/bookings?${qs}`));
-            if (!result.error && result.data) {
-                const resData: any = result.data;
-                const rows = Array.isArray(resData)
-                    ? resData
-                    : (resData?.data || resData?.records || []);
-                setBookings(Array.isArray(rows) ? rows : []);
-                if (resData?.facets) setFacets(resData.facets);
-                if (typeof resData?.totalCount === 'number') setServerTotalCount(resData.totalCount);
-                else setServerTotalCount(null);
-            }
-
             const statsResult = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
             if (!statsResult.error && statsResult.data) {
                 const sData: any = statsResult.data;
                 setStats(sData?.data || sData);
             }
-
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
         } catch (e) {
-            console.error("Failed to fetch bookings data:", e);
-        } finally {
-            setLoading(false);
-            setRefreshing(false);
+            console.error("Failed to fetch booking stats:", e);
         }
-    }, [fadeAnim, activeFilters, sortConfig, debouncedSearch]);
+    }, []);
 
-    useEffect(() => { fetchData(); }, [fetchData]);
+    useEffect(() => { fetchBookingStats(); }, [fetchBookingStats]);
+
+    const fetchData = useCallback(() => {
+        reloadBookings(1);
+        fetchBookingStats();
+    }, [reloadBookings, fetchBookingStats]);
 
     const fetchLedger = async (bookingId: string) => {
         setLedgerLoading(true);
@@ -428,8 +446,8 @@ export default function BookingsScreen() {
     };
 
     const filtered = useMemo(
-        () => sortBookingsLocally(applyLocalBookingFilters(bookings, activeFilters, search), sortConfig),
-        [bookings, activeFilters, search, sortConfig]
+        () => sortBookingsLocally(applyLocalBookingFilters(bookings, activeFilters, ''), sortConfig),
+        [bookings, activeFilters, sortConfig]
     );
 
     const isCustomSort = sortConfig.sortBy !== DEFAULT_BOOKING_SORT.sortBy || sortConfig.sortOrder !== DEFAULT_BOOKING_SORT.sortOrder;
@@ -462,8 +480,7 @@ export default function BookingsScreen() {
         setActiveFilters({ ...DEFAULT_BOOKING_FILTERS });
         setSortConfig({ ...DEFAULT_BOOKING_SORT });
         setSearch('');
-        setDebouncedSearch('');
-    }, []);
+    }, [setSearch]);
 
     const maxFunnel = stats ? Math.max(stats.pendingCount || 0, stats.bookedCount || 0, stats.agreementCount || 0, stats.registryCount || 0) : 1;
 
@@ -527,6 +544,9 @@ export default function BookingsScreen() {
                                 value={search}
                                 onChangeText={setSearch}
                             />
+                            {(searching || (loading && bookings.length > 0)) && (
+                                <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                            )}
                             {search.length > 0 && (
                                 <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
                                     <Ionicons name="close-circle" size={16} color="#94A3B8" />
@@ -639,7 +659,7 @@ export default function BookingsScreen() {
             )}
 
             {/* Main Content Area */}
-            {loading ? (
+            {loading && bookings.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color={accentBlue} /></View>
             ) : viewState === 'Deals' ? (
                 <Animated.FlatList
@@ -662,7 +682,10 @@ export default function BookingsScreen() {
                         />
                     )}
                     contentContainerStyle={styles.list}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchData(); }} tintColor={accentBlue} />}
+                    onEndReached={loadMore}
+                    onEndReachedThreshold={0.5}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 18 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefreshBookings(); fetchBookingStats(); }} tintColor={accentBlue} />}
                     ListEmptyComponent={
                         <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <Ionicons name="document-text-outline" size={48} color={accentBlue} />

@@ -75,8 +75,8 @@ export interface Project {
     updatedAt?: string;
 }
 
-export const getProjects = async (params?: Record<string, string>) => {
-    const res = await api.get("/projects", { params: { limit: "200", ...params } });
+export const getProjects = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/projects", { params: { limit: "200", ...params }, signal: options?.signal });
     return res.data;
 };
 

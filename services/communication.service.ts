@@ -1,12 +1,12 @@
 import api from "./api";
 
-export const getEmails = async (params: any = {}) => {
-    const res = await api.get("/email/inbox", { params });
+export const getEmails = async (params: any = {}, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/email/inbox", { params, signal: options?.signal });
     return res.data;
 };
 
-export const getAiConversations = async () => {
-    const res = await api.get("/conversations/active");
+export const getAiConversations = async (params: any = {}, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/conversations/active", { params, signal: options?.signal });
     return res.data;
 };
 

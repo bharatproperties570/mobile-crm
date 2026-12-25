@@ -22,6 +22,7 @@ import FilterModal, { FilterField } from "@/components/FilterModal";
 import { formatSize, getSizeLabel } from "@/utils/format.utils";
 import { shareContent } from "@/utils/share";
 import { useAppWidth } from "@/utils/responsive";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 // The list of filter fields is now generated inside the component to allow for dynamic project options.
 
@@ -453,18 +454,11 @@ export default function InventoryScreen() {
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const { trackCall } = useCallTracking();
     const router = useRouter();
-    const [inventory, setInventory] = useState<Inventory[]>([]);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
     const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
     const [filters, setFilters] = useState<any>({});
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [activeCount, setActiveCount] = useState(0);
     const [inactiveCount, setInactiveCount] = useState(0);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
-    const [loadingMore, setLoadingMore] = useState(false);
     const activeRowRef = useRef<any>(null);
 
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
@@ -540,138 +534,101 @@ export default function InventoryScreen() {
         });
     };
 
-    const fetchInventory = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        // 1. Instant Cache Load (only on first page, non-append load)
-        if (pageNum === 1 && !shouldAppend && inventory.length === 0) {
-            try {
-                const cached = await AsyncStorage.getItem("@cache_inventory_list");
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        setInventory(parsed);
-                        setLoading(false); // Stop block loading spinner early!
-                    }
+    const {
+        items: inventory,
+        setItems: setInventory,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadInventory,
+    } = usePaginatedSearch<Inventory, { filters: any; sortBy: string; sortOrder: number; activeQuickFilter: 'active' | 'inactive' | null }>({
+        initialFilters: { filters: {}, sortBy: sortConfig.by, sortOrder: sortConfig.order, activeQuickFilter: null },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@cache_inventory_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            !f.activeQuickFilter &&
+            f.sortBy === 'createdAt' &&
+            f.sortOrder === -1 &&
+            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+        fetcher: (params, opts) => getInventory(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const apiFilters: Record<string, any> = { ...(f.filters || {}) };
+            Object.keys(apiFilters).forEach((key) => {
+                if (Array.isArray(apiFilters[key])) {
+                    apiFilters[key] = apiFilters[key].join(',');
                 }
-            } catch (e) { console.warn("[Inventory] Cache read failed", e); }
-        }
-
-        if (pageNum > 1) setLoadingMore(true);
-        else if (inventory.length === 0) setLoading(true);
-
-        // Normalize filters: Convert arrays to comma-separated strings for the backend
-        const apiFilters: any = { ...filters };
-        Object.keys(apiFilters).forEach(key => {
-            if (Array.isArray(apiFilters[key])) {
-                apiFilters[key] = apiFilters[key].join(',');
-            }
-        });
-
-        console.log("[Frontend] Fetching Inventory with params:", JSON.stringify({ ...apiFilters, page: pageNum }, null, 2));
-
-        const result = await safeApiCall<any>(() => getInventory({ 
-            ...apiFilters, 
-            page: String(pageNum), 
-            limit: "20",           // 🚀 SENIOR: Reduced from 50→20. Inventory is the heaviest record type.
-            view: 'compact',       // 🚀 SENIOR: Skips PricingBenchmark + contact address hydration
-            sortBy: sortConfig.by,
-            sortOrder: String(sortConfig.order)
-        }));
-
-        if (!result.error && result.data) {
-            const newItems = result.data;
-            
-            setInventory(prev => {
-                const combined = shouldAppend ? [...prev, ...newItems] : newItems;
-                // Deduplicate
-                const seen = new Set();
-                const filtered = combined.filter((i: any) => {
-                    const id = i?._id || i?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-
-                // 2. Update Cache (only for first page)
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem("@cache_inventory_list", JSON.stringify(filtered.slice(0, 20))).catch(() => {});
-                    lastFetchTime.current = Date.now();
-                }
-                
-                return filtered;
             });
-            
-            setActiveCount(result.activeCount || 0);
-            setInactiveCount(result.inactiveCount || 0);
-            setHasMore(newItems.length === 20); // ✅ Synced with limit=20
-            setPage(pageNum);
-        }
-        setLoading(false);
-        setLoadingMore(false);
-        setRefreshing(false);
-    }, [filters]); // Removed inventory.length to prevent redundant fetches
+            const params: Record<string, any> = {
+                ...apiFilters,
+                page: String(pg),
+                limit: String(lim),
+                view: 'compact',
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
+            };
+            if (q) params.search = q;
+            if (f.activeQuickFilter) params.statusCategory = f.activeQuickFilter;
+            return params;
+        },
+        onResponse: (res, meta) => {
+            if (meta.page === 1) {
+                if (!meta.isSearch) lastFetchTime.current = Date.now();
+                if (typeof res?.activeCount === 'number') setActiveCount(res.activeCount);
+                if (typeof res?.inactiveCount === 'number') setInactiveCount(res.inactiveCount);
+            }
+        },
+    });
 
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchInventory(1, false);
-    }, [fetchInventory]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && !loadingMore && hasMore) {
-            fetchInventory(page + 1, true);
+    const didMountInvFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountInvFiltersRef.current) {
+            didMountInvFiltersRef.current = true;
+            return;
         }
-    }, [loading, loadingMore, hasMore, page, fetchInventory]);
+        setHookFilters({
+            filters,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+            activeQuickFilter,
+        });
+    }, [filters, sortConfig, activeQuickFilter, setHookFilters]);
+
+    const fetchInventory = useCallback(() => {
+        reloadInventory(1);
+    }, [reloadInventory]);
 
     useFocusEffect(
         useCallback(() => {
             const now = Date.now();
-            // Only re-fetch if cache is stale (> 2 mins) or empty
-            if (inventory.length === 0 || (now - lastFetchTime.current > 120000)) {
-                fetchInventory(1, false);
+            if (lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+                reloadInventory(1);
             }
-        }, [fetchInventory, inventory.length])
+        }, [reloadInventory])
     );
 
-    // FIX: Refetch when filters change!
-    useEffect(() => {
-        fetchInventory(1, false);
-    }, [filters, sortConfig]);
-
     const filtered = useMemo(() => {
-        const q = search.toLowerCase();
-        return inventory.filter(i => {
-            const matchesSearch = (i.projectName || "").toLowerCase().includes(q) ||
-                (i.unitNumber || "").toLowerCase().includes(q) ||
-                (i.unitNo || "").toLowerCase().includes(q) ||
-                (i.block || "").toLowerCase().includes(q);
+        const seen = new Set<string>();
+        return inventory.filter((i: any) => {
+            const id = i?._id || i?.id;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
 
-            if (!matchesSearch) return false;
-
-            // Apply Status Filters (Real IDs)
-            if (filters.status?.length > 0 && !filters.status.includes('active') && !filters.status.includes('inactive')) {
-                const itemStatusId = (typeof i.status === 'object' && i.status !== null) ? (i.status as any)._id : i.status;
-                if (!filters.status.includes(itemStatusId)) return false;
-            }
-            
-            // Quick status filters (Active/Inactive) - Instant Local Filter
             if (activeQuickFilter) {
                 const statusStr = getLookupValue("Status", i.status);
                 const isItemInactive = INACTIVE_STATUSES.some(s => s.toLowerCase() === statusStr.toLowerCase());
                 if (activeQuickFilter === 'inactive' && !isItemInactive) return false;
                 if (activeQuickFilter === 'active' && isItemInactive) return false;
             }
-
-            if (filters.category?.length > 0) {
-                const itemCategoryId = (typeof i.category === 'object' && i.category !== null) ? (i.category as any)._id : i.category;
-                if (!filters.category.includes(itemCategoryId)) return false;
-            }
-            if (filters.subCategory?.length > 0) {
-                const itemSubCategoryId = (typeof i.subCategory === 'object' && i.subCategory !== null) ? (i.subCategory as any)._id : i.subCategory;
-                if (!filters.subCategory.includes(itemSubCategoryId)) return false;
-            }
-            
             return true;
         });
-    }, [inventory, search, filters, activeQuickFilter]);
+    }, [inventory, activeQuickFilter, getLookupValue]);
 
     // Communication Logic with Multi-Contact Support
     const getContactsForInventory = (item: Inventory) => {
@@ -870,6 +827,9 @@ export default function InventoryScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
+                        {(searching || (loading && inventory.length > 0)) && (
+                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
@@ -919,7 +879,7 @@ export default function InventoryScreen() {
                 </SafeAreaView>
             </View>
 
-            {loading ? (
+            {loading && inventory.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
             ) : (
                 <FlatList

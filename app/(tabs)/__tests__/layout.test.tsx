@@ -67,10 +67,27 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
     fireEvent.press(getByRole('tab', { name: 'Leads' }));
     expect(emit).toHaveBeenCalledWith({
       type: 'tabPress',
-      target: 'leads-2',
+      target: 'leads-1',
       canPreventDefault: true,
     });
     expect(navigate).toHaveBeenCalledWith('leads');
+  });
+
+  it('places Rental Ops at the last right-side position even if router routes arrive unsorted', () => {
+    expect(TABS_CONFIG[TABS_CONFIG.length - 1].name).toBe('rental-field');
+
+    const unsortedRoutes = [...routes].reverse();
+    const { getAllByRole } = render(
+      <CustomTabBar
+        state={{ index: 0, routes: unsortedRoutes }}
+        descriptors={descriptors}
+        navigation={{ navigate: jest.fn(), emit: jest.fn(() => ({ defaultPrevented: false })) }}
+      />
+    );
+
+    const tabs = getAllByRole('tab');
+    expect(tabs[0].props.accessibilityLabel).toBe('Home');
+    expect(tabs[tabs.length - 1].props.accessibilityLabel).toBe('Rental Ops');
   });
 
   it('renders cleanly in Black/Dark theme (#121212)', () => {

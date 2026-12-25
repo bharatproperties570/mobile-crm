@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     RefreshControl, ActivityIndicator, SafeAreaView, Alert, Modal, TextInput
@@ -11,6 +11,10 @@ import { useTheme } from '@/context/ThemeContext';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
     getFieldCommandSummary,
+    getInspections,
+    getMandates,
+    getVisitBatches,
+    getHandovers,
     getRentObligations,
     recordManualRentalPayment,
     getKycCases,
@@ -42,18 +46,35 @@ export default function RentalFieldWorkspaceScreen() {
     const [fieldSheet, setFieldSheet] = useState<'collections' | 'kyc' | 'maintenance' | null>(null);
     const [fieldRows, setFieldRows] = useState<any[]>([]);
     const [fieldLoading, setFieldLoading] = useState(false);
+    const [search, setSearch] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+    const [searching, setSearching] = useState(false);
+    const didInitSearchRef = useRef(false);
 
-    const openFieldDesk = async (desk: 'collections' | 'kyc' | 'maintenance') => {
+    useEffect(() => {
+        if (!didInitSearchRef.current) {
+            didInitSearchRef.current = true;
+            return;
+        }
+        setSearching(search.trim().length > 0);
+        const timer = setTimeout(() => {
+            setDebouncedSearch(search.trim());
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [search]);
+
+    const openFieldDesk = async (desk: 'collections' | 'kyc' | 'maintenance', searchTerm = debouncedSearch) => {
         setFieldSheet(desk);
         setFieldLoading(true);
         setFieldRows([]);
         try {
+            const qParams = searchTerm ? { limit: 20, search: searchTerm } : { limit: 20 };
             if (desk === 'collections') {
-                setFieldRows(await getRentObligations({ limit: 20 }));
+                setFieldRows(await getRentObligations(qParams));
             } else if (desk === 'kyc') {
-                setFieldRows(await getKycCases({ limit: 20 }));
+                setFieldRows(await getKycCases(qParams));
             } else {
-                setFieldRows(await getMaintenanceRequests({ limit: 20 }));
+                setFieldRows(await getMaintenanceRequests(qParams));
             }
         } catch {
             setFieldRows([]);
@@ -62,29 +83,49 @@ export default function RentalFieldWorkspaceScreen() {
         }
     };
 
-    const loadData = useCallback(async () => {
+    const loadData = useCallback(async (searchTerm = debouncedSearch) => {
         try {
             setErrorMsg(null);
-            const [res, queue] = await Promise.all([
-                getFieldCommandSummary(),
-                getOfflineQueue(),
-            ]);
-            setSummary(res);
-            setOutbox(queue);
+            if (searchTerm) {
+                const [baseRes, queue, inspRows, mandateRows, batchRows, handoverRows] = await Promise.all([
+                    getFieldCommandSummary(),
+                    getOfflineQueue(),
+                    getInspections({ search: searchTerm, limit: 20 }).catch(() => []),
+                    getMandates({ search: searchTerm, limit: 20 }).catch(() => []),
+                    getVisitBatches({ search: searchTerm, limit: 20 }).catch(() => []),
+                    getHandovers({ search: searchTerm, limit: 20 }).catch(() => []),
+                ]);
+                setSummary({
+                    ...baseRes,
+                    pendingInspections: Array.isArray(inspRows) ? inspRows : (inspRows?.data || baseRes?.pendingInspections || []),
+                    mandatesForConsentAndHeartbeat: Array.isArray(mandateRows) ? mandateRows : (mandateRows?.data || baseRes?.mandatesForConsentAndHeartbeat || []),
+                    todayVisitBatches: Array.isArray(batchRows) ? batchRows : (batchRows?.data || baseRes?.todayVisitBatches || []),
+                    pendingHandovers: Array.isArray(handoverRows) ? handoverRows : (handoverRows?.data || baseRes?.pendingHandovers || []),
+                });
+                setOutbox(queue);
+            } else {
+                const [res, queue] = await Promise.all([
+                    getFieldCommandSummary(),
+                    getOfflineQueue(),
+                ]);
+                setSummary(res);
+                setOutbox(queue);
+            }
         } catch (err: any) {
             setErrorMsg(err?.response?.data?.message || err?.message || 'Unable to load Rental Field summary');
             const queue = await getOfflineQueue().catch(() => []);
             setOutbox(queue);
         } finally {
             setLoading(false);
+            setSearching(false);
             setRefreshing(false);
         }
-    }, []);
+    }, [debouncedSearch]);
 
     useFocusEffect(
         useCallback(() => {
-            loadData();
-        }, [loadData])
+            loadData(debouncedSearch);
+        }, [loadData, debouncedSearch])
     );
 
     const handleSyncQueue = async () => {
@@ -207,6 +248,25 @@ export default function RentalFieldWorkspaceScreen() {
                         <Ionicons name="refresh-outline" size={16} color="#0F766E" />
                         <Text style={{ color: '#0F766E', fontSize: 12, fontWeight: '800' }}>Refresh</Text>
                     </TouchableOpacity>
+                </View>
+
+                <View style={[styles.searchContainer, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
+                    <View style={[styles.searchBox, { backgroundColor: theme.background, borderColor: theme.border }]}>
+                        <Ionicons name="search" size={15} color={theme.textMuted} />
+                        <TextInput
+                            style={[styles.searchInput, { color: theme.text }]}
+                            placeholder="Search inspections, mandates, tours, handovers..."
+                            placeholderTextColor={theme.textMuted}
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {searching && <ActivityIndicator size="small" color="#0F766E" style={{ marginRight: 6 }} />}
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear rental search">
+                                <Ionicons name="close-circle" size={16} color={theme.textMuted} />
+                            </TouchableOpacity>
+                        )}
+                    </View>
                 </View>
 
                 <ScrollView
@@ -500,6 +560,25 @@ const styles = StyleSheet.create({
         paddingHorizontal: 12,
         paddingVertical: 8,
         borderRadius: 12,
+    },
+    searchContainer: {
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderBottomWidth: 1,
+    },
+    searchBox: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderRadius: 10,
+        paddingHorizontal: 10,
+        height: 38,
+    },
+    searchInput: {
+        flex: 1,
+        marginLeft: 8,
+        fontSize: 13,
+        fontWeight: '600',
     },
     scroll: { flex: 1, paddingHorizontal: 10, paddingTop: 12 },
     errorBanner: {

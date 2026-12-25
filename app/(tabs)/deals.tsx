@@ -24,6 +24,7 @@ import FilterModal, { FilterField } from "@/components/FilterModal";
 import { getDealScores } from "@/services/stageEngine.service";
 import { formatSize, formatPrice, getSizeLabel } from "@/utils/format.utils";
 import { LivePulseDot } from "@/components/common/LivePulseDot";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 if (Platform.OS === 'android' && UIManager?.setLayoutAnimationEnabledExperimental) {
     try { UIManager.setLayoutAnimationEnabledExperimental(true); } catch (e) { }
@@ -610,16 +611,10 @@ export default function DealsScreen() {
     const { getLookupValue } = useLookup();
     const isAuthenticated = useAuth().isAuthenticated;
     const { users, loading: loadingUsers, findUser } = useUsers();
-    const [deals, setDeals] = useState<Deal[]>([]);
-    const [search, setSearch] = useState("");
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [showSortModal, setShowSortModal] = useState(false);
     const [sortBy, setSortBy] = useState("newest");
     const [filters, setFilters] = useState<any>({});
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
     const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
     const activeRowRef = useRef<any>(null);
 
@@ -655,20 +650,85 @@ export default function DealsScreen() {
     const [fetchingMatches, setFetchingMatches] = useState(false);
     const [matchesForDeal, setMatchesForDeal] = useState<Deal | null>(null);
 
+    const lastFetchTime = useRef<number>(0);
+
+    const {
+        items: deals,
+        setItems: setDeals,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        page,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadDeals,
+    } = usePaginatedSearch<Deal, { sortBy: string; filters: any; activePipelineStage: string | null }>({
+        initialFilters: { sortBy: "newest", filters: {}, activePipelineStage: null },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@cache_deals_list_default_v1",
+        enabled: isAuthenticated,
+        isDefaultFilterFn: (f) =>
+            f.sortBy === "newest" &&
+            !f.activePipelineStage &&
+            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+        fetcher: (params, opts) => getDeals(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const sortField =
+                f.sortBy === 'newest' || f.sortBy === 'oldest'
+                    ? 'createdAt'
+                    : f.sortBy === 'amount-high' || f.sortBy === 'amount-low'
+                    ? 'price'
+                    : f.sortBy;
+            const sortOrder = f.sortBy === 'oldest' || f.sortBy === 'amount-low' ? '1' : '-1';
+            const params: Record<string, any> = {
+                page: String(pg),
+                limit: String(lim),
+                view: 'compact',
+                sortBy: sortField,
+                sortOrder,
+            };
+            if (q) params.search = q;
+            if (f.activePipelineStage) params.stage = f.activePipelineStage;
+            if (f.filters) {
+                Object.entries(f.filters).forEach(([k, v]) => {
+                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(',');
+                    else if (v !== undefined && v !== null && v !== '') params[k] = v;
+                });
+            }
+            return params;
+        },
+        onResponse: (_res, meta) => {
+            if (meta.page === 1) {
+                if (!meta.isSearch) lastFetchTime.current = Date.now();
+                getDealScores().then(scores => setDealScores(scores)).catch(() => {});
+            }
+        },
+        onError: (err) => {
+            if (deals.length === 0) {
+                Alert.alert("Data Load Error", `Could not load deals:\n${err?.message || "Sync failed"}`, [
+                    { text: "Retry", onPress: () => reloadDeals(1) }
+                ]);
+            }
+        },
+    });
+
     const pipelineStats = useMemo(() => {
         const stats: Record<string, number> = {};
         const stageColorMap = isDarkMode ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
         
         deals.forEach(d => {
             let stage = (resolveName(d.stage, getLookupValue) || "open").toLowerCase();
-            // Map legacy and varied stages to the clean 5-stage array
             if (stage.includes('closed') || stage === 'won' || stage === 'lost') {
                 stage = 'closed';
             }
             stats[stage] = (stats[stage] || 0) + 1;
         });
 
-        // Strict 5-stage enterprise pipeline
         const order = ['open', 'quote', 'negotiation', 'booked', 'closed'];
         return order.map(s => ({
             label: s,
@@ -677,136 +737,37 @@ export default function DealsScreen() {
         }));
     }, [deals, theme.background, isDarkMode, getLookupValue]);
 
-    const lastFetchTime = useRef<number>(0);
-
-    const fetchDeals = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        if (!isAuthenticated) return;
-        // 1. Instant Cache Load (only on first page, non-append load)
-        if (pageNum === 1 && !shouldAppend && deals.length === 0) {
-            try {
-                const cached = await AsyncStorage.getItem("@cache_deals_list");
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        setDeals(parsed);
-                        setLoading(false); // Stop block loading spinner early!
-                    }
-                }
-            } catch (e) { console.warn("[Deals] Cache read failed", e); }
+    const didMountDealsFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountDealsFiltersRef.current) {
+            didMountDealsFiltersRef.current = true;
+            return;
         }
+        setHookFilters({ sortBy, filters, activePipelineStage });
+    }, [sortBy, filters, activePipelineStage, setHookFilters]);
 
-        // 2. Only show main spinner if we have NO deals at all
-        if (deals.length === 0) setLoading(true);
-        
-        const result = await safeApiCall<any>(() => getDeals({ 
-            page: String(pageNum), 
-            limit: "20",           // 🚀 SENIOR: Reduced from 50→20. Deal cards are heavier than leads.
-            view: 'compact',       // 🚀 SENIOR: Skips match counts, activity & inventory re-fetch
-            sortBy: sortBy === 'newest' ? 'createdAt' : (sortBy === 'oldest' ? 'createdAt' : sortBy),
-            sortOrder: sortBy === 'newest' ? '-1' : (sortBy === 'oldest' ? '1' : '1')
-        }));
-
-        if (result.error) {
-            if (deals.length === 0) { // Only alert if we have nothing at all
-                Alert.alert("Data Load Error", `Could not load deals:\n${result.error}`, [{ text: "Retry", onPress: () => fetchDeals(pageNum, shouldAppend) }]);
-            }
-        } else if (result.data) {
-            const newDeals = result.data;
-            
-            setDeals(prev => {
-                const combined = shouldAppend ? [...prev, ...newDeals] : newDeals;
-                // Deduplicate by _id
-                const seen = new Set();
-                const filtered = combined.filter((d: any) => {
-                    const id = d?._id || d?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-
-                // 3. Update Cache (only for first page)
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem("@cache_deals_list", JSON.stringify(filtered.slice(0, 20))).catch(() => {});
-                    lastFetchTime.current = Date.now();
-                }
-                
-                return filtered;
-            });
-            
-            setHasMore(newDeals.length === 20); // ✅ Synced with limit=20
-            setPage(pageNum);
-            // Fetch live deal scores from Stage Engine (fire-and-forget)
-            if (!shouldAppend) {
-                getDealScores().then(scores => setDealScores(scores)).catch(() => { });
-            }
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, [deals.length, isAuthenticated]);
-
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchDeals(1, false);
-    }, [fetchDeals]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchDeals(page + 1, true);
-        }
-    }, [loading, hasMore, page, fetchDeals]);
-
-    // Removed: Redundant, use `users` from `useUsers` context
-    // const loadUsers = async () => {
-    //     const res = await api.get("/users?limit=50");
-    //     setUsers(res.data?.data || []);
-    // };
+    const fetchDeals = useCallback(() => {
+        reloadDeals(1);
+    }, [reloadDeals]);
 
     useFocusEffect(
         useCallback(() => {
             const now = Date.now();
-            // Only re-fetch if cache is stale (> 2 mins) or empty
-            if (deals.length === 0 || (now - lastFetchTime.current > 120000)) {
-                if (isAuthenticated) fetchDeals(1, false);
+            if (isAuthenticated && lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+                reloadDeals(1);
             }
-        }, [fetchDeals, deals.length, isAuthenticated])
+        }, [reloadDeals, isAuthenticated])
     );
 
     const filteredDeals = useMemo(() => {
-        let result = deals.filter(deal => {
-            // Search filter
-            if (search && !getDealTitle(deal, getLookupValue, findUser).toLowerCase().includes(search.toLowerCase())) return false;
-            // Stage filter
-            if (filters.stage?.length > 0 && !filters.stage.includes(deal.stage)) return false;
-            // Range filters
-            if (filters.priceMin && (deal.price || 0) < Number(filters.priceMin)) return false;
-            if (filters.priceMax && (deal.price || 0) > Number(filters.priceMax)) return false;
-            // Lookup filters (category, etc)
-            if (filters.category?.length > 0 && !filters.category.includes(deal.category)) return false;
-            if (filters.propertyType?.length > 0 && !filters.propertyType.includes(deal.propertyType)) return false;
-            if (filters.transactionType?.length > 0 && !filters.transactionType.includes(deal.transactionType)) return false;
-
-            // Pipeline stage filter
-            if (activePipelineStage) {
-                let s = (resolveName(deal.stage, getLookupValue, findUser) || "open").toLowerCase();
-                if (s.includes('closed') || s === 'won' || s === 'lost') {
-                    s = 'closed';
-                }
-                if (s !== activePipelineStage.toLowerCase()) return false;
-            }
-
+        const seen = new Set<string>();
+        return deals.filter((d: any) => {
+            const id = d?._id || d?.id;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
             return true;
         });
-
-        // Apply Sorting
-        return [...result].sort((a, b) => {
-            if (sortBy === "newest") return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-            if (sortBy === "oldest") return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
-            if (sortBy === "amount-high") return (b.price || 0) - (a.price || 0);
-            if (sortBy === "amount-low") return (a.price || 0) - (b.price || 0);
-            if (sortBy === "stage") return String(a.stage || "").localeCompare(String(b.stage || ""));
-            return 0;
-        });
-    }, [deals, search, filters, activePipelineStage, findUser, sortBy]);
+    }, [deals]);
 
     const filtersCount = Object.keys(filters).filter(k => filters[k] && (Array.isArray(filters[k]) ? filters[k].length > 0 : true)).length;
 
@@ -897,6 +858,9 @@ export default function DealsScreen() {
                         value={search}
                         onChangeText={handleSearch}
                     />
+                    {(searching || (loading && deals.length > 0)) && (
+                        <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                    )}
                     {search.length > 0 && (
                         <TouchableOpacity onPress={() => handleSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                             <Ionicons name="close-circle" size={17} color="#94A3B8" />
@@ -1283,7 +1247,7 @@ export default function DealsScreen() {
     return (
         <GestureHandlerRootView style={[styles.container, { backgroundColor: isDarkLayout ? theme.background : '#F8FAFC' }]}>
             <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
-            {loading && page === 1 ? (
+            {loading && deals.length === 0 ? (
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
                     <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
@@ -1425,12 +1389,19 @@ export default function DealsScreen() {
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
-                        ListFooterComponent={loading && page > 1 ? <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} /> : null}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} /> : null}
                         ListEmptyComponent={
-                            <View style={styles.empty}>
-                                <Ionicons name="briefcase-outline" size={64} color="#CBD5E1" />
-                                <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No matches found" : "Your pipeline is empty"}</Text>
-                            </View>
+                            loading ? (
+                                <View style={styles.empty}>
+                                    <ActivityIndicator size="large" color="#2563EB" />
+                                    <Text style={[styles.emptyText, { color: theme.textLight }]}>Loading deals...</Text>
+                                </View>
+                            ) : (
+                                <View style={styles.empty}>
+                                    <Ionicons name="briefcase-outline" size={64} color="#CBD5E1" />
+                                    <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No matches found" : "Your pipeline is empty"}</Text>
+                                </View>
+                            )
                         }
                     />
                 </View>

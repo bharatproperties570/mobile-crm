@@ -17,6 +17,7 @@ import { Vibration } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { shareContent } from "@/utils/share";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 const PROJECT_FILTER_FIELDS: FilterField[] = [
     { key: "status", label: "Status", type: "lookup", lookupType: "ProjectStatus" },
@@ -139,18 +140,81 @@ export default function ProjectsScreen() {
     const { theme, isDarkMode } = useTheme();
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const router = useRouter();
-    const [projects, setProjects] = useState<Project[]>([]);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
+    const { getLookupValue } = useLookup();
     const [filters, setFilters] = useState<any>({});
     const [activeTab, setActiveTab] = useState<"all" | "live" | "completed" | "building">("all");
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
     const [isPublishing, setIsPublishing] = useState(false);
+    const lastFocusRefreshRef = useRef<number>(0);
+
+    const {
+        items: projects,
+        setItems: setProjects,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadProjects,
+    } = usePaginatedSearch<Project, { activeTab: string; sortBy: string; sortOrder: number; filters: any }>({
+        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, filters: {} },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@projects_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            f.activeTab === "all" &&
+            f.sortBy === "createdAt" &&
+            f.sortOrder === -1 &&
+            (!f.filters || Object.values(f.filters).every((v) => !v || (Array.isArray(v) && v.length === 0))),
+        fetcher: (params, opts) => getProjects(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const params: Record<string, any> = {
+                page: String(pg),
+                limit: String(lim),
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
+                view: "compact",
+            };
+            if (q) params.search = q;
+            if (f.activeTab === "live") params.isPublished = "true";
+            else if (f.activeTab !== "all") params.statusTab = f.activeTab;
+            if (f.filters) {
+                Object.entries(f.filters).forEach(([k, v]) => {
+                    if (Array.isArray(v) && v.length > 0) params[k] = v.join(",");
+                    else if (v !== undefined && v !== null && v !== "") params[k] = v;
+                });
+            }
+            return params;
+        },
+        onResponse: (_res, meta) => {
+            if (meta.page === 1 && !meta.isSearch) {
+                lastFocusRefreshRef.current = Date.now();
+            }
+        },
+        onError: (err) => {
+            Alert.alert("Sync Error", err?.message || "Could not load projects");
+        },
+    });
+
+    const didMountProjFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountProjFiltersRef.current) {
+            didMountProjFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({
+            activeTab,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+            filters,
+        });
+    }, [activeTab, sortConfig, filters, setHookFilters]);
 
     // Action Hub State
     const [selectedProject, setSelectedProject] = useState<Project | null>(null);
@@ -275,103 +339,33 @@ export default function ProjectsScreen() {
         }, 300); // Wait for modal to slide down
     }, []);
 
-    const fetchProjects = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        setLoading(true);
-        const cacheKey = `@projects_list_p${pageNum}_s${search.length}_f${Object.keys(filters).length}`;
-
-        if (pageNum === 1 && !shouldAppend) {
-            try {
-                const cached = await AsyncStorage.getItem(cacheKey);
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    setProjects(parsed);
-                    setLoading(false);
-                }
-            } catch (e) {
-                console.error("Cache read error:", e);
-            }
-        }
-
-        const result = await safeApiCall<any>(() => getProjects({ 
-            page: String(pageNum), 
-            limit: "20",
-            sortBy: sortConfig.by,
-            sortOrder: String(sortConfig.order),
-            view: "compact"
-        }));
-
-        if (!result.error && result.data) {
-            const newRecords = extractList(result.data);
-            if (shouldAppend) {
-                setProjects(prev => {
-                    const existingIds = new Set(prev.map(p => p._id));
-                    const uniqueNew = newRecords.filter((p: any) => !existingIds.has(p._id));
-                    return [...prev, ...uniqueNew];
-                });
-            } else {
-                setProjects(newRecords);
-                if (pageNum === 1) {
-                    AsyncStorage.setItem(cacheKey, JSON.stringify(newRecords)).catch(console.error);
-                }
-            }
-            
-            const totalPages = (result as any)?.totalPages || (result as any)?.pagination?.totalPages || 1;
-            setHasMore(pageNum < totalPages && newRecords.length > 0);
-            setPage(pageNum);
-        } else if (result.error) {
-            console.error("[Projects] Fetch error:", result.error);
-            Alert.alert("Sync Error", result.error);
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, [sortConfig.by, sortConfig.order, safeApiCall]);
+    const fetchProjects = useCallback(() => {
+        reloadProjects(1);
+    }, [reloadProjects]);
 
     useFocusEffect(
         useCallback(() => {
-            fetchProjects(1, false);
-        }, [fetchProjects, sortConfig])
+            const now = Date.now();
+            if (lastFocusRefreshRef.current > 0 && now - lastFocusRefreshRef.current > 120000) {
+                reloadProjects(1);
+            }
+        }, [reloadProjects])
     );
 
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchProjects(1, false);
-    }, [fetchProjects]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchProjects(page + 1, true);
-        }
-    }, [loading, hasMore, page, fetchProjects]);
-
-    const { getLookupValue } = useLookup();
-
     const filteredProjects = useMemo(() => {
-        return projects.filter(p => {
-            const q = search.toLowerCase();
-            const matchesSearch = p.name.toLowerCase().includes(q) ||
-                (p.locationSearch || "").toLowerCase().includes(q) ||
-                (p.address?.city || "").toLowerCase().includes(q);
-
-            if (!matchesSearch) return false;
-
+        const seen = new Set<string>();
+        return projects.filter((p) => {
+            if (!p?._id || seen.has(p._id)) return false;
+            seen.add(p._id);
             if (activeTab === "live" && !p.isPublished) return false;
             if (activeTab !== "all" && activeTab !== "live") {
                 const s = getLookupValue("ProjectStatus", p.status).toLowerCase();
                 if (activeTab === "completed" && !(s.includes("ready") || s.includes("completed"))) return false;
                 if (activeTab === "building" && !(s.includes("construction") || s.includes("building"))) return false;
             }
-
-            // Apply Filters
-            if (filters.status?.length > 0 && !filters.status.includes(p.status)) return false;
-            if (filters.category?.length > 0) {
-                const pCats = Array.isArray(p.category) ? p.category : [p.category];
-                if (!filters.category.some((c: string) => pCats.includes(c))) return false;
-            }
-            if (filters.city?.length > 0 && !filters.city.includes(p.address?.city)) return false;
-
             return true;
         });
-    }, [projects, search, filters, activeTab, getLookupValue]);
+    }, [projects, activeTab, getLookupValue]);
 
     const sections = useMemo(() => {
         const groups: Record<string, Project[]> = {};
@@ -451,6 +445,9 @@ export default function ProjectsScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
+                        {(searching || (loading && projects.length > 0)) && (
+                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
@@ -508,7 +505,7 @@ export default function ProjectsScreen() {
                 </View>
             </View>
 
-            {loading && page === 1 ? (
+            {loading && projects.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
             ) : (
                 <SectionList
@@ -539,7 +536,7 @@ export default function ProjectsScreen() {
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                    ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
                     ListEmptyComponent={
                         <View style={styles.empty}>
                             <Ionicons name="business-outline" size={64} color={theme.border} />

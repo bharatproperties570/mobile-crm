@@ -113,7 +113,7 @@ describe('CommunicationHub (Inbox)', () => {
       },
     });
 
-    (getMessagingStream as jest.Mock).mockResolvedValue([
+    const msgRows = [
       {
         _id: 'msg-1',
         participant: 'Rajesh Sharma',
@@ -133,9 +133,13 @@ describe('CommunicationHub (Inbox)', () => {
         date: nowIso,
         phone: '9988776655',
       },
-    ]);
+    ];
+    (getMessagingStream as jest.Mock).mockImplementation(async (params: any = {}) => {
+      const q = String(params?.search || '').toLowerCase();
+      return q ? msgRows.filter((r) => `${r.participant} ${r.subject}`.toLowerCase().includes(q)) : msgRows;
+    });
 
-    (getAiConversations as jest.Mock).mockResolvedValue([
+    const aiRows = [
       {
         _id: 'ai-1',
         lead: { firstName: 'Neha', lastName: 'Verma' },
@@ -143,18 +147,26 @@ describe('CommunicationHub (Inbox)', () => {
         updatedAt: nowIso,
         status: 'Active',
       },
-    ]);
+    ];
+    (getAiConversations as jest.Mock).mockImplementation(async (params: any = {}) => {
+      const q = String(params?.search || '').toLowerCase();
+      return q ? aiRows.filter((r) => `${r.lead.firstName} ${r.lead.lastName}`.toLowerCase().includes(q)) : aiRows;
+    });
 
-    (getEmails as jest.Mock).mockResolvedValue({
-      emails: [
-        {
-          id: 'email-1',
-          fromName: 'Vikram Mehta',
-          subject: 'LOI for Commercial Plot',
-          date: nowIso,
-          associated: true,
-        },
-      ],
+    const emailRows = [
+      {
+        id: 'email-1',
+        fromName: 'Vikram Mehta',
+        subject: 'LOI for Commercial Plot',
+        date: nowIso,
+        associated: true,
+      },
+    ];
+    (getEmails as jest.Mock).mockImplementation(async (params: any = {}) => {
+      const q = String(params?.search || '').toLowerCase();
+      return {
+        emails: q ? emailRows.filter((e) => `${e.fromName} ${e.subject}`.toLowerCase().includes(q)) : emailRows,
+      };
     });
 
     (getUnreadConversations as jest.Mock).mockResolvedValue([
@@ -224,14 +236,25 @@ describe('CommunicationHub (Inbox)', () => {
     const { getByText, getAllByText, getByPlaceholderText, queryByText } = render(<CommunicationHub />);
     await waitFor(() => expect(getByText('Rajesh Sharma')).toBeTruthy());
 
-    // Search filter
+    // Server-driven debounced search filter
     fireEvent.changeText(getByPlaceholderText('Search conversations, name, message...'), 'Vikram');
+    await waitFor(
+      () => expect(getMessagingStream).toHaveBeenCalledWith(expect.objectContaining({ search: 'Vikram' }), expect.anything()),
+      { timeout: 3000 }
+    );
+    await waitFor(() => expect(queryByText('Rajesh Sharma')).toBeNull(), { timeout: 3000 });
     expect(getByText('Vikram Mehta')).toBeTruthy();
-    expect(queryByText('Rajesh Sharma')).toBeNull();
 
-    // Clear search
+    // Clear search (note: emails also reload when search clears -> Unknown Caller returns)
     fireEvent.changeText(getByPlaceholderText('Search conversations, name, message...'), '');
-    expect(getByText('Unknown Caller')).toBeTruthy();
+    await waitFor(
+      () => {
+        const lastCall = (getMessagingStream as jest.Mock).mock.calls.slice(-1)[0]?.[0] || {};
+        expect(lastCall.search).toBeUndefined();
+      },
+      { timeout: 3000 }
+    );
+    await waitFor(() => expect(getByText('Unknown Caller')).toBeTruthy(), { timeout: 3000 });
 
     // SubTab filter: Unmatched
     fireEvent.press(getByText('Unmatched'));

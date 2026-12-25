@@ -381,18 +381,26 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     (getLeadById as jest.Mock).mockResolvedValue({ data: richLead });
     (getUnifiedTimeline as jest.Mock).mockResolvedValue({ data: sampleTimeline });
     (getMatchingDeals as jest.Mock).mockResolvedValue({
-      data: [{ _id: 'deal-match-1', unitNo: 'A-101', projectName: 'Skyline', score: 92, price: '2.1 Cr', matchDetails: ['Budget Match'] }],
+      data: [{
+        _id: 'deal-match-1',
+        unitNo: 'A-101',
+        projectName: 'Skyline',
+        score: 92,
+        price: '2.1 Cr',
+        stage: 'Negotiation',
+        matchDetails: ['Location Match', 'Category Alignment', 'Budget Fit', 'Facing Bonus'],
+      }],
     });
 
     const { getAllByText, getByText, getByLabelText, queryByText } = render(<LeadDetailScreen />);
 
     await waitFor(() => expect(getByText(/Aarav Mehta/)).toBeTruthy(), { timeout: 4000 });
 
-    // Hero header parity
+    // Hero header parity (stage pill under name removed since stage arrows are in hero)
     expect(getByText('Lead Details')).toBeTruthy();
     expect(getByText(/#22886/)).toBeTruthy();
     expect(getByText('Hot • 88')).toBeTruthy();
-    expect(getByText('Site Visit Scheduled')).toBeTruthy();
+    expect(queryByText('Site Visit Scheduled')).toBeNull();
     expect(getByText('9988776655, 9876543210')).toBeTruthy();
     expect(getAllByText('aarav.mehta@example.com').length).toBeGreaterThanOrEqual(1);
     expect(getAllByText('Flat 302, Green Valley Apt, Pune, Maharashtra').length).toBeGreaterThanOrEqual(1);
@@ -410,14 +418,22 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     expect(queryByText('First Name')).toBeNull();
     expect(queryByText('Last Name')).toBeNull();
 
-    // Match card: matched deal renders without WA/SMS/Email quick buttons
+    // Match card: all horizontal tags visible, stage above price, sticky Share button on selection
     expect(getByText('92% Match')).toBeTruthy();
+    expect(getByText('Location Match')).toBeTruthy();
+    expect(getByText('Category Alignment')).toBeTruthy();
+    expect(getByText('Budget Fit')).toBeTruthy();
+    expect(getByText('Facing Bonus')).toBeTruthy();
     expect(queryByText('WA')).toBeNull();
 
-    // Tabs parity: Tasks and Notes removed from header menu; Docs placed last on the right
-    ['Activities', 'Details', 'Requirement', 'Match', 'Inventory', 'Intelligence', 'Docs'].forEach(
+    fireEvent.press(getByLabelText('Select A-101'));
+    expect(getByText('Share 1 Items')).toBeTruthy();
+
+    // Tabs parity: Tasks and Notes removed from header menu; Documents placed last on the right
+    ['Activities', 'Details', 'Requirement', 'Match', 'Inventory', 'Intelligence', 'Documents'].forEach(
       (tabLabel) => expect(getAllByText(tabLabel).length).toBeGreaterThanOrEqual(1)
     );
+    expect(queryByText('Docs')).toBeNull();
     expect(queryByText('Tasks')).toBeNull();
     expect(queryByText('Notes')).toBeNull();
 

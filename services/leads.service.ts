@@ -64,8 +64,8 @@ export function leadName(lead: Lead | null | undefined): string {
 }
 
 
-export const getLeads = async (params?: Record<string, string>) => {
-    const res = await api.get("/leads", { params: { limit: "200", ...params } });
+export const getLeads = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/leads", { params: { limit: "200", ...params }, signal: options?.signal });
     return res.data;
 };
 

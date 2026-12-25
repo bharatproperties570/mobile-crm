@@ -29,8 +29,8 @@ export const parsingService = {
         return response.data;
     },
 
-    getIntakes: async (limit = 50, params: Record<string, any> = {}) => {
-        const response = await api.get('/intake', { params: { limit, ...params } });
+    getIntakes: async (limit = 50, params: Record<string, any> = {}, options?: { signal?: AbortSignal }) => {
+        const response = await api.get('/intake', { params: { limit, ...params }, signal: options?.signal });
         return response.data;
     },
 

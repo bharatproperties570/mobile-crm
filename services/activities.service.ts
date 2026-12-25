@@ -24,8 +24,8 @@ export interface Activity {
     createdAt?: string;
 }
 
-export const getActivities = async (params: any = {}) => {
-    const res = await api.get("/activities", { params: { limit: "200", ...params } });
+export const getActivities = async (params: any = {}, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/activities", { params: { limit: "200", ...params }, signal: options?.signal });
     return res.data;
 };
 
@@ -194,9 +194,9 @@ export const getUnifiedTimeline = async (entityType: string, entityId: string) =
     return res.data;
 };
 
-export const getMessagingStream = async (params: any = {}) => {
+export const getMessagingStream = async (params: any = {}, options?: { signal?: AbortSignal }) => {
     // Correcting mismatch: Backend uses /messaging for the unified stream
-    const res = await api.get("/activities/messaging", { params });
+    const res = await api.get("/activities/messaging", { params, signal: options?.signal });
     return res.data;
 };
 

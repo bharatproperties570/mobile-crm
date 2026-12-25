@@ -92,32 +92,49 @@ jest.mock('@/services/contacts.service', () => ({
 describe('ContactsScreen Contact-Detail-Style UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (getContacts as jest.Mock).mockResolvedValue({
-      data: {
-        records: [
-          {
-            _id: 'c-1',
-            name: 'Rohan',
-            surname: 'Kapoor',
-            fullName: 'Rohan Kapoor',
-            phones: [{ number: '9811112222' }],
-            emails: [{ address: 'rohan@kapoor.in' }],
-            company: 'Kapoor Holdings',
-            designation: 'Partner',
-            tags: ['Hot'],
-            stage: 'Active',
-          },
-          {
-            _id: 'c-2',
-            name: 'Neha',
-            surname: 'Verma',
-            fullName: 'Neha Verma',
-            phones: [{ number: '9876500000' }],
-            stage: 'New',
-          },
-        ],
-        total: 2,
+    const allContacts = [
+      {
+        _id: 'c-1',
+        name: 'Rohan',
+        surname: 'Kapoor',
+        fullName: 'Rohan Kapoor',
+        phones: [{ number: '9811112222' }],
+        emails: [{ address: 'rohan@kapoor.in' }],
+        company: 'Kapoor Holdings',
+        designation: 'Partner',
+        tags: ['Hot'],
+        stage: 'Active',
       },
+      {
+        _id: 'c-2',
+        name: 'Neha',
+        surname: 'Verma',
+        fullName: 'Neha Verma',
+        phones: [{ number: '9876500000' }],
+        stage: 'New',
+      },
+    ];
+    (getContacts as jest.Mock).mockImplementation(async (params: any = {}) => {
+      const q = String(params?.search || '').toLowerCase();
+      const t = String(params?.type || '').toLowerCase();
+      const records = allContacts.filter((c) => {
+        if (t === 'business' && !c.company) return false;
+        if (t === 'individual' && c.company) return false;
+        if (q) {
+          return (
+            c.fullName.toLowerCase().includes(q) ||
+            (c.company || '').toLowerCase().includes(q) ||
+            (c.phones?.[0]?.number || '').includes(q)
+          );
+        }
+        return true;
+      });
+      return {
+        data: {
+          records,
+          total: records.length,
+        },
+      };
     });
   });
 
@@ -143,15 +160,24 @@ describe('ContactsScreen Contact-Detail-Style UI', () => {
     expect(getAllByText('WhatsApp').length).toBe(2);
     expect(getAllByText('Email').length).toBe(2);
 
-    // Filter to Business contacts only
+    // Filter to Business contacts only (server-driven)
     fireEvent.press(getByText('Business'));
+    await waitFor(
+      () => expect(getContacts).toHaveBeenCalledWith(expect.objectContaining({ type: 'business' }), expect.anything()),
+      { timeout: 2500 }
+    );
+    await waitFor(() => expect(queryByText('Neha Verma')).toBeNull(), { timeout: 2500 });
     expect(getByText('Rohan Kapoor')).toBeTruthy();
-    expect(queryByText('Neha Verma')).toBeNull();
 
-    // Filter to All and search
+    // Filter to All and debounced server search
     fireEvent.press(getByText('All'));
+    await waitFor(() => expect(getByText('Neha Verma')).toBeTruthy(), { timeout: 3000 });
     fireEvent.changeText(getByPlaceholderText('Search name, phone, company...'), 'Neha');
+    await waitFor(
+      () => expect(getContacts).toHaveBeenCalledWith(expect.objectContaining({ search: 'Neha' }), expect.anything()),
+      { timeout: 3000 }
+    );
+    await waitFor(() => expect(queryByText('Rohan Kapoor')).toBeNull(), { timeout: 3000 });
     expect(getByText('Neha Verma')).toBeTruthy();
-    expect(queryByText('Rohan Kapoor')).toBeNull();
-  });
+  }, 15000);
 });

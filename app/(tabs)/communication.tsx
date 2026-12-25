@@ -74,30 +74,82 @@ export default function CommunicationHub() {
     const [unreadConvos, setUnreadConvos] = useState<any[]>([]);
     const [waGroups, setWaGroups] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const [searching, setSearching] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [page, setPage] = useState(1);
+    const [hasMore, setHasMore] = useState(true);
     const [searchQ, setSearchQ] = useState('');
+    const [debouncedSearchQ, setDebouncedSearchQ] = useState('');
     const [emailError, setEmailError] = useState<string | null>(null);
     const [selectedItem, setSelectedItem] = useState<any>(null);
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
+    const requestIdRef = useRef<number>(0);
+    const abortRef = useRef<AbortController | null>(null);
+    const didInitSearchRef = useRef(false);
+    const prevEmailSearchRef = useRef(false);
 
-    const fetchAll = useCallback(async (isRefresh = false) => {
-        if (!isRefresh) setLoading(true);
-        else setRefreshing(true);
+    useEffect(() => {
+        if (!didInitSearchRef.current) {
+            didInitSearchRef.current = true;
+            return;
+        }
+        setSearching(searchQ.trim().length > 0);
+        const timer = setTimeout(() => {
+            setDebouncedSearchQ(searchQ.trim());
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [searchQ]);
+
+    const fetchAll = useCallback(async (isRefresh = false, targetPage = 1, shouldAppend = false) => {
+        if (abortRef.current) abortRef.current.abort();
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        abortRef.current = controller;
+        const reqId = ++requestIdRef.current;
+
+        if (shouldAppend) setLoadingMore(true);
+        else if (isRefresh) setRefreshing(true);
+        else if (activities.length === 0 && aiConvos.length === 0 && emails.length === 0) setLoading(true);
+        else setSearching(true);
 
         try {
-            // SYNC NATIVE CALL LOGS (Android Only)
-            if (isRefresh) {
+            if (isRefresh && targetPage === 1) {
                 await CallSyncService.syncLogs();
             }
 
+            const limit = 25;
+            const q = debouncedSearchQ;
+            const streamParams: Record<string, any> = { page: String(targetPage), limit: String(limit) };
+            const aiParams: Record<string, any> = { page: String(targetPage), limit: String(limit) };
+            if (q) {
+                streamParams.search = q;
+                aiParams.search = q;
+            }
+            if (channel !== 'all' && channel !== 'Email' && channel !== 'AI') {
+                streamParams.channel = channel;
+                aiParams.channel = channel;
+            }
+            if (subTab === 'matched' || subTab === 'unmatched') {
+                streamParams.subTab = subTab;
+                aiParams.subTab = subTab;
+            } else if (subTab === 'unread') {
+                aiParams.unreadOnly = 'true';
+            }
+
+            const signalOpt = controller ? { signal: controller.signal } : undefined;
             const [msgRes, aiRes, unreadRes] = await Promise.all([
-                safeApiCall(() => getMessagingStream()),
-                safeApiCall(() => getAiConversations()),
-                typeof getUnreadConversations === 'function'
+                safeApiCall(() => getMessagingStream(streamParams, signalOpt)),
+                safeApiCall(() => getAiConversations(aiParams, signalOpt)),
+                targetPage === 1 && typeof getUnreadConversations === 'function'
                     ? safeApiCall(() => getUnreadConversations())
                     : Promise.resolve({ data: [] }),
             ]);
+
+            if (reqId !== requestIdRef.current) return;
+
+            let msgCount = 0;
+            let aiCount = 0;
 
             if (msgRes.data) {
                 const mapped = msgRes.data.map((act: any) => {
@@ -134,7 +186,8 @@ export default function CommunicationHub() {
                         thread: act.thread || []
                     };
                 });
-                setActivities(mapped);
+                msgCount = mapped.length;
+                setActivities(prev => (shouldAppend ? [...prev, ...mapped] : mapped));
             }
 
             if (aiRes.data) {
@@ -153,10 +206,14 @@ export default function CommunicationHub() {
                     status: conv.status,
                     messages: conv.messages
                 }));
-                setAiConvos(mappedAI);
+                aiCount = mappedAI.length;
+                setAiConvos(prev => (shouldAppend ? [...prev, ...mappedAI] : mappedAI));
             }
 
-            if (Array.isArray(unreadRes.data)) {
+            setPage(targetPage);
+            setHasMore(msgCount >= limit || aiCount >= limit);
+
+            if (targetPage === 1 && Array.isArray(unreadRes.data)) {
                 setUnreadConvos(unreadRes.data.map((conv: any) => ({
                     id: conv._id,
                     participant: conv.lead ? `${conv.lead.firstName || ''} ${conv.lead.lastName || ''}`.trim() : (conv.contact ? `${conv.contact.firstName || ''} ${conv.contact.lastName || ''}`.trim() : (conv.phoneNumber || 'Unread Thread')),
@@ -173,9 +230,10 @@ export default function CommunicationHub() {
                 })));
             }
 
-            // Force fetch emails if manually refreshing or channel is selected or first load
-            if (isRefresh || channel === 'Email' || emails.length === 0) {
-                const emailRes = await safeApiCallSingle<any>(() => getEmails({ limit: 20 }));
+            if (targetPage === 1 && (isRefresh || channel === 'Email' || emails.length === 0 || Boolean(q) || prevEmailSearchRef.current)) {
+                prevEmailSearchRef.current = Boolean(q);
+                const emailRes = await safeApiCallSingle<any>(() => getEmails({ limit: 25, ...(q ? { search: q } : {}) }, signalOpt));
+                if (reqId !== requestIdRef.current) return;
 
                 if (emailRes.error) {
                     setEmailError('oauth');
@@ -200,19 +258,35 @@ export default function CommunicationHub() {
                     }
                 }
             }
-
-        } catch (e) {
-            console.error("[CommHub] Fetch error:", e);
+        } catch (e: any) {
+            if (e?.name !== 'AbortError' && e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {
+                console.error("[CommHub] Fetch error:", e);
+            }
         } finally {
-            setLoading(false);
-            setRefreshing(false);
-            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
+            if (reqId === requestIdRef.current) {
+                setLoading(false);
+                setSearching(false);
+                setRefreshing(false);
+                setLoadingMore(false);
+                Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
+            }
         }
-    }, [channel, emails.length]);
+    }, [channel, subTab, debouncedSearchQ]);
 
     useEffect(() => {
-        fetchAll();
+        fetchAll(false, 1, false);
+    }, [fetchAll]);
+
+    useEffect(() => {
+        return () => {
+            if (abortRef.current) abortRef.current.abort();
+        };
     }, []);
+
+    const loadMore = useCallback(() => {
+        if (!hasMore || loadingMore || loading || refreshing || searching || subTab === 'groups') return;
+        fetchAll(false, page + 1, true);
+    }, [hasMore, loadingMore, loading, refreshing, searching, subTab, page, fetchAll]);
 
     // Real-time SSE updates on Web (EventSource + single-use stream ticket)
     useEffect(() => {
@@ -303,15 +377,6 @@ export default function CommunicationHub() {
         if (subTab === 'matched') base = base.filter(i => i.isMatched);
         else if (subTab === 'unmatched') base = base.filter(i => !i.isMatched);
 
-        // Search
-        if (searchQ.trim()) {
-            const q = searchQ.toLowerCase();
-            base = base.filter(i =>
-                (i.participant || '').toLowerCase().includes(q) ||
-                (i.subject || '').toLowerCase().includes(q)
-            );
-        }
-
         // Deduplicate using a Set to prevent FlatList key errors
         const seen = new Set();
         return base.filter(i => {
@@ -399,6 +464,7 @@ export default function CommunicationHub() {
                             placeholderTextColor="#94A3B8"
                             style={styles.searchInput}
                         />
+                        {searching && <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />}
                         {searchQ.length > 0 && (
                             <TouchableOpacity onPress={() => setSearchQ('')} accessibilityLabel="Clear search">
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
@@ -485,7 +551,10 @@ export default function CommunicationHub() {
                         data={displayItems}
                         keyExtractor={item => `${item.id}_${item.via}`}
                         contentContainerStyle={styles.listContent}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => fetchAll(true)} tintColor={accentBlue} />}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.5}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 18 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => fetchAll(true, 1, false)} tintColor={accentBlue} />}
                         renderItem={({ item }) => (
                             <InboxRow
                                 item={item}

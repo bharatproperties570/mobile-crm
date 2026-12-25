@@ -11,7 +11,6 @@ const TAB_ITEM_WIDTH = 74;
 
 export const TABS_CONFIG = [
     { name: 'index', label: 'Home', icon: 'home-outline', iconActive: 'home' },
-    { name: 'rental-field', label: 'Rental Ops', icon: 'key-outline', iconActive: 'key' },
     { name: 'leads', label: 'Leads', icon: 'people-outline', iconActive: 'people' },
     { name: 'deals', label: 'Deals', icon: 'wallet-outline', iconActive: 'wallet' },
     { name: 'bookings', label: 'Bookings', icon: 'document-text-outline', iconActive: 'document-text' },
@@ -23,6 +22,7 @@ export const TABS_CONFIG = [
     { name: 'projects', label: 'Projects', icon: 'layers-outline', iconActive: 'layers' },
     { name: 'marketing', label: 'Marketing', icon: 'megaphone-outline', iconActive: 'megaphone' },
     { name: 'intake', label: 'Intake', icon: 'scan-outline', iconActive: 'scan' },
+    { name: 'rental-field', label: 'Rental Ops', icon: 'key-outline', iconActive: 'key' },
 ];
 
 const AnimatedTabItem = ({ route, isFocused, activeColor, mutedColor, isDark, navigation, config }: any) => {
@@ -110,11 +110,17 @@ export function CustomTabBar({ state, descriptors, navigation }: any) {
     const mutedColor = isDark ? '#94A3B8' : '#64748B';
     const bottomOffset = Math.max(insets?.bottom ?? 0, 12);
 
-    const visibleRoutes = (state?.routes || []).filter((route: any) => {
-        const options = descriptors?.[route.key]?.options || {};
-        const cfg = TABS_CONFIG.find((t) => t.name === route.name);
-        return Boolean(cfg && options.href !== null);
-    });
+    const visibleRoutes = (state?.routes || [])
+        .filter((route: any) => {
+            const options = descriptors?.[route.key]?.options || {};
+            const cfg = TABS_CONFIG.find((t) => t.name === route.name);
+            return Boolean(cfg && options.href !== null);
+        })
+        .sort((a: any, b: any) => {
+            const ia = TABS_CONFIG.findIndex((t) => t.name === a.name);
+            const ib = TABS_CONFIG.findIndex((t) => t.name === b.name);
+            return ia - ib;
+        });
 
     useEffect(() => {
         const currentRoute = state?.routes?.[state?.index];

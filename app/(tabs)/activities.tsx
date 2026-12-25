@@ -14,6 +14,7 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
@@ -56,6 +57,240 @@ const PRIORITY_META: Record<string, { color: string; emoji: string }> = {
 const TYPE_TABS = ["All", "Call", "Email", "Meeting", "Site Visit", "Task"];
 const STATUS_TABS = ["Pending", "Today", "Overdue", "Completed", "All"];
 
+const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
+    item: Activity;
+    onPress: () => void;
+    onDelete: (id: string) => void;
+    onEdit: (id: string | undefined) => void;
+    onReschedule: (item: Activity) => void;
+    onComplete: (item: Activity) => void;
+    onPlayAudio: (id: string, url: string) => void;
+    isPlaying: boolean;
+    onCall: (mobile: string, item: Activity) => void;
+    onWhatsApp: (mobile: string) => void;
+    findUser: (id: string) => any;
+    onSwipeWillOpen?: (ref: any) => void;
+}) => {
+    const { theme: cardTheme, isDarkMode: cardIsDark } = useTheme();
+    const darkModeActive = Boolean(cardIsDark) || cardTheme.background === '#121212' || cardTheme.background === '#0F172A';
+    const cBg = darkModeActive ? (cardTheme.card || '#181818') : '#FFFFFF';
+    const cBorder = darkModeActive ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+    const cSubBg = darkModeActive ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC';
+    const cText = darkModeActive ? (cardTheme.text || '#FFFFFF') : '#0F172A';
+    const cSecondary = darkModeActive ? (cardTheme.textSecondary || '#CBD5E1') : (cardTheme.textSecondary || '#475569');
+    const cMuted = darkModeActive ? (cardTheme.textMuted || cardTheme.textLight || '#94A3B8') : (cardTheme.textMuted || cardTheme.textLight || '#64748B');
+    const cAccent = darkModeActive ? '#60A5FA' : '#2563EB';
+    const swipeableRef = useRef<any>(null);
+
+    const scaleAnim = useRef(new Animated.Value(1)).current;
+
+    const animatePress = (toValue: number) => {
+        Animated.spring(scaleAnim, {
+            toValue,
+            useNativeDriver: true,
+            tension: 100,
+            friction: 5
+        }).start();
+    };
+    const metaMap = darkModeActive ? TYPE_META_DARK : TYPE_META_LIGHT;
+    const meta = metaMap[item.type] || { color: darkModeActive ? "#94A3B8" : "#64748B", icon: "list-outline", emoji: "📌" };
+    const statusStyle = darkModeActive
+        ? (STATUS_COLORS_DARK[item.status] || { bg: "rgba(148, 163, 184, 0.14)", text: "#94A3B8", border: "rgba(148, 163, 184, 0.25)" })
+        : (STATUS_COLORS_LIGHT[item.status] || { bg: "#F1F5F9", text: "#475569", border: "#E2E8F0" });
+    const priorityMeta = PRIORITY_META[item.priority] || PRIORITY_META["Normal"];
+    const dueDate = item.dueDate ? new Date(item.dueDate) : null;
+    const isValidDueDate = dueDate && !isNaN(dueDate.getTime());
+    const isToday = isValidDueDate ? dueDate!.toDateString() === new Date().toDateString() : false;
+    const isOverdue = isValidDueDate ? (dueDate! < new Date() && item.status !== "Completed") : false;
+    const related = (item as any).relatedTo?.[0];
+    const relatedName = related?.name || (item as any).entityName || "";
+    const relatedMobile = related?.mobile || "";
+
+    const assignedName = useMemo(() => {
+        const performedBy = (item as any).performedBy;
+        if (performedBy && typeof performedBy === 'string' &&
+            performedBy !== "System" &&
+            performedBy !== "Bharat Properties") {
+            return performedBy;
+        }
+
+        const assigned = item.assignedTo;
+        if (assigned) {
+            if (typeof assigned === 'object' && assigned !== null) {
+                const name = (assigned as any).fullName || (assigned as any).name || (assigned as any).lookup_value;
+                if (name && name !== "Bharat Properties") return name;
+            }
+            const user = findUser(String(assigned));
+            if (user && (user.fullName || user.name) && user.name !== "Bharat Properties") return user.fullName || user.name;
+        }
+
+        const creator = (item as any).createdBy || (item as any).creator || (item as any).user || (item as any).author;
+        if (creator) {
+            if (typeof creator === 'object' && creator !== null) {
+                const name = (creator as any).fullName || (creator as any).name || (creator as any).lookup_value;
+                if (name && name !== "Bharat Properties") return name;
+            }
+            const user = findUser(String(creator));
+            if (user && (user.fullName || user.name)) return user.fullName || user.name;
+        }
+
+        return "Unassigned";
+    }, [item.assignedTo, (item as any).createdBy, (item as any).creator, (item as any).user, (item as any).author, (item as any).performedBy, findUser]);
+
+    const renderLeftActions = () => (
+        <View style={styles.leftActions}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: darkModeActive ? '#1E40AF' : "#2563EB" }]} onPress={() => { swipeableRef.current?.close(); onEdit(item._id); }}>
+                <Ionicons name="create" size={22} color="#fff" />
+                <Text style={styles.swipeLabel}>Edit</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: darkModeActive ? '#991B1B' : "#EF4444" }]} onPress={() => { swipeableRef.current?.close(); onDelete(item._id!); }}>
+                <Ionicons name="trash" size={22} color="#fff" />
+                <Text style={styles.swipeLabel}>Delete</Text>
+            </TouchableOpacity>
+        </View>
+    );
+
+    const renderRightActions = () => (
+        <View style={styles.rightActions}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: darkModeActive ? '#92400E' : "#F59E0B" }]} onPress={() => { swipeableRef.current?.close(); onReschedule(item); }}>
+                <Ionicons name="calendar-outline" size={22} color="#fff" />
+                <Text style={styles.swipeLabel}>Reschedule</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: darkModeActive ? '#065F46' : "#10B981" }]} onPress={() => { swipeableRef.current?.close(); onComplete(item); }}>
+                <Ionicons name="checkmark-circle-outline" size={22} color="#fff" />
+                <Text style={styles.swipeLabel}>Complete</Text>
+            </TouchableOpacity>
+        </View>
+    );
+
+    return (
+        <Swipeable
+            ref={swipeableRef}
+            renderLeftActions={renderLeftActions}
+            renderRightActions={renderRightActions}
+            overshootLeft={false}
+            overshootRight={false}
+            onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
+        >
+            <Pressable
+                onPressIn={() => animatePress(0.98)}
+                onPressOut={() => animatePress(1)}
+                onPress={onPress}
+            >
+                <Animated.View style={[
+                    styles.card,
+                    { backgroundColor: cBg, borderColor: cBorder, transform: [{ scale: scaleAnim }] },
+                    isOverdue && {
+                        borderColor: darkModeActive ? 'rgba(248, 113, 113, 0.45)' : '#FCA5A5',
+                        backgroundColor: darkModeActive ? 'rgba(239, 68, 68, 0.08)' : '#FFFBFB',
+                    }
+                ]}>
+                    <View style={styles.cardTopRow}>
+                        <View style={[styles.cardIconBox, { backgroundColor: meta.color + (darkModeActive ? '24' : '15'), borderColor: meta.color + '40' }]}>
+                            <Ionicons name={meta.icon as any} size={18} color={meta.color} />
+                        </View>
+
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.cardHeader}>
+                                <View style={[styles.typeBadge, { backgroundColor: meta.color + (darkModeActive ? '20' : '14'), borderColor: meta.color + '35' }]}>
+                                    <Text style={styles.typeEmoji}>{meta.emoji}</Text>
+                                    <Text style={[styles.typeText, { color: meta.color }]}>{item.type.toUpperCase()}</Text>
+                                </View>
+                                <View style={[styles.statusBadge, { backgroundColor: statusStyle.bg, borderColor: statusStyle.border }]}>
+                                    <Text style={[styles.statusBadgeText, { color: statusStyle.text }]}>{item.status}</Text>
+                                </View>
+                            </View>
+                            <Text style={[styles.subject, { color: cText }]} numberOfLines={2}>{item.subject}</Text>
+                        </View>
+                    </View>
+
+                    {relatedName || relatedMobile || item.details?.audioUrl ? (
+                        <View style={[styles.clientRow, { backgroundColor: cSubBg, borderColor: cBorder }]}>
+                            <View style={styles.clientInfoInline}>
+                                {relatedName ? (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
+                                        <Ionicons name="person-circle-outline" size={14} color={cMuted} />
+                                        <Text style={[styles.clientName, { color: cSecondary }]} numberOfLines={1}>{relatedName}</Text>
+                                    </View>
+                                ) : null}
+                                {relatedName && relatedMobile ? (
+                                    <Text style={[styles.clientDot, { color: cMuted }]}>•</Text>
+                                ) : null}
+                                {relatedMobile ? (
+                                    <Text style={[styles.clientMobile, { color: cMuted }]} numberOfLines={1}>{relatedMobile}</Text>
+                                ) : null}
+                            </View>
+
+                            <View style={styles.actionGroup}>
+                                {relatedMobile ? (
+                                    <>
+                                        <TouchableOpacity
+                                            style={[styles.actionBtn, { backgroundColor: '#2563EB' + (darkModeActive ? '24' : '15'), borderColor: '#2563EB35' }]}
+                                            onPress={() => onCall(relatedMobile, item)}
+                                            accessibilityLabel="Call contact"
+                                        >
+                                            <Ionicons name="call" size={13} color={cAccent} />
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                            style={[styles.actionBtn, { backgroundColor: darkModeActive ? 'rgba(34, 197, 94, 0.20)' : '#DCFCE7', borderColor: darkModeActive ? 'rgba(74, 222, 128, 0.30)' : '#BBF7D0' }]}
+                                            onPress={() => onWhatsApp(relatedMobile)}
+                                            accessibilityLabel="WhatsApp contact"
+                                        >
+                                            <Ionicons name="logo-whatsapp" size={13} color={darkModeActive ? '#4ADE80' : '#16A34A'} />
+                                        </TouchableOpacity>
+                                    </>
+                                ) : null}
+
+                                {item.details?.audioUrl ? (
+                                    <TouchableOpacity
+                                        style={[
+                                            styles.playBadge,
+                                            {
+                                                backgroundColor: isPlaying ? '#2563EB' : ('#2563EB' + (darkModeActive ? '24' : '15')),
+                                                borderColor: '#2563EB35',
+                                            },
+                                        ]}
+                                        onPress={() => onPlayAudio(item._id!, item.details.audioUrl)}
+                                    >
+                                        <Ionicons name={isPlaying ? "pause" : "play"} size={11} color={isPlaying ? "#fff" : cAccent} />
+                                        <Text style={[styles.playBadgeText, { color: isPlaying ? "#fff" : cAccent }]}>
+                                            {isPlaying ? "PLAYING" : "VOICE"}
+                                        </Text>
+                                    </TouchableOpacity>
+                                ) : null}
+                            </View>
+                        </View>
+                    ) : null}
+
+                    <View style={[styles.cardFooter, { borderTopColor: cBorder }]}>
+                        <View style={styles.metaGroup}>
+                            <Ionicons name={isOverdue ? "alert-circle" : "calendar-outline"} size={13} color={isOverdue ? "#EF4444" : cMuted} />
+                            <Text style={[styles.metaText, { color: cMuted }, isOverdue && { color: "#EF4444", fontWeight: "800" }]}>
+                                {isToday ? "Today" : (isValidDueDate ? dueDate!.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : "No Due Date")}
+                                {item.dueTime ? ` @ ${item.dueTime}` : ""}
+                            </Text>
+                        </View>
+                        <View style={[styles.priorityPill, { backgroundColor: priorityMeta.color + (darkModeActive ? '20' : '14'), borderColor: priorityMeta.color + '35' }]}>
+                            <Text style={styles.priorityEmoji}>{priorityMeta.emoji}</Text>
+                            <Text style={[styles.priorityText, { color: priorityMeta.color }]}>{item.priority || "Normal"}</Text>
+                        </View>
+                        <View style={styles.assigneeContainer}>
+                            <View style={[styles.assigneeTextContent, { backgroundColor: cSubBg, borderColor: cBorder }]}>
+                                <Text style={[styles.assigneeName, { color: cSecondary }]} numberOfLines={1}>{assignedName}</Text>
+                                {item.assignedTo?.team && (
+                                    <View style={[styles.teamBadge, { backgroundColor: '#2563EB18', borderColor: '#2563EB35' }]}>
+                                        <Text style={[styles.teamBadgeText, { color: cAccent }]}>{item.assignedTo.team.substring(0, 3).toUpperCase()}</Text>
+                                    </View>
+                                )}
+                            </View>
+                        </View>
+                    </View>
+                </Animated.View>
+            </Pressable>
+        </Swipeable>
+    );
+});
+
 export default function ActivitiesScreen() {
     const { theme, isDarkMode } = useTheme();
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
@@ -69,16 +304,10 @@ export default function ActivitiesScreen() {
     const accentBlue = isDark ? '#60A5FA' : '#2563EB';
     const router = useRouter();
     const { trackCall } = useCallTracking();
-    const [activities, setActivities] = useState<Activity[]>([]);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
     const [typeFilter, setTypeFilter] = useState("All");
     const [statusFilter, setStatusFilter] = useState("Pending");
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
     const { findUser } = useUsers();
 
     const activeRowRef = useRef<any>(null);
@@ -89,97 +318,84 @@ export default function ActivitiesScreen() {
         activeRowRef.current = rowRef;
     }, []);
 
-    // Audio Playback State
     const [playingId, setPlayingId] = useState<string | null>(null);
     const [sound, setSound] = useState<Audio.Sound | null>(null);
     const lastFetchTime = useRef<number>(0);
 
-    const fetchActivities = async (pageNum = 1, shouldAppend = false) => {
-        // 1. Instant Cache Load (only on first page, non-append load)
-        if (pageNum === 1 && !shouldAppend && activities.length === 0) {
-            try {
-                const cached = await AsyncStorage.getItem("@cache_activities_list");
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        setActivities(parsed);
-                        setLoading(false); // Show cached data instantly
-                    }
-                }
-            } catch (e) { console.warn("[Activities] Cache read failed", e); }
-        }
-
-        if (activities.length === 0) setLoading(true);
-
-        console.log("[Activities] Senior Fetch: Filtering for Manual Interactions Only");
-        try {
-            const params: any = { 
-                search, 
-                page: String(pageNum),
-                limit: 20, // 🚀 SENIOR: Reduced from 500→20
-                includeCommunications: 'false', // Strict exclusion of WhatsApp/SMS/Email campaigns
-                sortBy: sortConfig.by,
-                sortOrder: String(sortConfig.order)
+    const {
+        items: activities,
+        setItems: setActivities,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadActivities,
+    } = usePaginatedSearch<Activity, { typeFilter: string; statusFilter: string; sortBy: string; sortOrder: number }>({
+        initialFilters: { typeFilter: "All", statusFilter: "Pending", sortBy: "createdAt", sortOrder: -1 },
+        limit: 20,
+        debounceMs: 350,
+        cacheKey: "@cache_activities_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            f.typeFilter === "All" &&
+            f.statusFilter === "Pending" &&
+            f.sortBy === "createdAt" &&
+            f.sortOrder === -1,
+        fetcher: (params, opts) => getActivities(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const params: Record<string, any> = {
+                page: String(pg),
+                limit: String(lim),
+                includeCommunications: 'false',
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
             };
-
-            // If "All" is selected, we let the backend use its $nin communication filter.
-            if (typeFilter !== "All") {
-                params.type = typeFilter;
+            if (q) params.search = q;
+            if (f.typeFilter !== "All") params.type = f.typeFilter;
+            if (["Pending", "Completed", "In Progress"].includes(f.statusFilter)) {
+                params.status = f.statusFilter;
+            } else if (f.statusFilter === "Today" || f.statusFilter === "Overdue") {
+                params.dueFilter = f.statusFilter.toLowerCase();
             }
-
-            // Status Filter Logic
-            if (["Pending", "Completed", "In Progress"].includes(statusFilter)) {
-                params.status = statusFilter;
+            return params;
+        },
+        onResponse: (_res, meta) => {
+            if (meta.page === 1 && !meta.isSearch) {
+                lastFetchTime.current = Date.now();
             }
-
-            const res = await getActivities(params);
-            const data = (res.data || res.records || (Array.isArray(res) ? res : [])) as Activity[];
-            
-            setActivities(prev => {
-                const combined = shouldAppend ? [...prev, ...data] : data;
-                const seen = new Set();
-                const filtered = combined.filter((c: any) => {
-                    const id = c?._id || c?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-
-                // 2. Update Cache (only for first page)
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem("@cache_activities_list", JSON.stringify(filtered.slice(0, 20))).catch(() => {});
-                    lastFetchTime.current = Date.now();
-                }
-
-                return filtered;
-            });
-            
-            setHasMore(data.length === 20);
-            setPage(pageNum);
-        } catch (error) {
-            console.error("Fetch activities error:", error);
+        },
+        onError: (err) => {
+            console.error("Fetch activities error:", err);
             Alert.alert("Error", "Could not synchronize activities with backend");
-        } finally {
-            setLoading(false);
-            setRefreshing(false);
+        },
+    });
+
+    const didMountActFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountActFiltersRef.current) {
+            didMountActFiltersRef.current = true;
+            return;
         }
-    };
+        setHookFilters({
+            typeFilter,
+            statusFilter,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+        });
+    }, [typeFilter, statusFilter, sortConfig, setHookFilters]);
 
     useFocusEffect(
         React.useCallback(() => {
             const now = Date.now();
-            // 🚀 Stale-while-revalidate: Only refetch if cache is stale (>2 min) or empty
-            if (activities.length === 0 || (now - lastFetchTime.current > 120000)) {
-                fetchActivities(1, false);
+            if (lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+                reloadActivities(1);
             }
-        }, [search, typeFilter, statusFilter, sortConfig, activities.length])
+        }, [reloadActivities])
     );
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchActivities(page + 1, true);
-        }
-    }, [loading, hasMore, page, search, typeFilter, statusFilter, sortConfig]);
 
     const handleReschedule = async (item: Activity, timeframe: 'tomorrow' | 'nextWeek') => {
         try {
@@ -191,14 +407,13 @@ export default function ActivitiesScreen() {
                 dueDate: nextDate.toISOString(),
                 status: 'Pending'
             });
-            fetchActivities(1, false);
+            reloadActivities(1);
             Vibration.vibrate(15);
         } catch (e) {
             Alert.alert("Error", "Failed to reschedule activity");
         }
     };
 
-    // Stats
     const pendingCount = activities.filter(a => a.status === "Pending").length;
     const todayCount = activities.filter(a => {
         if (!a.dueDate) return false;
@@ -211,25 +426,19 @@ export default function ActivitiesScreen() {
     const completedCount = activities.filter(a => a.status === "Completed").length;
 
     const filteredActivities = useMemo(() => {
+        const seen = new Set<string>();
         return activities.filter(a => {
+            const id = a._id || (a as any).id;
+            if (id && seen.has(id)) return false;
+            if (id) seen.add(id);
+
             const isExcludedType = ["SMS", "WhatsApp", "Conversation", "Messaging", "RCS", "Chat", "Marketing", "Campaign", "Bulk"].includes(a.type);
             if (isExcludedType) return false;
             
-            // Differentiate Manual vs Automated Call/Email
             const isManual = !a.details?.sid && !a.details?.callSid && !a.details?.isAutomated;
             if ((a.type === "Call" || a.type === "Email") && !isManual) return false;
 
             if (typeFilter !== "All" && a.type !== typeFilter) return false;
-
-            if (search.trim()) {
-                const q = search.toLowerCase();
-                const related = (a as any).relatedTo?.[0];
-                const clientName = related?.name || (a as any).entityName || "";
-                const subj = a.subject || "";
-                if (!subj.toLowerCase().includes(q) && !clientName.toLowerCase().includes(q)) {
-                    return false;
-                }
-            }
 
             if (statusFilter === "Pending") return ["Pending", "In Progress", "Overdue"].includes(a.status);
             if (statusFilter === "Completed") return a.status === "Completed";
@@ -243,7 +452,7 @@ export default function ActivitiesScreen() {
             }
             return true;
         });
-    }, [activities, statusFilter, typeFilter, search]);
+    }, [activities, statusFilter, typeFilter]);
 
     const handlePlayAudio = async (id: string, url: string) => {
         if (!url) {
@@ -298,243 +507,6 @@ export default function ActivitiesScreen() {
         const url = `whatsapp://send?phone=${cleanMobile.startsWith("+") ? cleanMobile : "+" + (cleanMobile.length === 10 ? "91" + cleanMobile : cleanMobile)}`;
         Linking.openURL(url).catch(() => Alert.alert("Error", "WhatsApp is not installed"));
     };
-
-    const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
-        item: Activity;
-        onPress: () => void;
-        onDelete: (id: string) => void;
-        onEdit: (id: string | undefined) => void;
-        onReschedule: (item: Activity) => void;
-        onComplete: (item: Activity) => void;
-        onPlayAudio: (id: string, url: string) => void;
-        isPlaying: boolean;
-        onCall: (mobile: string, item: Activity) => void;
-        onWhatsApp: (mobile: string) => void;
-        findUser: (id: string) => any;
-        onSwipeWillOpen?: (ref: any) => void;
-    }) => {
-        const { theme: cardTheme, isDarkMode: cardIsDark } = useTheme();
-        const darkModeActive = Boolean(cardIsDark) || cardTheme.background === '#121212' || cardTheme.background === '#0F172A';
-        const cBg = darkModeActive ? (cardTheme.card || '#181818') : '#FFFFFF';
-        const cBorder = darkModeActive ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
-        const cSubBg = darkModeActive ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC';
-        const cText = darkModeActive ? (cardTheme.text || '#FFFFFF') : '#0F172A';
-        const cSecondary = darkModeActive ? (cardTheme.textSecondary || '#CBD5E1') : (cardTheme.textSecondary || '#475569');
-        const cMuted = darkModeActive ? (cardTheme.textMuted || cardTheme.textLight || '#94A3B8') : (cardTheme.textMuted || cardTheme.textLight || '#64748B');
-        const cAccent = darkModeActive ? '#60A5FA' : '#2563EB';
-        const swipeableRef = useRef<any>(null);
-
-        const scaleAnim = useRef(new Animated.Value(1)).current;
-
-        const animatePress = (toValue: number) => {
-            Animated.spring(scaleAnim, {
-                toValue,
-                useNativeDriver: true,
-                tension: 100,
-                friction: 5
-            }).start();
-        };
-        const metaMap = isDark ? TYPE_META_DARK : TYPE_META_LIGHT;
-        const meta = metaMap[item.type] || { color: isDark ? "#94A3B8" : "#64748B", icon: "list-outline", emoji: "📌" };
-        const statusStyle = isDark
-            ? (STATUS_COLORS_DARK[item.status] || { bg: "rgba(148, 163, 184, 0.14)", text: "#94A3B8", border: "rgba(148, 163, 184, 0.25)" })
-            : (STATUS_COLORS_LIGHT[item.status] || { bg: "#F1F5F9", text: "#475569", border: "#E2E8F0" });
-        const priorityMeta = PRIORITY_META[item.priority] || PRIORITY_META["Normal"];
-        const dueDate = item.dueDate ? new Date(item.dueDate) : null;
-        const isValidDueDate = dueDate && !isNaN(dueDate.getTime());
-        const isToday = isValidDueDate ? dueDate!.toDateString() === new Date().toDateString() : false;
-        const isOverdue = isValidDueDate ? (dueDate! < new Date() && item.status !== "Completed") : false;
-        const related = (item as any).relatedTo?.[0];
-        const relatedName = related?.name || (item as any).entityName || "";
-        const relatedMobile = related?.mobile || "";
-
-        const assignedName = useMemo(() => {
-            // 1. Resolve Performed By (The ACTUAL Actor) - HIGHEST PRIORITY for professional oversight
-            const performedBy = (item as any).performedBy;
-            if (performedBy && typeof performedBy === 'string' && 
-                performedBy !== "System" && 
-                performedBy !== "Bharat Properties") { 
-                return performedBy;
-            }
-
-            // 2. Resolve Assigned To (Object or ID) 
-            const assigned = item.assignedTo;
-            if (assigned) {
-                if (typeof assigned === 'object' && assigned !== null) {
-                    const name = (assigned as any).fullName || (assigned as any).name || (assigned as any).lookup_value;
-                    if (name && name !== "Bharat Properties") return name;
-                }
-                const user = findUser(String(assigned));
-                if (user && (user.fullName || user.name) && user.name !== "Bharat Properties") return user.fullName || user.name;
-            }
-
-            // 3. Resolve Creator (Fallback)
-            const creator = (item as any).createdBy || (item as any).creator || (item as any).user || (item as any).author;
-            if (creator) {
-                if (typeof creator === 'object' && creator !== null) {
-                    const name = (creator as any).fullName || (creator as any).name || (creator as any).lookup_value;
-                    if (name && name !== "Bharat Properties") return name;
-                }
-                const user = findUser(String(creator));
-                if (user && (user.fullName || user.name)) return user.fullName || user.name;
-            }
-
-            return "Unassigned";
-        }, [item.assignedTo, (item as any).createdBy, (item as any).creator, (item as any).user, (item as any).author, (item as any).performedBy, findUser]);
-
-        const renderLeftActions = () => (
-            <View style={styles.leftActions}>
-                <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#1E40AF' : "#2563EB" }]} onPress={() => { swipeableRef.current?.close(); onEdit(item._id); }}>
-                    <Ionicons name="create" size={22} color="#fff" />
-                    <Text style={styles.swipeLabel}>Edit</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#991B1B' : "#EF4444" }]} onPress={() => { swipeableRef.current?.close(); onDelete(item._id!); }}>
-                    <Ionicons name="trash" size={22} color="#fff" />
-                    <Text style={styles.swipeLabel}>Delete</Text>
-                </TouchableOpacity>
-            </View>
-        );
-
-        const renderRightActions = () => (
-            <View style={styles.rightActions}>
-                <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#92400E' : "#F59E0B" }]} onPress={() => { swipeableRef.current?.close(); onReschedule(item); }}>
-                    <Ionicons name="calendar-outline" size={22} color="#fff" />
-                    <Text style={styles.swipeLabel}>Reschedule</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#065F46' : "#10B981" }]} onPress={() => { swipeableRef.current?.close(); onComplete(item); }}>
-                    <Ionicons name="checkmark-circle-outline" size={22} color="#fff" />
-                    <Text style={styles.swipeLabel}>Complete</Text>
-                </TouchableOpacity>
-            </View>
-        );
-
-        return (
-            <Swipeable 
-                ref={swipeableRef} 
-                renderLeftActions={renderLeftActions} 
-                renderRightActions={renderRightActions} 
-                overshootLeft={false} 
-                overshootRight={false}
-                onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
-            >
-                <Pressable 
-                    onPressIn={() => animatePress(0.98)}
-                    onPressOut={() => animatePress(1)}
-                    onPress={onPress}
-                >
-                    <Animated.View style={[
-                        styles.card, 
-                        { backgroundColor: cBg, borderColor: cBorder, transform: [{ scale: scaleAnim }] },
-                        isOverdue && {
-                            borderColor: darkModeActive ? 'rgba(248, 113, 113, 0.45)' : '#FCA5A5',
-                            backgroundColor: darkModeActive ? 'rgba(239, 68, 68, 0.08)' : '#FFFBFB',
-                        }
-                    ]}>
-                        <View style={styles.cardTopRow}>
-                            <View style={[styles.cardIconBox, { backgroundColor: meta.color + (darkModeActive ? '24' : '15'), borderColor: meta.color + '40' }]}>
-                                <Ionicons name={meta.icon as any} size={18} color={meta.color} />
-                            </View>
-
-                            <View style={{ flex: 1 }}>
-                                <View style={styles.cardHeader}>
-                                    <View style={[styles.typeBadge, { backgroundColor: meta.color + (darkModeActive ? '20' : '14'), borderColor: meta.color + '35' }]}>
-                                        <Text style={styles.typeEmoji}>{meta.emoji}</Text>
-                                        <Text style={[styles.typeText, { color: meta.color }]}>{item.type.toUpperCase()}</Text>
-                                    </View>
-                                    <View style={[styles.statusBadge, { backgroundColor: statusStyle.bg, borderColor: statusStyle.border }]}>
-                                        <Text style={[styles.statusBadgeText, { color: statusStyle.text }]}>{item.status}</Text>
-                                    </View>
-                                </View>
-                                <Text style={[styles.subject, { color: cText }]} numberOfLines={2}>{item.subject}</Text>
-                            </View>
-                        </View>
-
-                        {relatedName || relatedMobile || item.details?.audioUrl ? (
-                            <View style={[styles.clientRow, { backgroundColor: cSubBg, borderColor: cBorder }]}>
-                                <View style={styles.clientInfoInline}>
-                                    {relatedName ? (
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
-                                            <Ionicons name="person-circle-outline" size={14} color={cMuted} />
-                                            <Text style={[styles.clientName, { color: cSecondary }]} numberOfLines={1}>{relatedName}</Text>
-                                        </View>
-                                    ) : null}
-                                    {relatedName && relatedMobile ? (
-                                        <Text style={[styles.clientDot, { color: cMuted }]}>•</Text>
-                                    ) : null}
-                                    {relatedMobile ? (
-                                        <Text style={[styles.clientMobile, { color: cMuted }]} numberOfLines={1}>{relatedMobile}</Text>
-                                    ) : null}
-                                </View>
-
-                                <View style={styles.actionGroup}>
-                                    {relatedMobile ? (
-                                        <>
-                                            <TouchableOpacity
-                                                style={[styles.actionBtn, { backgroundColor: '#2563EB' + (darkModeActive ? '24' : '15'), borderColor: '#2563EB35' }]}
-                                                onPress={() => onCall(relatedMobile, item)}
-                                                accessibilityLabel="Call contact"
-                                            >
-                                                <Ionicons name="call" size={13} color={cAccent} />
-                                            </TouchableOpacity>
-                                            <TouchableOpacity
-                                                style={[styles.actionBtn, { backgroundColor: darkModeActive ? 'rgba(34, 197, 94, 0.20)' : '#DCFCE7', borderColor: darkModeActive ? 'rgba(74, 222, 128, 0.30)' : '#BBF7D0' }]}
-                                                onPress={() => onWhatsApp(relatedMobile)}
-                                                accessibilityLabel="WhatsApp contact"
-                                            >
-                                                <Ionicons name="logo-whatsapp" size={13} color={darkModeActive ? '#4ADE80' : '#16A34A'} />
-                                            </TouchableOpacity>
-                                        </>
-                                    ) : null}
-
-                                    {item.details?.audioUrl ? (
-                                        <TouchableOpacity
-                                            style={[
-                                                styles.playBadge,
-                                                {
-                                                    backgroundColor: isPlaying ? '#2563EB' : ('#2563EB' + (darkModeActive ? '24' : '15')),
-                                                    borderColor: '#2563EB35',
-                                                },
-                                            ]}
-                                            onPress={() => onPlayAudio(item._id!, item.details.audioUrl)}
-                                        >
-                                            <Ionicons name={isPlaying ? "pause" : "play"} size={11} color={isPlaying ? "#fff" : cAccent} />
-                                            <Text style={[styles.playBadgeText, { color: isPlaying ? "#fff" : cAccent }]}>
-                                                {isPlaying ? "PLAYING" : "VOICE"}
-                                            </Text>
-                                        </TouchableOpacity>
-                                    ) : null}
-                                </View>
-                            </View>
-                        ) : null}
-
-                        <View style={[styles.cardFooter, { borderTopColor: cBorder }]}>
-                            <View style={styles.metaGroup}>
-                                <Ionicons name={isOverdue ? "alert-circle" : "calendar-outline"} size={13} color={isOverdue ? "#EF4444" : cMuted} />
-                                <Text style={[styles.metaText, { color: cMuted }, isOverdue && { color: "#EF4444", fontWeight: "800" }]}>
-                                    {isToday ? "Today" : (isValidDueDate ? dueDate!.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : "No Due Date")}
-                                    {item.dueTime ? ` @ ${item.dueTime}` : ""}
-                                </Text>
-                            </View>
-                            <View style={[styles.priorityPill, { backgroundColor: priorityMeta.color + (darkModeActive ? '20' : '14'), borderColor: priorityMeta.color + '35' }]}>
-                                <Text style={styles.priorityEmoji}>{priorityMeta.emoji}</Text>
-                                <Text style={[styles.priorityText, { color: priorityMeta.color }]}>{item.priority || "Normal"}</Text>
-                            </View>
-                            <View style={styles.assigneeContainer}>
-                                <View style={[styles.assigneeTextContent, { backgroundColor: cSubBg, borderColor: cBorder }]}>
-                                    <Text style={[styles.assigneeName, { color: cSecondary }]} numberOfLines={1}>{assignedName}</Text>
-                                    {item.assignedTo?.team && (
-                                        <View style={[styles.teamBadge, { backgroundColor: '#2563EB18', borderColor: '#2563EB35' }]}>
-                                            <Text style={[styles.teamBadgeText, { color: cAccent }]}>{item.assignedTo.team.substring(0, 3).toUpperCase()}</Text>
-                                        </View>
-                                    )}
-                                </View>
-                            </View>
-                        </View>
-                    </Animated.View>
-                </Pressable>
-        </Swipeable>
-        );
-    });
 
     return (
         <View style={[styles.container, { backgroundColor: pageBg }]}>
@@ -639,6 +611,9 @@ export default function ActivitiesScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
+                        {(searching || (loading && activities.length > 0)) && (
+                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                        )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear search">
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
@@ -694,7 +669,7 @@ export default function ActivitiesScreen() {
                 </View>
             </View>
 
-            {loading ? (
+            {loading && activities.length === 0 ? (
                 <View style={styles.center}>
                     <ActivityIndicator size="large" color={accentBlue} />
                     <Text style={[styles.loadingText, { color: secondaryText }]}>Syncing Activities...</Text>
@@ -779,8 +754,8 @@ export default function ActivitiesScreen() {
                     removeClippedSubviews={true}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchActivities(1, false); }} tintColor={accentBlue} />}
-                    ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 20 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accentBlue} />}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 20 }} /> : null}
                     ListEmptyComponent={
                         <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <View style={[styles.emptyIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF', borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE' }]}>

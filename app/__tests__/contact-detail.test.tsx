@@ -375,9 +375,10 @@ describe('ContactDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     expect(getAllByText('Plot 14, Sector 7, Kurukshetra, Haryana').length).toBeGreaterThanOrEqual(1);
     expect(getByText(/Last activity:/)).toBeTruthy();
 
-    ['Activities', 'Details', 'Deals', 'Inventory', 'History', 'Docs'].forEach((tabLabel) =>
+    ['Activities', 'Details', 'Deals', 'Inventory', 'History', 'Documents'].forEach((tabLabel) =>
       expect(getAllByText(tabLabel).length).toBeGreaterThanOrEqual(1)
     );
+    expect(queryByText('Docs')).toBeNull();
     expect(queryByText('Tasks')).toBeNull();
     expect(queryByText('Notes')).toBeNull();
 

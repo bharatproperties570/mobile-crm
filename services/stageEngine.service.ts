@@ -136,11 +136,11 @@ export const getDealHealth = async (dealId: string) => {
 };
 
 /**
- * Get stage density metrics (for dashboard use).
+ * Get stage density metrics (for dashboard & pipeline tabs use).
  */
-export const getStageDensity = async () => {
+export const getStageDensity = async (entityType: string = "lead") => {
     try {
-        const res = await api.get("/stage-engine/density");
+        const res = await api.get("/stage-engine/density", { params: { entityType } });
         return res.data;
     } catch (e: any) {
         console.warn("[StageEngine] getStageDensity failed:", e?.message);

@@ -49,7 +49,7 @@ const TABS = [
     "Match",
     "Inventory",
     "Intelligence",
-    "Docs",
+    "Documents",
 ];
 
 function lv(field: unknown): string {
@@ -705,9 +705,6 @@ export default function LeadDetailScreen() {
                 badgeColor={tempColor}
                 scoreValue={score.val}
                 scoreColor={score.color}
-                stageLabel={resolvedStage}
-                stageDotColor={score.color}
-                onStagePress={() => onTabPress(TABS.indexOf("Details"))}
                 phonesText={allPhones}
                 onPhonePress={() =>
                     primaryPhone
@@ -1341,8 +1338,14 @@ export default function LeadDetailScreen() {
                 </View>
 
                 {/* 3. Match */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
-                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                <View style={[styles.tabContent, { width: appWidth, position: "relative" }]}>
+                    <ScrollView
+                        contentContainerStyle={[
+                            styles.innerScroll,
+                            selectedDealIds.length > 0 && { paddingBottom: 96 },
+                        ]}
+                        showsVerticalScrollIndicator={false}
+                    >
                         <View
                             style={[
                                 styles.card,
@@ -1357,19 +1360,6 @@ export default function LeadDetailScreen() {
                                 icon="sparkles-outline"
                                 color="#2563EB"
                                 count={Array.isArray(matchingDeals) ? matchingDeals.length : 0}
-                                rightElement={
-                                    selectedDealIds.length > 0 ? (
-                                        <TouchableOpacity
-                                            style={[styles.bulkSendBtn, { backgroundColor: "#0B1E3D" }]}
-                                            onPress={() => setIsSendModalVisible(true)}
-                                        >
-                                            <Text style={styles.bulkSendBtnText}>
-                                                Share {selectedDealIds.length} Items
-                                            </Text>
-                                            <Ionicons name="flash" size={12} color="#60A5FA" />
-                                        </TouchableOpacity>
-                                    ) : undefined
-                                }
                             />
 
                             {Array.isArray(matchingDeals) && matchingDeals.length === 0 ? (
@@ -1422,6 +1412,9 @@ export default function LeadDetailScreen() {
                                         >
                                             <TouchableOpacity
                                                 style={{ marginRight: 12, justifyContent: "center" }}
+                                                accessibilityRole="checkbox"
+                                                accessibilityState={{ checked: isSelected }}
+                                                accessibilityLabel={`Select ${deal.unitNo || deal.unitNumber || "Matched Item"}`}
                                                 onPress={() => {
                                                     if (isSelected) {
                                                         setSelectedDealIds(
@@ -1484,8 +1477,14 @@ export default function LeadDetailScreen() {
                                                     {lv(deal.projectName)} • {lv(deal.block)}
                                                 </Text>
 
-                                                <View style={styles.matchDetailTags}>
-                                                    {(deal.matchDetails || []).slice(0, 3).map((tag: string, idx: number) => {
+                                                <ScrollView
+                                                    horizontal
+                                                    showsHorizontalScrollIndicator={false}
+                                                    nestedScrollEnabled
+                                                    style={styles.matchDetailScroll}
+                                                    contentContainerStyle={styles.matchDetailTags}
+                                                >
+                                                    {(deal.matchDetails || []).map((tag: string, idx: number) => {
                                                         let tagBg = "#2563EB14";
                                                         let tagColor = "#2563EB";
                                                         if (tag.includes("Budget")) {
@@ -1508,13 +1507,13 @@ export default function LeadDetailScreen() {
                                                         }
                                                         return (
                                                             <View key={idx} style={[styles.matchDetailTag, { backgroundColor: tagBg }]}>
-                                                                <Text style={[styles.matchDetailTagText, { color: tagColor }]}>
+                                                                <Text style={[styles.matchDetailTagText, { color: tagColor }]} numberOfLines={1}>
                                                                     {tag}
                                                                 </Text>
                                                             </View>
                                                         );
                                                     })}
-                                                </View>
+                                                </ScrollView>
 
                                                 {deal.lastDispatch && (
                                                     <View style={{ flexDirection: "row", alignItems: "center", marginTop: 10 }}>
@@ -1546,14 +1545,14 @@ export default function LeadDetailScreen() {
                                             </TouchableOpacity>
 
                                             <View style={styles.matchRight}>
-                                                <Text style={[styles.matchPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
-                                                    ₹{deal.price || deal.quotePrice || 0}
-                                                </Text>
                                                 <View style={[styles.statusBadge, { backgroundColor: "#10B98118" }]}>
                                                     <Text style={[styles.statusBadgeText, { color: "#059669" }]}>
                                                         {lv(deal.stage) || "Active"}
                                                     </Text>
                                                 </View>
+                                                <Text style={[styles.matchPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
+                                                    ₹{deal.price || deal.quotePrice || 0}
+                                                </Text>
                                             </View>
                                         </View>
                                     );
@@ -1561,6 +1560,21 @@ export default function LeadDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
+
+                    {selectedDealIds.length > 0 && (
+                        <View style={styles.matchStickyShareBar} pointerEvents="box-none">
+                            <TouchableOpacity
+                                style={[styles.bulkSendBtn, styles.matchStickyShareBtn, { backgroundColor: "#0B1E3D" }]}
+                                onPress={() => setIsSendModalVisible(true)}
+                                activeOpacity={0.85}
+                            >
+                                <Ionicons name="flash" size={14} color="#60A5FA" />
+                                <Text style={styles.bulkSendBtnText}>
+                                    Share {selectedDealIds.length} Items
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
                 </View>
 
                 {/* 4. Inventory */}
@@ -2515,10 +2529,11 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         marginBottom: 10,
     },
-    matchLeft: { flex: 1 },
+    matchLeft: { flex: 1, minWidth: 0 },
     matchUnit: { fontSize: 14, fontWeight: "800" },
     matchProject: { fontSize: 12, fontWeight: "600", marginTop: 2 },
-    matchDetailTags: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 },
+    matchDetailScroll: { marginTop: 8, maxHeight: 28 },
+    matchDetailTags: { flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 8 },
     matchDetailTag: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
     matchDetailTagText: { fontSize: 9.5, fontWeight: "700" },
 
@@ -2650,7 +2665,27 @@ const styles = StyleSheet.create({
         borderRadius: 8,
     },
 
-    matchRight: { alignItems: "flex-end", justifyContent: "center", marginLeft: 10, gap: 8 },
+    matchRight: { alignItems: "flex-end", justifyContent: "space-between", marginLeft: 10, gap: 8 },
+    matchStickyShareBar: {
+        position: "absolute",
+        bottom: 28,
+        left: 16,
+        right: 88,
+        alignItems: "flex-start",
+        zIndex: 20,
+    },
+    matchStickyShareBtn: {
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: "rgba(96, 165, 250, 0.35)",
+        shadowColor: "#0B1E3D",
+        shadowOpacity: 0.32,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 4 },
+        elevation: 6,
+    },
     matchPrice: { fontSize: 15, fontWeight: "900" },
     statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
     statusBadgeText: { fontSize: 10, fontWeight: "800" },

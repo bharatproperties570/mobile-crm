@@ -108,13 +108,30 @@ jest.mock('@/services/deals.service', () => ({
 
 jest.mock('@/services/stageEngine.service', () => ({
   getLeadScores: jest.fn().mockResolvedValue({}),
+  getStageDensity: jest.fn().mockResolvedValue({
+    success: true,
+    totalLeads: 24,
+    density: [
+      { stage: 'Incoming', count: 8 },
+      { stage: 'Prospect', count: 6 },
+      { stage: 'Opportunity', count: 5 },
+      { stage: 'Negotiation', count: 3 },
+      { stage: 'Closed Won', count: 2 },
+    ],
+  }),
 }));
 
 describe('LeadsScreen Lead-Style UI & Full Field Preservation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (getLeads as jest.Mock).mockResolvedValue({
-      stats: { total: 24, hot: 6, today: 3, fresh: 5 },
+      stats: {
+        total: 24,
+        hot: 6,
+        today: 3,
+        fresh: 5,
+        pipeline: { incoming: 8, prospect: 6, opportunity: 5, negotiation: 3, won: 2, lost: 0 },
+      },
       data: [
         {
           _id: 'lead-1',
@@ -137,20 +154,26 @@ describe('LeadsScreen Lead-Style UI & Full Field Preservation', () => {
     });
   });
 
-  it('renders Lead-style navy hero, KPIs, arrow tabs, all LeadCard fields, swipe actions, and ActionSheet', async () => {
+  it('renders Lead-style navy hero, live stage metrics without KPI boxes, full-width location pill, swipe actions, and ActionSheet', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    const { getAllByText, getByLabelText, getByText } = render(<LeadsScreen />);
+    const { getAllByText, getByLabelText, getByText, queryByText } = render(<LeadsScreen />);
 
     await waitFor(() => expect(getByText('Aarav Mehta')).toBeTruthy(), { timeout: 4000 });
 
-    // Navy Hero & KPIs
+    // Navy Hero without Hot / Today / Fresh KPI boxes
     expect(getByText('SALES PIPELINE')).toBeTruthy();
     expect(getByText('24 Total Records')).toBeTruthy();
-    expect(getByText('Hot')).toBeTruthy();
-    expect(getByText('Today')).toBeTruthy();
-    expect(getByText('Fresh')).toBeTruthy();
+    expect(queryByText('Today')).toBeNull();
+    expect(queryByText('Fresh')).toBeNull();
+    expect(queryByText('Hot')).toBeNull();
+
+    // Live backend counts & percentages in arrow stage tabs
+    expect(getByText('100%')).toBeTruthy();
+    expect(getByText('8')).toBeTruthy();
+    expect(getByText('33%')).toBeTruthy();
     expect(getByText('6')).toBeTruthy();
+    expect(getByText('25%')).toBeTruthy();
 
     // Preserved LeadCard fields
     expect(getByText('88')).toBeTruthy();

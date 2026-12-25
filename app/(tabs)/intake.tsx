@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     TextInput, Modal, Alert, KeyboardAvoidingView, Platform,
@@ -43,53 +43,118 @@ export default function IntakeScreen() {
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isProcessing, setIsProcessing] = useState(false);
     const [parserConfig, setParserConfig] = useState<ParserConfig | undefined>(undefined);
+    const [search, setSearch] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+    const [searchingIntakes, setSearchingIntakes] = useState(false);
+    const [intakePage, setIntakePage] = useState(1);
+    const [intakeHasMore, setIntakeHasMore] = useState(false);
+    const [loadingMoreIntakes, setLoadingMoreIntakes] = useState(false);
+    const intakeAbortRef = useRef<AbortController | null>(null);
+    const intakeReqIdRef = useRef<number>(0);
+    const didInitSearchRef = useRef(false);
 
     const DEFAULT_CITIES = ['Chandigarh', 'Mohali', 'Zirakpur', 'Panchkula', 'Kharar', 'New Chandigarh', 'Derabassi'];
     const DEFAULT_LOCATIONS = ['Sector', 'Aerocity', 'IT City', 'Eco City', 'JLPL', 'TDP', 'Bestech', 'Homeland', 'Marbella', 'Green Lotus', 'Escon Arena'];
 
-    // Fetch dynamic rules & persisted intakes on mount
+    useEffect(() => {
+        if (!didInitSearchRef.current) {
+            didInitSearchRef.current = true;
+            return;
+        }
+        setSearchingIntakes(search.trim().length > 0);
+        const timer = setTimeout(() => {
+            setDebouncedSearch(search.trim());
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [search]);
+
+    // Fetch dynamic rules on mount
     useEffect(() => {
         loadRules();
-        loadSavedIntakes();
+        return () => {
+            if (intakeAbortRef.current) intakeAbortRef.current.abort();
+        };
     }, []);
 
-    const loadSavedIntakes = async (forceRefresh = false) => {
+    const loadSavedIntakes = useCallback(async (forceRefresh = false, targetPage = 1, shouldAppend = false) => {
         if (typeof parsingService.getIntakes !== 'function') return;
+        if (intakeAbortRef.current) intakeAbortRef.current.abort();
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        intakeAbortRef.current = controller;
+        const reqId = ++intakeReqIdRef.current;
+
+        if (shouldAppend) setLoadingMoreIntakes(true);
         try {
-            const res = await parsingService.getIntakes(50).catch(() => null);
+            const limit = 25;
+            const res = await parsingService.getIntakes(
+                limit,
+                {
+                    page: targetPage,
+                    ...(debouncedSearch ? { search: debouncedSearch } : {}),
+                },
+                controller ? { signal: controller.signal } : undefined
+            );
+            if (reqId !== intakeReqIdRef.current) return;
+
             const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-            if (list.length > 0) {
-                const nextMetas: Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }> = {};
-                const mapped: ParsedDeal[] = [];
-                list.forEach((doc: any) => {
-                    const raw = doc?.raw_source_data?.text || doc?.description || doc?.contentSnippet || '';
-                    const parsed: ParsedDeal | null = doc?.meta?.parsedData
-                        ? doc.meta.parsedData
-                        : (raw && typeof raw === 'string' ? parseDealContent(raw, parserConfig) : null);
-                    if (parsed) {
-                        const i = mapped.length;
-                        mapped.push(parsed);
-                        nextMetas[i] = {
-                            _id: doc._id,
-                            status: doc.status,
-                            source_type: doc.source_type,
-                            verification_status: doc.verification_status,
-                            duplicateCount: doc.duplicate_intelligence?.totalDuplicates || doc.duplicateCount || 0,
-                            groupName: doc.raw_source_data?.groupName || doc.source,
-                            rawText: raw,
-                            wa_verification: doc.wa_verification,
-                        };
-                    }
-                });
-                if (mapped.length > 0) {
-                    setParsedItems((prev) => (forceRefresh || prev.length === 0 ? mapped : prev));
-                    setItemMetas((prev) => (forceRefresh || Object.keys(prev).length === 0 ? nextMetas : prev));
+            const nextMetas: Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }> = {};
+            const mapped: ParsedDeal[] = [];
+            list.forEach((doc: any) => {
+                const raw = doc?.raw_source_data?.text || doc?.description || doc?.contentSnippet || '';
+                const parsed: ParsedDeal | null = doc?.meta?.parsedData
+                    ? doc.meta.parsedData
+                    : (raw && typeof raw === 'string' ? parseDealContent(raw, parserConfig) : null);
+                if (parsed) {
+                    const i = mapped.length;
+                    mapped.push(parsed);
+                    nextMetas[i] = {
+                        _id: doc._id,
+                        status: doc.status,
+                        source_type: doc.source_type,
+                        verification_status: doc.verification_status,
+                        duplicateCount: doc.duplicate_intelligence?.totalDuplicates || doc.duplicateCount || 0,
+                        groupName: doc.raw_source_data?.groupName || doc.source,
+                        rawText: raw,
+                        wa_verification: doc.wa_verification,
+                    };
                 }
+            });
+
+            if (shouldAppend) {
+                setParsedItems((prev) => {
+                    const offset = prev.length;
+                    setItemMetas((prevMetas) => {
+                        const shifted: Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }> = { ...prevMetas };
+                        Object.entries(nextMetas).forEach(([k, v]) => {
+                            shifted[offset + Number(k)] = v;
+                        });
+                        return shifted;
+                    });
+                    return [...prev, ...mapped];
+                });
+            } else if (mapped.length > 0 || debouncedSearch || forceRefresh) {
+                setParsedItems((prev) => (forceRefresh || debouncedSearch || prev.length === 0 ? mapped : prev));
+                setItemMetas((prev) => (forceRefresh || debouncedSearch || Object.keys(prev).length === 0 ? nextMetas : prev));
             }
-        } catch {
-            // Non-blocking initial load
+
+            const totalPages = Number(res?.totalPages || 1);
+            setIntakePage(targetPage);
+            setIntakeHasMore(targetPage < totalPages && list.length >= limit);
+        } catch (err: any) {
+            if (err?.name !== 'AbortError' && err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+                // Non-blocking initial load
+            }
+        } finally {
+            if (reqId === intakeReqIdRef.current) {
+                setSearchingIntakes(false);
+                setLoadingMoreIntakes(false);
+            }
         }
-    };
+    }, [debouncedSearch, parserConfig]);
+
+    useEffect(() => {
+        loadSavedIntakes(Boolean(debouncedSearch), 1, false);
+    }, [debouncedSearch, loadSavedIntakes]);
 
     const loadRules = async () => {
         try {
@@ -505,6 +570,23 @@ export default function IntakeScreen() {
                             </TouchableOpacity>
                         </View>
                     </View>
+
+                    <View style={styles.heroSearchBar}>
+                        <Ionicons name="search" size={16} color="#94A3B8" />
+                        <TextInput
+                            style={styles.heroSearchInput}
+                            placeholder="Search unit, phone, message, project..."
+                            placeholderTextColor="#94A3B8"
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {searchingIntakes && <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />}
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear intake search">
+                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
                 </SafeAreaView>
             </View>
 
@@ -625,6 +707,27 @@ export default function IntakeScreen() {
                                 onDelete={() => handleDeleteIntakeItem(idx)}
                             />
                         ))}
+                        {intakeHasMore && (
+                            <TouchableOpacity
+                                onPress={() => loadSavedIntakes(true, intakePage + 1, true)}
+                                disabled={loadingMoreIntakes}
+                                style={{
+                                    alignItems: 'center',
+                                    paddingVertical: 12,
+                                    borderRadius: 12,
+                                    borderWidth: 1,
+                                    borderColor: cardBorder,
+                                    backgroundColor: cardBg,
+                                    marginTop: 8,
+                                }}
+                            >
+                                {loadingMoreIntakes ? (
+                                    <ActivityIndicator size="small" color={accentBlue} />
+                                ) : (
+                                    <Text style={{ fontSize: 13, fontWeight: '700', color: accentBlue }}>Load More Intakes</Text>
+                                )}
+                            </TouchableOpacity>
+                        )}
                     </>
                 )}
             </ScrollView>
@@ -904,6 +1007,24 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(255, 255, 255, 0.10)',
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    heroSearchBar: {
+        marginTop: 10,
+        height: 40,
+        borderRadius: 12,
+        borderWidth: 1,
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderColor: 'rgba(255, 255, 255, 0.15)',
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+    },
+    heroSearchInput: {
+        flex: 1,
+        marginLeft: 8,
+        fontSize: 13.5,
+        color: '#FFFFFF',
+        fontWeight: '500',
     },
     scrollContent: {
         paddingHorizontal: 10,

@@ -62,6 +62,20 @@ jest.mock('@/context/ProjectContext', () => ({
 }));
 
 jest.mock('@/services/api.helpers', () => ({
+  extractList: (res: any) => {
+    if (!res) return [];
+    if (Array.isArray(res)) return res;
+    if (Array.isArray(res.records)) return res.records;
+    if (Array.isArray(res.data)) return res.data;
+    if (Array.isArray(res.data?.records)) return res.data.records;
+    return [];
+  },
+  extractTotal: (res: any) => {
+    if (!res) return 0;
+    if (typeof res.totalCount === 'number') return res.totalCount;
+    if (typeof res.total === 'number') return res.total;
+    return Array.isArray(res?.records) ? res.records.length : Array.isArray(res?.data) ? res.data.length : 0;
+  },
   safeApiCall: async (fn: () => Promise<any>) => {
     try {
       const res = await fn();
@@ -153,12 +167,22 @@ describe('BookingsScreen', () => {
       },
     });
 
-    (api.get as jest.Mock).mockImplementation((url: string) => {
-      if (url.startsWith('/bookings?')) {
+    (api.get as jest.Mock).mockImplementation((url: string, config?: any) => {
+      if (url === '/bookings' || url.startsWith('/bookings?')) {
+        const params = config?.params || {};
+        const searchTerm = String(params.search || '').toLowerCase();
+        const statusFilter = String(params.status || '').split(',').filter(Boolean);
+        const healthFilter = String(params.health || '').split(',').filter(Boolean);
+        const filteredRows = sampleBookings.filter((b) => {
+          if (searchTerm && !JSON.stringify(b).toLowerCase().includes(searchTerm)) return false;
+          if (statusFilter.length > 0 && !statusFilter.includes(b.status)) return false;
+          if (healthFilter.length > 0 && !healthFilter.includes(b.health)) return false;
+          return true;
+        });
         return Promise.resolve({
           data: {
-            data: sampleBookings,
-            totalCount: sampleBookings.length,
+            data: filteredRows,
+            totalCount: filteredRows.length,
             facets: {
               statuses: [
                 { value: 'Booked', count: 1 },
@@ -257,7 +281,12 @@ describe('BookingsScreen', () => {
     // Tap quick preset pill first
     fireEvent.press(getByText('At Risk & Escalations'));
     await waitFor(() =>
-      expect(api.get).toHaveBeenCalledWith(expect.stringContaining('health=At%20Risk%2CDelayed%2CCritical'))
+      expect(api.get).toHaveBeenCalledWith(
+        '/bookings',
+        expect.objectContaining({
+          params: expect.objectContaining({ health: 'At Risk,Delayed,Critical' }),
+        })
+      )
     );
     expect(getByText('BK-2026-02')).toBeTruthy();
     expect(queryByText('BK-2026-01')).toBeNull();
@@ -276,9 +305,16 @@ describe('BookingsScreen', () => {
     fireEvent.press(getByText('Apply Filters (1)'));
 
     await waitFor(() =>
-      expect(api.get).toHaveBeenCalledWith(expect.stringContaining('status=Registry'))
+      expect(api.get).toHaveBeenCalledWith(
+        '/bookings',
+        expect.objectContaining({
+          params: expect.objectContaining({
+            status: 'Registry',
+            sortBy: 'totalDealAmount',
+          }),
+        })
+      )
     );
-    expect(api.get).toHaveBeenCalledWith(expect.stringContaining('sortBy=totalDealAmount'));
     expect(getByText('Stage: Registry')).toBeTruthy();
     expect(getByText('Sort: Highest Deal Value')).toBeTruthy();
     expect(getByText('BK-2026-02')).toBeTruthy();
@@ -298,7 +334,12 @@ describe('BookingsScreen', () => {
     fireEvent.press(getByText('Highest Balance Due'));
 
     await waitFor(() =>
-      expect(api.get).toHaveBeenCalledWith(expect.stringContaining('sortBy=totalBalanceAmount'))
+      expect(api.get).toHaveBeenCalledWith(
+        '/bookings',
+        expect.objectContaining({
+          params: expect.objectContaining({ sortBy: 'totalBalanceAmount' }),
+        })
+      )
     );
     expect(getByText('Sort: Highest Balance Due')).toBeTruthy();
 

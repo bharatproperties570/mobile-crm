@@ -31,7 +31,7 @@ import { useAppWidth } from "@/utils/responsive";
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_contact_detail_";
 
-const TABS = ["Activities", "Details", "Deals", "Inventory", "History", "Docs"];
+const TABS = ["Activities", "Details", "Deals", "Inventory", "History", "Documents"];
 
 function lv(field: unknown): any {
     if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
@@ -434,8 +434,6 @@ export default function ContactDetailScreen() {
                 badgeColor={heroBadgeColor}
                 scoreValue={score.val}
                 scoreColor={score.color}
-                stageLabel={relationLabel}
-                stageDotColor={score.color}
                 phonesText={allPhones}
                 onPhonePress={() =>
                     phone

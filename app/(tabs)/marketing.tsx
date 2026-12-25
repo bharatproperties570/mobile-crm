@@ -90,8 +90,73 @@ export default function MarketingScreen() {
 
     // 🧠 SENIOR PROFESSIONAL: Decouple heavy arrays from form state to prevent re-render jank
     const [tempRecipients, setTempRecipients] = useState<any[]>([]);
+    const [campaignSearch, setCampaignSearch] = useState('');
+    const [debouncedCampaignSearch, setDebouncedCampaignSearch] = useState('');
+    const [searchingCampaigns, setSearchingCampaigns] = useState(false);
+    const [campaignPage, setCampaignPage] = useState(1);
+    const [campaignHasMore, setCampaignHasMore] = useState(false);
+    const [loadingMoreCampaigns, setLoadingMoreCampaigns] = useState(false);
+    const [campaignsRegistry, setCampaignsRegistry] = useState<any[]>([]);
+    const campaignAbortRef = useRef<AbortController | null>(null);
+    const campaignReqIdRef = useRef<number>(0);
+    const didInitCampaignSearchRef = useRef(false);
 
     const [showDatePicker, setShowDatePicker] = useState(false);
+
+    useEffect(() => {
+        if (!didInitCampaignSearchRef.current) {
+            didInitCampaignSearchRef.current = true;
+            return;
+        }
+        setSearchingCampaigns(campaignSearch.trim().length > 0);
+        const timer = setTimeout(() => {
+            setDebouncedCampaignSearch(campaignSearch.trim());
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [campaignSearch]);
+
+    const fetchCampaignList = useCallback(async (targetPage = 1, shouldAppend = false) => {
+        if (typeof marketingService.getCampaigns !== 'function') return;
+        if (campaignAbortRef.current) campaignAbortRef.current.abort();
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        campaignAbortRef.current = controller;
+        const reqId = ++campaignReqIdRef.current;
+
+        if (shouldAppend) setLoadingMoreCampaigns(true);
+        try {
+            const limit = 25;
+            const res = await marketingService.getCampaigns(
+                {
+                    page: String(targetPage),
+                    limit: String(limit),
+                    ...(debouncedCampaignSearch ? { search: debouncedCampaignSearch } : {}),
+                },
+                controller ? { signal: controller.signal } : undefined
+            );
+            if (reqId !== campaignReqIdRef.current) return;
+            const list = Array.isArray(res?.campaigns) ? res.campaigns : (Array.isArray(res?.data) ? res.data : []);
+            setCampaignsRegistry((prev) => (shouldAppend ? [...prev, ...list] : list));
+            const totalPages = Number(res?.totalPages || 1);
+            setCampaignPage(targetPage);
+            setCampaignHasMore(targetPage < totalPages && list.length >= limit);
+        } catch (err: any) {
+            if (err?.name !== 'AbortError' && err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+                // Non-fatal; campaign-runs reports remain available
+            }
+        } finally {
+            if (reqId === campaignReqIdRef.current) {
+                setSearchingCampaigns(false);
+                setLoadingMoreCampaigns(false);
+            }
+        }
+    }, [debouncedCampaignSearch]);
+
+    useEffect(() => {
+        fetchCampaignList(1, false);
+        return () => {
+            if (campaignAbortRef.current) campaignAbortRef.current.abort();
+        };
+    }, [fetchCampaignList]);
 
     const fetchData = useCallback(async () => {
         try {
@@ -368,11 +433,30 @@ export default function MarketingScreen() {
         ];
     }, [stats, theme.primary]);
 
-    const reportList = Array.isArray(reports)
+    const rawReportList = Array.isArray(reports)
         ? reports
         : Array.isArray(reports?.data)
         ? reports.data
         : [];
+    const reportList = debouncedCampaignSearch
+        ? campaignsRegistry.map((c: any) => ({
+              id: c._id || c.id,
+              name: c.name,
+              status: c.status || 'Active',
+              sent: c.metrics?.sent ?? 0,
+              delivered: c.metrics?.delivered ?? 0,
+              read: c.metrics?.read ?? 0,
+          }))
+        : rawReportList.length > 0
+        ? rawReportList
+        : campaignsRegistry.map((c: any) => ({
+              id: c._id || c.id,
+              name: c.name,
+              status: c.status || 'Active',
+              sent: c.metrics?.sent ?? 0,
+              delivered: c.metrics?.delivered ?? 0,
+              read: c.metrics?.read ?? 0,
+          }));
     const scheduledList = [
         ...(Array.isArray(scheduled?.delayed) ? scheduled.delayed : []),
         ...(Array.isArray(scheduled?.repeatable) ? scheduled.repeatable : []),
@@ -434,6 +518,23 @@ export default function MarketingScreen() {
                     <View style={styles.heroSignalPill}>
                         <View style={styles.pulseDot} />
                         <Text style={styles.heroSignalText}>AI AUTO-PILOT IS ORCHESTRATING CAMPAIGNS</Text>
+                    </View>
+
+                    <View style={styles.heroSearchBar}>
+                        <Ionicons name="search" size={16} color="#94A3B8" />
+                        <TextInput
+                            style={styles.heroSearchInput}
+                            placeholder="Search campaigns, templates, subjects..."
+                            placeholderTextColor="#94A3B8"
+                            value={campaignSearch}
+                            onChangeText={setCampaignSearch}
+                        />
+                        {searchingCampaigns && <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />}
+                        {campaignSearch.length > 0 && (
+                            <TouchableOpacity onPress={() => setCampaignSearch('')} accessibilityLabel="Clear campaign search">
+                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
                     </View>
                 </SafeAreaView>
 
@@ -736,6 +837,26 @@ export default function MarketingScreen() {
                                     <Ionicons name="document-text-outline" size={34} color={theme.textSecondary + '60'} />
                                     <Text style={{ color: theme.textSecondary, marginTop: 8, fontSize: 13, fontWeight: '600' }}>No campaign history found.</Text>
                                 </View>
+                            )}
+                            {campaignHasMore && (
+                                <TouchableOpacity
+                                    onPress={() => fetchCampaignList(campaignPage + 1, true)}
+                                    disabled={loadingMoreCampaigns}
+                                    style={{
+                                        alignItems: 'center',
+                                        paddingVertical: 11,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: theme.border,
+                                        marginTop: 8,
+                                    }}
+                                >
+                                    {loadingMoreCampaigns ? (
+                                        <ActivityIndicator size="small" color="#2563EB" />
+                                    ) : (
+                                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#2563EB' }}>Load More Campaigns</Text>
+                                    )}
+                                </TouchableOpacity>
                             )}
                         </View>
                     )}
@@ -1241,6 +1362,24 @@ const styles = StyleSheet.create({
         paddingBottom: 14,
         position: 'relative',
         overflow: 'hidden',
+    },
+    heroSearchBar: {
+        marginTop: 10,
+        height: 40,
+        borderRadius: 12,
+        borderWidth: 1,
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderColor: 'rgba(255, 255, 255, 0.15)',
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+    },
+    heroSearchInput: {
+        flex: 1,
+        marginLeft: 8,
+        fontSize: 13.5,
+        color: '#FFFFFF',
+        fontWeight: '500',
     },
     heroGlow: {
         position: 'absolute',

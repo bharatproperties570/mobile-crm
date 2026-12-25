@@ -87,9 +87,23 @@ describe('ProjectsScreen UI & Functional Integrity', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     await AsyncStorage.clear();
-    (getProjects as jest.Mock).mockResolvedValue({
-      data: sampleProjects,
-      totalPages: 1,
+    (getProjects as jest.Mock).mockImplementation(async (params: any = {}) => {
+      const q = String(params?.search || '').toLowerCase();
+      const rows = sampleProjects.filter((p) => {
+        if (q) {
+          const hit =
+            p.name.toLowerCase().includes(q) ||
+            (p.locationSearch || '').toLowerCase().includes(q) ||
+            (p.address?.city || '').toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        if (params?.isPublished === 'true' && !p.isPublished) return false;
+        return true;
+      });
+      return {
+        data: rows,
+        totalPages: 1,
+      };
     });
   });
 
@@ -119,16 +133,21 @@ describe('ProjectsScreen UI & Functional Integrity', () => {
     expect(getByText('Emerald Heights')).toBeTruthy();
     expect(getByText('65% BUILT')).toBeTruthy();
 
-    // Live tab filters without breaking search/filters
+    // Live tab triggers server filter & renders live project
     fireEvent.press(getByText('Live'));
+    await waitFor(() => expect(queryByText('Emerald Heights')).toBeNull(), { timeout: 2000 });
     expect(getByText('Skyline Enclave')).toBeTruthy();
-    expect(queryByText('Emerald Heights')).toBeNull();
 
-    // Back to All & search works
+    // Back to All & debounced server search works
     fireEvent.press(getByText('All'));
+    await waitFor(() => expect(getByText('Emerald Heights')).toBeTruthy(), { timeout: 3000 });
     fireEvent.changeText(getByPlaceholderText('Search Infrastructure or City...'), 'Mohali');
+    await waitFor(
+      () => expect(getProjects).toHaveBeenCalledWith(expect.objectContaining({ search: 'Mohali' }), expect.anything()),
+      { timeout: 3000 }
+    );
+    await waitFor(() => expect(queryByText('Skyline Enclave')).toBeNull(), { timeout: 3000 });
     expect(getByText('Emerald Heights')).toBeTruthy();
-    expect(queryByText('Skyline Enclave')).toBeNull();
 
     // Navigation triggers work
     fireEvent.press(getByLabelText('Add project'));
