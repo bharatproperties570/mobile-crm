@@ -120,8 +120,21 @@ export const updateLead = async (id: string, data: Partial<Lead>) => {
     return res.data;
 };
 
-export const getMatchingLeads = async (dealId: string) => {
-    const res = await api.get("/leads/match", { params: { dealId } });
+export interface MatchTuneParams {
+    budgetFlexibility?: number;
+    sizeFlexibility?: number;
+    showOtherCities?: boolean;
+    weights?: Record<string, number>;
+}
+
+export const getMatchingLeads = async (dealId: string, tune?: MatchTuneParams) => {
+    const params: Record<string, any> = { dealId };
+    if (tune) {
+        if (tune.budgetFlexibility !== undefined) params.budgetFlexibility = tune.budgetFlexibility;
+        if (tune.sizeFlexibility !== undefined) params.sizeFlexibility = tune.sizeFlexibility;
+        if (tune.showOtherCities !== undefined) params.showOtherCities = String(tune.showOtherCities);
+    }
+    const res = await api.get("/leads/match", { params });
     return res.data;
 };
 
@@ -135,8 +148,16 @@ export const pinLeadMatch = async (leadId: string, inventoryId: string) => {
     return res.data;
 };
 
-export const snoozeLeadMatch = async (inventoryId: string, days = 7) => {
-    const res = await api.put(`/leads/match/snooze/${encodeURIComponent(inventoryId)}`, { days });
+export const snoozeLeadMatch = async (
+    inventoryId: string,
+    daysOrOptions: number | { leadId?: string; days?: number } = 7,
+    leadIdArg?: string
+) => {
+    const payload =
+        typeof daysOrOptions === "object" && daysOrOptions !== null
+            ? { days: daysOrOptions.days ?? 7, ...(daysOrOptions.leadId ? { leadId: daysOrOptions.leadId } : {}) }
+            : { days: daysOrOptions, ...(leadIdArg ? { leadId: leadIdArg } : {}) };
+    const res = await api.put(`/leads/match/snooze/${encodeURIComponent(inventoryId)}`, payload);
     return res.data;
 };
 

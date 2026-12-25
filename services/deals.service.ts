@@ -112,8 +112,22 @@ export const updateDeal = async (id: string, data: Partial<Deal>) => {
     return res.data;
 };
 
-export const getMatchingDeals = async (leadId: string) => {
-    const res = await api.get("/deals/match", { params: { leadId } });
+export interface DealMatchTuneParams {
+    budgetFlexibility?: number;
+    sizeFlexibility?: number;
+    showOtherCities?: boolean;
+    weights?: Record<string, number>;
+}
+
+export const getMatchingDeals = async (leadId: string, tune?: DealMatchTuneParams) => {
+    const params: Record<string, any> = { leadId };
+    if (tune) {
+        if (tune.budgetFlexibility !== undefined) params.budgetFlexibility = tune.budgetFlexibility;
+        if (tune.sizeFlexibility !== undefined) params.sizeFlexibility = tune.sizeFlexibility;
+        if (tune.showOtherCities !== undefined) params.showOtherCities = String(tune.showOtherCities);
+        if (tune.weights) params.weights = JSON.stringify(tune.weights);
+    }
+    const res = await api.get("/deals/match", { params });
     return res.data;
 };
 

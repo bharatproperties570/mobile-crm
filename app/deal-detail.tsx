@@ -22,7 +22,8 @@ import api from "@/services/api";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { getUnifiedTimeline } from "@/services/activities.service";
-import { getMatchingLeads } from "@/services/leads.service";
+import { getMatchingLeads, MatchTuneParams } from "@/services/leads.service";
+import { UnifiedMatchCenter } from "@/components/detail/UnifiedMatchCenter";
 import {
     getDealById,
     type Deal,
@@ -270,9 +271,10 @@ const STAGE_COLORS_DARK: Record<string, string> = {
 };
 
 export default function DealDetailScreen() {
-    const { id, ghost_unitNo, ghost_projectName, ghost_stage, ghost_amount, ghost_associate } =
+    const { id, tab, ghost_unitNo, ghost_projectName, ghost_stage, ghost_amount, ghost_associate } =
         useLocalSearchParams<{
             id: string;
+            tab?: string;
             ghost_unitNo?: string;
             ghost_projectName?: string;
             ghost_stage?: string;
@@ -303,17 +305,15 @@ export default function DealDetailScreen() {
     });
     const [activities, setActivities] = useState<any[]>([]);
     const [matchingLeads, setMatchingLeads] = useState<any[]>([]);
+    const [matchExcluded, setMatchExcluded] = useState<any[]>([]);
+    const [matchSuggestions, setMatchSuggestions] = useState<any[]>([]);
+    const [matchLoading, setMatchLoading] = useState(false);
     const [loading, setLoading] = useState(!ghost_unitNo);
     const [activeTab, setActiveTab] = useState(0);
     const [isActionModalVisible, setIsActionModalVisible] = useState(false);
     const [dealHealth, setDealHealth] = useState<{ score: number; label: string; color: string } | null>(null);
     const [valuation, setValuation] = useState<any>(null);
     const [showCostSheet, setShowCostSheet] = useState(false);
-    const [isSendModalVisible, setIsSendModalVisible] = useState(false);
-    const [targetMatchLead, setTargetMatchLead] = useState<any>(null);
-    const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
-    const [selectedChannels, setSelectedChannels] = useState<string[]>(["whatsapp", "email"]);
-    const [sendingMatch, setSendingMatch] = useState(false);
     const [selectedStageIntel, setSelectedStageIntel] = useState<SelectedStageIntelPayload | null>(null);
     const lastFetchRef = useRef<number>(0);
 
@@ -507,6 +507,8 @@ export default function DealDetailScreen() {
                     : Array.isArray(matchRes)
                     ? matchRes
                     : [];
+                const currentExcluded = Array.isArray(matchRes?.excluded) ? matchRes.excluded : [];
+                const currentSuggestions = Array.isArray(matchRes?.suggestions) ? matchRes.suggestions : [];
                 const currentHealth = healthRes?.score !== undefined ? healthRes : null;
                 const currentValuation = valuationRes?.data?.data || null;
                 const currentHistory = historyRes?.data?.stageHistory || [];
@@ -514,6 +516,8 @@ export default function DealDetailScreen() {
                 setDeal(currentDeal);
                 setActivities(currentActivities);
                 setMatchingLeads(currentMatchingLeads);
+                setMatchExcluded(currentExcluded);
+                setMatchSuggestions(currentSuggestions);
                 setDealHealth(currentHealth);
                 setValuation(currentValuation);
                 setStageHistory(currentHistory);
@@ -550,6 +554,42 @@ export default function DealDetailScreen() {
         setActiveTab(index);
         contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
     };
+
+    const refreshMatches = useCallback(async (tune?: MatchTuneParams) => {
+        if (!id) return;
+        setMatchLoading(true);
+        try {
+            const matchRes = tune ? await getMatchingLeads(id as string, tune) : await getMatchingLeads(id as string);
+            const list = Array.isArray(matchRes?.matchingLeads)
+                ? matchRes.matchingLeads
+                : Array.isArray(matchRes?.data?.matchingLeads)
+                ? matchRes.data.matchingLeads
+                : Array.isArray(matchRes?.data)
+                ? matchRes.data
+                : Array.isArray(matchRes)
+                ? matchRes
+                : [];
+            setMatchingLeads(list);
+            setMatchExcluded(Array.isArray(matchRes?.excluded) ? matchRes.excluded : []);
+            setMatchSuggestions(Array.isArray(matchRes?.suggestions) ? matchRes.suggestions : []);
+        } catch (err) {
+            console.warn("Match Refresh Error:", err);
+        } finally {
+            setMatchLoading(false);
+        }
+    }, [id]);
+
+    useEffect(() => {
+        if (String(tab || "").toLowerCase() === "match") {
+            const matchIdx = TABS.indexOf("Match");
+            if (matchIdx >= 0) {
+                setActiveTab(matchIdx);
+                setTimeout(() => {
+                    contentScrollViewRef.current?.scrollTo({ x: matchIdx * appWidth, animated: false });
+                }, 50);
+            }
+        }
+    }, [tab, appWidth]);
 
     const onScroll = (event: any) => {
         const offsetX = event.nativeEvent.contentOffset.x;
@@ -693,13 +733,6 @@ export default function DealDetailScreen() {
                 buyerEmail
                     ? Linking.openURL(`mailto:${buyerEmail}`)
                     : Alert.alert("No Email", "Email address not available"),
-        },
-        {
-            key: "match",
-            label: "Match",
-            icon: "people-outline",
-            color: "#A78BFA",
-            onPress: () => router.push(`/match-lead?dealId=${id}`),
         },
         {
             key: "share",
@@ -1459,164 +1492,19 @@ export default function DealDetailScreen() {
                     </ScrollView>
                 </View>
 
-                {/* 6. Match */}
+                {/* 6. Match (Unified Match Center) */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
-                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        <DetailCard>
-                            <DetailSectionHeader
-                                title="Matched Leads"
-                                icon="sparkles-outline"
-                                color="#2563EB"
-                                count={matchingLeads.length}
-                                rightElement={
-                                    selectedLeadIds.length > 0 ? (
-                                        <TouchableOpacity
-                                            style={[styles.bulkSendBtn, { backgroundColor: "#0B1E3D" }]}
-                                            onPress={() => {
-                                                setTargetMatchLead(null);
-                                                setIsSendModalVisible(true);
-                                            }}
-                                        >
-                                            <Text style={styles.bulkSendBtnText}>
-                                                Send to {selectedLeadIds.length}
-                                            </Text>
-                                            <Ionicons name="flash" size={12} color="#60A5FA" />
-                                        </TouchableOpacity>
-                                    ) : undefined
-                                }
-                            />
-
-                            {matchingLeads.length === 0 ? (
-                                <DetailEmptyBox icon="sparkles-outline" message="No matches found." />
-                            ) : (
-                                matchingLeads.map((lead: any, i: number) => {
-                                    const isSelected = selectedLeadIds.includes(lead._id);
-                                    return (
-                                        <View
-                                            key={i}
-                                            style={[
-                                                styles.matchCardItem,
-                                                {
-                                                    backgroundColor: isDark
-                                                        ? "rgba(255,255,255,0.03)"
-                                                        : "#F8FAFC",
-                                                    borderColor: isSelected ? "#2563EB" : theme.border,
-                                                },
-                                            ]}
-                                        >
-                                            <TouchableOpacity
-                                                style={{ marginRight: 12, justifyContent: "center" }}
-                                                onPress={() => {
-                                                    if (isSelected) {
-                                                        setSelectedLeadIds(
-                                                            selectedLeadIds.filter((lId) => lId !== lead._id)
-                                                        );
-                                                    } else {
-                                                        setSelectedLeadIds([...selectedLeadIds, lead._id]);
-                                                    }
-                                                }}
-                                            >
-                                                <Ionicons
-                                                    name={isSelected ? "checkbox" : "square-outline"}
-                                                    size={21}
-                                                    color={isSelected ? "#2563EB" : theme.textLight}
-                                                />
-                                            </TouchableOpacity>
-
-                                            <TouchableOpacity
-                                                style={styles.matchLeft}
-                                                onPress={() => router.push(`/lead-detail?id=${lead._id}`)}
-                                            >
-                                                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                                                    <Text style={[styles.matchUnit, { color: theme.text, flex: 1 }]} numberOfLines={1}>
-                                                        {[lead.firstName, lead.lastName].filter(Boolean).join(" ") ||
-                                                            lead.name ||
-                                                            (lead.contactDetails
-                                                                ? [lead.contactDetails.name, lead.contactDetails.surname].filter(Boolean).join(" ")
-                                                                : "") ||
-                                                            "Unknown Lead"}
-                                                    </Text>
-                                                    {typeof lead.score === "number" && (
-                                                        <View
-                                                            style={{
-                                                                backgroundColor: lead.score >= 70 ? "#10B98118" : "#2563EB18",
-                                                                borderColor: lead.score >= 70 ? "#10B98140" : "#2563EB40",
-                                                                borderWidth: 1,
-                                                                paddingHorizontal: 7,
-                                                                paddingVertical: 2,
-                                                                borderRadius: 6,
-                                                            }}
-                                                        >
-                                                            <Text
-                                                                style={{
-                                                                    fontSize: 10,
-                                                                    fontWeight: "800",
-                                                                    color: lead.score >= 70 ? "#10B981" : "#2563EB",
-                                                                }}
-                                                            >
-                                                                {Math.round(lead.score)}% Match
-                                                            </Text>
-                                                        </View>
-                                                    )}
-                                                </View>
-                                                <Text
-                                                    style={{
-                                                        fontSize: 12,
-                                                        color: theme.textSecondary,
-                                                        fontWeight: "600",
-                                                    }}
-                                                >
-                                                    {lead.mobile ||
-                                                        lead.phone ||
-                                                        lead.contactDetails?.phones?.[0]?.number ||
-                                                        lead.email ||
-                                                        "No contact info"}
-                                                </Text>
-                                                {!!lead.lastDispatch && (
-                                                    <View
-                                                        style={{
-                                                            flexDirection: "row",
-                                                            alignItems: "center",
-                                                            gap: 4,
-                                                            marginTop: 6,
-                                                            backgroundColor: "#10B98115",
-                                                            borderColor: "#10B98130",
-                                                            borderWidth: 1,
-                                                            paddingHorizontal: 7,
-                                                            paddingVertical: 2,
-                                                            borderRadius: 6,
-                                                            alignSelf: "flex-start",
-                                                        }}
-                                                    >
-                                                        <Ionicons
-                                                            name="checkmark-done-circle"
-                                                            size={12}
-                                                            color="#10B981"
-                                                        />
-                                                        <Text
-                                                            style={{
-                                                                fontSize: 9.5,
-                                                                color: "#10B981",
-                                                                fontWeight: "800",
-                                                            }}
-                                                        >
-                                                            SENT:{" "}
-                                                            {new Date(lead.lastDispatch.date)
-                                                                .toLocaleDateString("en-IN", {
-                                                                    day: "numeric",
-                                                                    month: "short",
-                                                                })
-                                                                .toUpperCase()}
-                                                        </Text>
-                                                    </View>
-                                                )}
-                                            </TouchableOpacity>
-                                        </View>
-                                    );
-                                })
-                            )}
-                        </DetailCard>
-                    </ScrollView>
+                    <UnifiedMatchCenter
+                        mode="deal"
+                        entityId={String(id || "")}
+                        entity={deal}
+                        matches={matchingLeads}
+                        excluded={matchExcluded}
+                        suggestions={matchSuggestions}
+                        loading={matchLoading}
+                        onRefreshMatches={refreshMatches}
+                        onPostDispatch={() => refreshMatches()}
+                    />
                 </View>
 
                 {/* 7. Owner */}
@@ -2096,128 +1984,6 @@ export default function DealDetailScreen() {
                         )}
                     </View>
                 </View>
-            </Modal>
-
-            {/* Match Send Modal */}
-            <Modal
-                visible={isSendModalVisible}
-                transparent
-                animationType="fade"
-                onRequestClose={() => setIsSendModalVisible(false)}
-            >
-                <TouchableOpacity
-                    style={[styles.modalOverlay, { backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "center" }]}
-                    activeOpacity={1}
-                    onPress={() => setIsSendModalVisible(false)}
-                >
-                    <View style={[styles.msgModal, { backgroundColor: theme.card }]}>
-                        <View style={{ marginBottom: 20 }}>
-                            <Text style={[styles.msgTitle, { color: theme.text }]}>Dispatch Strategy</Text>
-                            <Text style={[styles.msgSub, { color: theme.textSecondary }]}>
-                                Sending {unitNo} details to {targetMatchLead?.firstName || `${selectedLeadIds.length} lead(s)`}
-                            </Text>
-                        </View>
-
-                        <View style={{ gap: 10, marginBottom: 22 }}>
-                            {[
-                                { id: "whatsapp", label: "WhatsApp API", icon: "logo-whatsapp", color: "#128C7E" },
-                                { id: "email", label: "Corporate Email", icon: "mail", color: "#8B5CF6" },
-                                { id: "sms", label: "SMS Gateway", icon: "chatbubble-ellipses", color: "#3B82F6" },
-                                { id: "rcs", label: "RCS Rich Messaging", icon: "flash", color: "#F59E0B" },
-                            ].map((ch) => (
-                                <TouchableOpacity
-                                    key={ch.id}
-                                    onPress={() => {
-                                        if (selectedChannels.includes(ch.id)) {
-                                            setSelectedChannels(selectedChannels.filter((c) => c !== ch.id));
-                                        } else {
-                                            setSelectedChannels([...selectedChannels, ch.id]);
-                                        }
-                                    }}
-                                    style={[
-                                        styles.channelItem,
-                                        {
-                                            borderColor: selectedChannels.includes(ch.id)
-                                                ? ch.color
-                                                : theme.border,
-                                        },
-                                        selectedChannels.includes(ch.id) && {
-                                            backgroundColor: ch.color + "08",
-                                        },
-                                    ]}
-                                >
-                                    <View style={[styles.channelIconBox, { backgroundColor: ch.color + "15" }]}>
-                                        <Ionicons name={ch.icon as any} size={20} color={ch.color} />
-                                    </View>
-                                    <Text
-                                        style={[
-                                            styles.channelLabel,
-                                            {
-                                                color: selectedChannels.includes(ch.id)
-                                                    ? theme.text
-                                                    : theme.textLight,
-                                            },
-                                        ]}
-                                    >
-                                        {ch.label}
-                                    </Text>
-                                    <Ionicons
-                                        name={selectedChannels.includes(ch.id) ? "checkbox" : "square-outline"}
-                                        size={22}
-                                        color={selectedChannels.includes(ch.id) ? ch.color : theme.textLight}
-                                    />
-                                </TouchableOpacity>
-                            ))}
-                        </View>
-
-                        <TouchableOpacity
-                            style={[
-                                styles.sendConfirmBtn,
-                                {
-                                    backgroundColor: "#0B1E3D",
-                                    opacity: sendingMatch || selectedChannels.length === 0 ? 0.6 : 1,
-                                },
-                            ]}
-                            disabled={sendingMatch || selectedChannels.length === 0}
-                            onPress={async () => {
-                                setSendingMatch(true);
-                                try {
-                                    const leadIds = targetMatchLead ? [targetMatchLead._id] : selectedLeadIds;
-                                    await api.post("/marketing/send-manual", {
-                                        leadIds,
-                                        dealId: id,
-                                        toggles: {
-                                            whatsapp: selectedChannels.includes("whatsapp"),
-                                            email: selectedChannels.includes("email"),
-                                            sms: selectedChannels.includes("sms"),
-                                            rcs: selectedChannels.includes("rcs"),
-                                        },
-                                    });
-
-                                    setIsSendModalVisible(false);
-                                    Alert.alert(
-                                        "Success",
-                                        `Property details dispatched successfully to ${leadIds.length} recipient(s).`
-                                    );
-                                    setSelectedLeadIds([]);
-                                } catch (err) {
-                                    console.error("Match Send Error:", err);
-                                    Alert.alert("Error", "Failed to dispatch via CRM channels. Check connectivity.");
-                                } finally {
-                                    setSendingMatch(false);
-                                }
-                            }}
-                        >
-                            {sendingMatch ? (
-                                <ActivityIndicator color="#fff" />
-                            ) : (
-                                <Text style={styles.sendConfirmText}>
-                                    Launch Dispatch to {targetMatchLead ? 1 : selectedLeadIds.length} Leads
-                                </Text>
-                            )}
-                        </TouchableOpacity>
-                    </View>
-                </TouchableOpacity>
             </Modal>
         </View>
     );

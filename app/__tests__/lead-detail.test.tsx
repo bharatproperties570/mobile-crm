@@ -429,8 +429,8 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     expect(getByText('Facing Bonus')).toBeTruthy();
     expect(queryByText('WA')).toBeNull();
 
-    fireEvent.press(getByLabelText('Select A-101'));
-    expect(getByText('Share 1 Items')).toBeTruthy();
+    fireEvent.press(getByLabelText('Select A-101 • Skyline'));
+    expect(getAllByText('Send (1)').length).toBeGreaterThanOrEqual(1);
 
     // Tabs parity: Tasks and Notes removed from header menu; Documents placed last on the right
     ['Activities', 'Details', 'Requirement', 'Match', 'Inventory', 'Intelligence', 'Documents'].forEach(

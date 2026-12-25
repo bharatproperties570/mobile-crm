@@ -21,12 +21,13 @@ import {
     getLeadById,
     leadName,
     convertLeadToContact,
-    createCuratedPortfolio,
+    MatchTuneParams,
     recalculateLeadScore,
 } from "@/services/leads.service";
 import { getUnifiedTimeline } from "@/services/activities.service";
 import { getInventoryByContact } from "@/services/inventory.service";
 import { getMatchingDeals } from "@/services/deals.service";
+import { UnifiedMatchCenter } from "@/components/detail/UnifiedMatchCenter";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
@@ -233,7 +234,7 @@ function formatPersonalAddress(addr: any, getLookupValue: (t: string, v: any) =>
 
 export default function LeadDetailScreen() {
     const { trackCall } = useCallTracking();
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const { id, tab } = useLocalSearchParams<{ id: string; tab?: string }>();
     const router = useRouter();
     const { theme, isDarkMode: isDark } = useTheme();
     const appWidth = useAppWidth();
@@ -242,14 +243,12 @@ export default function LeadDetailScreen() {
     const [lead, setLead] = useState<any>(null);
     const [activities, setActivities] = useState<any[]>([]);
     const [matchingDeals, setMatchingDeals] = useState<any[]>([]);
+    const [matchExcluded, setMatchExcluded] = useState<any[]>([]);
+    const [matchSuggestions, setMatchSuggestions] = useState<any[]>([]);
+    const [matchLoading, setMatchLoading] = useState(false);
     const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
 
-    // --- Phase D: Manual Match Dispatch States ---
-    const [isSendModalVisible, setIsSendModalVisible] = useState(false);
-    const [selectedDealIds, setSelectedDealIds] = useState<string[]>([]);
-    const [selectedChannels, setSelectedChannels] = useState(["whatsapp", "email"]);
-    const [isSending, setIsSending] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
     const [selectedStageIntel, setSelectedStageIntel] = useState<{
         id: string;
@@ -380,6 +379,8 @@ export default function LeadDetailScreen() {
                     : Array.isArray(matchRes)
                     ? matchRes
                     : [];
+                const currentExcluded = Array.isArray(matchRes?.excluded) ? matchRes.excluded : [];
+                const currentSuggestions = Array.isArray(matchRes?.suggestions) ? matchRes.suggestions : [];
                 const currentHistory = historyRes?.data?.stageHistory || [];
                 const scoreMap = scoreRes?.data?.scores || {};
                 const currentScoreInfo = id ? (scoreMap[String(id)] || null) : null;
@@ -403,6 +404,8 @@ export default function LeadDetailScreen() {
                 setLead(currentLead);
                 setActivities(currentActivities);
                 setMatchingDeals(currentMatchingDeals);
+                setMatchExcluded(currentExcluded);
+                setMatchSuggestions(currentSuggestions);
                 setOwnedInventory(currentOwnedInventory);
                 setStageHistory(currentHistory);
                 setLeadScoreInfo(currentScoreInfo);
@@ -470,6 +473,38 @@ export default function LeadDetailScreen() {
         setActiveTab(index);
         contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
     };
+
+    const refreshMatches = useCallback(async (tune?: MatchTuneParams) => {
+        if (!id) return;
+        setMatchLoading(true);
+        try {
+            const matchRes = tune ? await getMatchingDeals(id as string, tune) : await getMatchingDeals(id as string);
+            const list = Array.isArray(matchRes?.data)
+                ? matchRes.data
+                : Array.isArray(matchRes)
+                ? matchRes
+                : [];
+            setMatchingDeals(list);
+            setMatchExcluded(Array.isArray(matchRes?.excluded) ? matchRes.excluded : []);
+            setMatchSuggestions(Array.isArray(matchRes?.suggestions) ? matchRes.suggestions : []);
+        } catch (err) {
+            console.warn("Match Refresh Error:", err);
+        } finally {
+            setMatchLoading(false);
+        }
+    }, [id]);
+
+    useEffect(() => {
+        if (String(tab || "").toLowerCase() === "match") {
+            const matchIdx = TABS.indexOf("Match");
+            if (matchIdx >= 0) {
+                setActiveTab(matchIdx);
+                setTimeout(() => {
+                    contentScrollViewRef.current?.scrollTo({ x: matchIdx * appWidth, animated: false });
+                }, 50);
+            }
+        }
+    }, [tab, appWidth]);
 
     const onScroll = (event: any) => {
         const offsetX = event.nativeEvent.contentOffset.x;
@@ -1330,244 +1365,19 @@ export default function LeadDetailScreen() {
                     </ScrollView>
                 </View>
 
-                {/* 3. Match */}
-                <View style={[styles.tabContent, { width: appWidth, position: "relative" }]}>
-                    <ScrollView
-                        contentContainerStyle={[
-                            styles.innerScroll,
-                            selectedDealIds.length > 0 && { paddingBottom: 96 },
-                        ]}
-                        showsVerticalScrollIndicator={false}
-                    >
-                        <View
-                            style={[
-                                styles.card,
-                                {
-                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
-                                    borderColor: theme.border,
-                                },
-                            ]}
-                        >
-                            <SectionHeader
-                                title="Intelligent Deal Matches"
-                                icon="sparkles-outline"
-                                color="#2563EB"
-                                count={Array.isArray(matchingDeals) ? matchingDeals.length : 0}
-                            />
-
-                            {Array.isArray(matchingDeals) && matchingDeals.length === 0 ? (
-                                <View
-                                    style={[
-                                        styles.themedEmptyBox,
-                                        {
-                                            borderColor: theme.border,
-                                            backgroundColor: isDark ? "rgba(255,255,255,0.02)" : "#F8FAFC",
-                                        },
-                                    ]}
-                                >
-                                    <Ionicons name="sparkles-outline" size={32} color={theme.textLight} />
-                                    <Text style={[styles.themedEmptyText, { color: theme.textSecondary }]}>
-                                        No perfect property matches found.
-                                    </Text>
-                                </View>
-                            ) : (
-                                Array.isArray(matchingDeals) &&
-                                matchingDeals.map((deal: any, i: number) => {
-                                    const isSelected = selectedDealIds.includes(deal._id);
-                                    const matchScore = deal.score || deal.matchPercentage || 0;
-                                    const isHighMatch = matchScore > 80;
-
-                                    let scoreColor = "#EF4444";
-                                    if (isHighMatch) scoreColor = "#F59E0B";
-                                    else if (matchScore >= 70) scoreColor = "#10B981";
-                                    else if (matchScore >= 40) scoreColor = "#F59E0B";
-
-                                    return (
-                                        <View
-                                            key={i}
-                                            style={[
-                                                styles.matchCardItem,
-                                                {
-                                                    backgroundColor: isHighMatch
-                                                        ? isDark
-                                                            ? "rgba(245, 158, 11, 0.08)"
-                                                            : "#FFFBEB"
-                                                        : isDark
-                                                        ? "rgba(255,255,255,0.03)"
-                                                        : "#F8FAFC",
-                                                    borderColor: isSelected
-                                                        ? "#2563EB"
-                                                        : isHighMatch
-                                                        ? "#F59E0B50"
-                                                        : theme.border,
-                                                },
-                                            ]}
-                                        >
-                                            <TouchableOpacity
-                                                style={{ marginRight: 12, justifyContent: "center" }}
-                                                accessibilityRole="checkbox"
-                                                accessibilityState={{ checked: isSelected }}
-                                                accessibilityLabel={`Select ${deal.unitNo || deal.unitNumber || "Matched Item"}`}
-                                                onPress={() => {
-                                                    if (isSelected) {
-                                                        setSelectedDealIds(
-                                                            selectedDealIds.filter((dId) => dId !== deal._id)
-                                                        );
-                                                    } else {
-                                                        setSelectedDealIds([...selectedDealIds, deal._id]);
-                                                    }
-                                                }}
-                                            >
-                                                <Ionicons
-                                                    name={isSelected ? "checkbox" : "square-outline"}
-                                                    size={21}
-                                                    color={isSelected ? "#2563EB" : theme.textLight}
-                                                />
-                                            </TouchableOpacity>
-
-                                            <TouchableOpacity
-                                                style={styles.matchLeft}
-                                                onPress={() => router.push(`/deal-detail?id=${deal._id}`)}
-                                            >
-                                                <View
-                                                    style={{
-                                                        flexDirection: "row",
-                                                        alignItems: "center",
-                                                        gap: 8,
-                                                        marginBottom: 4,
-                                                    }}
-                                                >
-                                                    <View
-                                                        style={[
-                                                            styles.scorePill,
-                                                            {
-                                                                backgroundColor: isHighMatch
-                                                                    ? "#0B1E3D"
-                                                                    : scoreColor + "18",
-                                                                borderColor: isHighMatch ? "#0B1E3D" : scoreColor + "40",
-                                                            },
-                                                        ]}
-                                                    >
-                                                        <Text
-                                                            style={[
-                                                                styles.scorePillText,
-                                                                { color: isHighMatch ? "#FFFFFF" : scoreColor },
-                                                            ]}
-                                                        >
-                                                            {matchScore}% Match
-                                                        </Text>
-                                                    </View>
-                                                    <Text style={[styles.matchUnit, { color: theme.text }]} numberOfLines={1}>
-                                                        {isHighMatch && <Ionicons name="star" size={13} color="#F59E0B" />}{" "}
-                                                        {deal.unitNo || deal.unitNumber || "Matched Item"}
-                                                    </Text>
-                                                </View>
-
-                                                <Text
-                                                    style={[styles.matchProject, { color: theme.textSecondary }]}
-                                                    numberOfLines={1}
-                                                >
-                                                    {lv(deal.projectName)} • {lv(deal.block)}
-                                                </Text>
-
-                                                <ScrollView
-                                                    horizontal
-                                                    showsHorizontalScrollIndicator={false}
-                                                    nestedScrollEnabled
-                                                    style={styles.matchDetailScroll}
-                                                    contentContainerStyle={styles.matchDetailTags}
-                                                >
-                                                    {(deal.matchDetails || []).map((tag: string, idx: number) => {
-                                                        let tagBg = "#2563EB14";
-                                                        let tagColor = "#2563EB";
-                                                        if (tag.includes("Budget")) {
-                                                            tagBg = "#10B98118";
-                                                            tagColor = "#059669";
-                                                        } else if (tag.includes("Orientation")) {
-                                                            tagBg = "#F59E0B18";
-                                                            tagColor = "#D97706";
-                                                        } else if (tag.includes("Unit") || tag.includes("Category")) {
-                                                            tagBg = "#06B6D418";
-                                                            tagColor = "#0891B2";
-                                                        } else if (
-                                                            tag.includes("Location") ||
-                                                            tag.includes("Project") ||
-                                                            tag.includes("Sector") ||
-                                                            tag.includes("City")
-                                                        ) {
-                                                            tagBg = "#8B5CF618";
-                                                            tagColor = "#7C3AED";
-                                                        }
-                                                        return (
-                                                            <View key={idx} style={[styles.matchDetailTag, { backgroundColor: tagBg }]}>
-                                                                <Text style={[styles.matchDetailTagText, { color: tagColor }]} numberOfLines={1}>
-                                                                    {tag}
-                                                                </Text>
-                                                            </View>
-                                                        );
-                                                    })}
-                                                </ScrollView>
-
-                                                {deal.lastDispatch && (
-                                                    <View style={{ flexDirection: "row", alignItems: "center", marginTop: 10 }}>
-                                                        <View
-                                                            style={{
-                                                                flexDirection: "row",
-                                                                alignItems: "center",
-                                                                gap: 4,
-                                                                paddingHorizontal: 7,
-                                                                paddingVertical: 3,
-                                                                borderRadius: 6,
-                                                                backgroundColor: "#10B98115",
-                                                                borderColor: "#10B98130",
-                                                                borderWidth: 1,
-                                                            }}
-                                                        >
-                                                            <Ionicons name="checkmark-done-circle" size={12} color="#10B981" />
-                                                            <Text style={{ fontSize: 9, fontWeight: "800", color: "#10B981" }}>
-                                                                {new Date(deal.lastDispatch.date)
-                                                                    .toLocaleDateString("en-IN", {
-                                                                        day: "numeric",
-                                                                        month: "short",
-                                                                    })
-                                                                    .toUpperCase()}
-                                                            </Text>
-                                                        </View>
-                                                    </View>
-                                                )}
-                                            </TouchableOpacity>
-
-                                            <View style={styles.matchRight}>
-                                                <View style={[styles.statusBadge, { backgroundColor: "#10B98118" }]}>
-                                                    <Text style={[styles.statusBadgeText, { color: "#059669" }]}>
-                                                        {lv(deal.stage) || "Active"}
-                                                    </Text>
-                                                </View>
-                                                <Text style={[styles.matchPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
-                                                    ₹{deal.price || deal.quotePrice || 0}
-                                                </Text>
-                                            </View>
-                                        </View>
-                                    );
-                                })
-                            )}
-                        </View>
-                    </ScrollView>
-
-                    {selectedDealIds.length > 0 && (
-                        <View style={styles.matchStickyShareBar} pointerEvents="box-none">
-                            <TouchableOpacity
-                                style={[styles.bulkSendBtn, styles.matchStickyShareBtn, { backgroundColor: "#0B1E3D" }]}
-                                onPress={() => setIsSendModalVisible(true)}
-                                activeOpacity={0.85}
-                            >
-                                <Ionicons name="flash" size={14} color="#60A5FA" />
-                                <Text style={styles.bulkSendBtnText}>
-                                    Share {selectedDealIds.length} Items
-                                </Text>
-                            </TouchableOpacity>
-                        </View>
-                    )}
+                {/* 3. Match (Unified Match Center) */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <UnifiedMatchCenter
+                        mode="lead"
+                        entityId={String(id || "")}
+                        entity={lead}
+                        matches={matchingDeals}
+                        excluded={matchExcluded}
+                        suggestions={matchSuggestions}
+                        loading={matchLoading}
+                        onRefreshMatches={refreshMatches}
+                        onPostDispatch={() => refreshMatches()}
+                    />
                 </View>
 
                 {/* 4. Inventory */}
@@ -2196,151 +2006,6 @@ export default function LeadDetailScreen() {
                                 </ScrollView>
                             </>
                         )}
-                    </View>
-                </View>
-            </Modal>
-
-            {/* Manual Match Dispatch Modal */}
-            <Modal
-                visible={isSendModalVisible}
-                transparent={true}
-                animationType="slide"
-                onRequestClose={() => setIsSendModalVisible(false)}
-            >
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>Dispatch Property Details</Text>
-                            <TouchableOpacity onPress={() => setIsSendModalVisible(false)}>
-                                <Ionicons name="close" size={24} color={theme.textLight} />
-                            </TouchableOpacity>
-                        </View>
-
-                        <Text style={[styles.modalSubTitle, { color: theme.textLight }]}>
-                            Select channels to share this property information through the CRM Marketing Engine.
-                        </Text>
-
-                        {[
-                            { id: "whatsapp", label: "WhatsApp API", icon: "logo-whatsapp", color: "#128C7E" },
-                            { id: "email", label: "Corporate Email", icon: "mail", color: "#8B5CF6" },
-                            { id: "sms", label: "SMS Gateway", icon: "chatbubble-ellipses", color: "#3B82F6" },
-                            { id: "rcs", label: "RCS Rich Messaging", icon: "flash", color: "#F59E0B" },
-                        ].map((ch) => (
-                            <TouchableOpacity
-                                key={ch.id}
-                                style={[
-                                    styles.channelOption,
-                                    { borderColor: theme.border },
-                                    selectedChannels.includes(ch.id) && {
-                                        borderColor: theme.primary,
-                                        backgroundColor: theme.primary + "05",
-                                    },
-                                ]}
-                                onPress={() => {
-                                    if (selectedChannels.includes(ch.id)) {
-                                        setSelectedChannels(selectedChannels.filter((c) => c !== ch.id));
-                                    } else {
-                                        setSelectedChannels([...selectedChannels, ch.id]);
-                                    }
-                                }}
-                            >
-                                <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                                    <Ionicons name={ch.icon as any} size={20} color={ch.color} />
-                                    <Text style={[styles.channelLabel, { color: theme.text }]}>{ch.label}</Text>
-                                </View>
-                                <Ionicons
-                                    name={selectedChannels.includes(ch.id) ? "checkbox" : "square-outline"}
-                                    size={20}
-                                    color={selectedChannels.includes(ch.id) ? theme.primary : theme.textLight}
-                                />
-                            </TouchableOpacity>
-                        ))}
-
-                        <TouchableOpacity
-                            style={[
-                                styles.confirmBtn,
-                                {
-                                    backgroundColor: "#0B1E3D",
-                                    marginBottom: 10,
-                                    opacity: isSending ? 0.6 : 1,
-                                },
-                            ]}
-                            disabled={isSending}
-                            onPress={async () => {
-                                setIsSending(true);
-                                try {
-                                    const res = await createCuratedPortfolio({
-                                        leadId: String(id),
-                                        dealIds: selectedDealIds,
-                                        title: `Curated Matches for ${leadName(lead)}`,
-                                    });
-                                    const token = res?.data?.token || res?.token;
-                                    const url = res?.data?.url || res?.url || (token ? `https://bharatproperties.co/public/portfolio/${token}` : "");
-                                    setIsSendModalVisible(false);
-                                    if (url) {
-                                        await shareContent({
-                                            title: `Property Matches for ${leadName(lead)}`,
-                                            message: `Hi ${leadName(lead)}, explore your curated property portfolio:\n${url}`,
-                                            url,
-                                        });
-                                    } else {
-                                        Alert.alert("Portfolio Created", "Curated portfolio generated.");
-                                    }
-                                    setSelectedDealIds([]);
-                                } catch (err: any) {
-                                    Alert.alert("Portfolio Failed", err?.response?.data?.message || "Could not generate portfolio link.");
-                                } finally {
-                                    setIsSending(false);
-                                }
-                            }}
-                        >
-                            <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 14 }}>
-                                Share Curated Portfolio Link
-                            </Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                            style={[
-                                styles.confirmBtn,
-                                {
-                                    backgroundColor: theme.primary,
-                                    opacity: isSending || selectedChannels.length === 0 ? 0.6 : 1,
-                                },
-                            ]}
-                            disabled={isSending || selectedChannels.length === 0}
-                            onPress={async () => {
-                                setIsSending(true);
-                                try {
-                                    await api.post("/marketing/send-manual", {
-                                        leadId: id,
-                                        dealIds: selectedDealIds,
-                                        toggles: {
-                                            whatsapp: selectedChannels.includes("whatsapp"),
-                                            email: selectedChannels.includes("email"),
-                                            sms: selectedChannels.includes("sms"),
-                                            rcs: selectedChannels.includes("rcs"),
-                                        },
-                                    });
-                                    setIsSendModalVisible(false);
-                                    Alert.alert(
-                                        "Success",
-                                        `Dispatched ${selectedDealIds.length} properties to client successfully.`
-                                    );
-                                    setSelectedDealIds([]);
-                                } catch (err) {
-                                    console.error("Match Send Error:", err);
-                                    Alert.alert("Error", "Failed to dispatch matching details.");
-                                } finally {
-                                    setIsSending(false);
-                                }
-                            }}
-                        >
-                            {isSending ? (
-                                <ActivityIndicator color="#fff" />
-                            ) : (
-                                <Text style={styles.confirmBtnText}>Launch Dispatch to Lead</Text>
-                            )}
-                        </TouchableOpacity>
                     </View>
                 </View>
             </Modal>

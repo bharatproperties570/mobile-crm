@@ -193,7 +193,7 @@ const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: 
                                     if (onMatch) {
                                         onMatch(lead);
                                     } else {
-                                        router.push(`/match-lead?id=${lead._id}`);
+                                        router.push(`/lead-detail?id=${lead._id}&tab=match`);
                                     }
                                     onClose();
                                 }}
