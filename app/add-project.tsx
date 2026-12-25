@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     TextInput, Alert, Switch, ActivityIndicator, KeyboardAvoidingView,
-    Platform, SafeAreaView, Animated, Pressable, Modal, FlatList
+    Platform, Animated, Pressable, Modal, FlatList
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,227 +15,51 @@ import { safeApiCall, lookupVal, safeApiCallSingle } from "@/services/api.helper
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { GooglePlacesAutocomplete } from 'react-native-google-places-autocomplete/GooglePlacesAutocomplete';
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import {
+    FormSectionHeader,
+    FormField,
+    FormInput,
+    FormChip,
+    FormSelectButton,
+    FormSelectTrigger,
+    FormStepBar,
+    FormStickyFooter,
+    FormSelectorModal,
+} from "@/components/form/FormPrimitives";
 
 const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
 
-// ─── Reusable Components ──────────────────────────────────────────────────────
-
-function SectionHeader({ title, icon, subtitle }: { title: string; icon: string; subtitle?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.sectionHeader}>
-            <View style={styles.sectionHeaderRow}>
-                <View style={[styles.sectionIconBox, { backgroundColor: theme.primary + '10' }]}>
-                    <Text style={styles.sectionIconText}>{icon}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                    <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
-                    {subtitle && <Text style={[styles.sectionSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>}
-                </View>
-            </View>
-            <View style={[styles.sectionSeparator, { backgroundColor: theme.border }]} />
-        </View>
-    );
-}
-
-function Field({ label, required, children, helperText }: { label?: string; required?: boolean; children: React.ReactNode; helperText?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.field}>
-            {label && (
-                <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>
-                    {label}
-                    {required && <Text style={{ color: theme.error }}> *</Text>}
-                </Text>
-            )}
-            {children}
-            {helperText && <Text style={[styles.helperText, { color: theme.textMuted }]}>{helperText}</Text>}
-        </View>
-    );
-}
-
-function Input({
-    value, onChangeText = () => {}, placeholder, keyboardType, multiline, numberOfLines, editable = true, label, icon
-}: {
-    value: string; onChangeText?: (t: string) => void; placeholder?: string; keyboardType?: any; multiline?: boolean; numberOfLines?: number; editable?: boolean; label?: string; icon?: string;
-}) {
-    const { theme } = useTheme();
-    const [isFocused, setIsFocused] = useState(false);
-    const labelAnim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-    useEffect(() => {
-        Animated.timing(labelAnim, {
-            toValue: (isFocused || value) ? 1 : 0,
-            duration: 200,
-            useNativeDriver: false,
-        }).start();
-    }, [isFocused, value]);
-
-    const labelStyle = {
-        position: 'absolute' as const,
-        left: 16,
-        top: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [18, -10],
-        }),
-        fontSize: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [15, 12],
-        }),
-        color: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [theme.textMuted, theme.primary],
-        }),
-        backgroundColor: theme.cardBg,
-        paddingHorizontal: 4,
-        zIndex: 1,
-    };
-
-    return (
-        <View style={[
-            styles.inputWrapper,
-            { backgroundColor: theme.inputBg, borderColor: theme.border },
-            isFocused && { borderColor: theme.primary, backgroundColor: theme.cardBg },
-            !editable && { opacity: 0.6, backgroundColor: theme.border },
-            multiline && { height: 'auto', minHeight: 100 }
-        ]}>
-            {label && <Animated.Text style={labelStyle}>{label}</Animated.Text>}
-            <View style={styles.inputInner}>
-                {icon && <Ionicons name={icon as any} size={18} color={isFocused ? theme.primary : theme.textMuted} style={styles.inputIcon} />}
-                <TextInput
-                    style={[
-                        styles.input,
-                        { color: theme.textPrimary },
-                        multiline && { height: 100, textAlignVertical: 'top', paddingTop: 16 }
-                    ]}
-                    value={value}
-                    onChangeText={onChangeText}
-                    placeholder={isFocused ? "" : placeholder}
-                    placeholderTextColor={theme.textMuted}
-                    keyboardType={keyboardType}
-                    multiline={multiline}
-                    numberOfLines={numberOfLines}
-                    editable={editable}
-                    onFocus={() => setIsFocused(true)}
-                    onBlur={() => setIsFocused(false)}
-                />
-            </View>
-        </View>
-    );
-}
-
-function PressableChip({
-    label, isSelected, onSelect, icon
-}: {
-    label: string, isSelected: boolean, onSelect: () => void, icon?: string
-}) {
-    const { theme } = useTheme();
-    const scale = useRef(new Animated.Value(1)).current;
-
-    const onPressIn = () => Animated.spring(scale, { toValue: 0.95, useNativeDriver: true }).start();
-    const onPressOut = () => Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start();
-
-    return (
-        <Pressable
-            onPressIn={onPressIn}
-            onPressOut={onPressOut}
-            onPress={onSelect}
-        >
-            <Animated.View style={[
-                styles.selectableChip,
-                { borderColor: theme.border, backgroundColor: theme.cardBg },
-                isSelected && { backgroundColor: theme.primary + '08', borderColor: theme.primary },
-                { transform: [{ scale }] }
-            ]}>
-                {icon && <Ionicons name={icon as any} size={16} color={isSelected ? theme.primary : theme.textSecondary} style={{ marginRight: 6 }} />}
-                <Text style={[styles.selectableChipText, { color: theme.textSecondary }, isSelected && { color: theme.primary }]}>{label}</Text>
-                {isSelected && <Ionicons name="checkmark-circle" size={16} color={theme.primary} style={{ marginLeft: 6 }} />}
-            </Animated.View>
-        </Pressable>
-    );
-}
-
-function SelectButton({
-    value, options, onSelect, multiple = false
-}: {
-    value: string | string[]; options: { label: string, value: string }[]; onSelect: (v: any) => void; multiple?: boolean;
-}) {
-    const { theme } = useTheme();
-    if (options.length === 0) return <Text style={{ color: theme.textSecondary, fontSize: 13, padding: 8 }}>No options available</Text>;
-
-    const isSelected = (val: string) => {
-        if (multiple && Array.isArray(value)) return value.includes(val);
-        return value === val;
-    };
-
-    const handleSelect = (val: string) => {
-        if (multiple && Array.isArray(value)) {
-            if (value.includes(val)) onSelect(value.filter(v => v !== val));
-            else onSelect([...value, val]);
-        } else {
-            onSelect(val === value ? "" : val);
-        }
-    };
-
-    return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
-            {options.map((opt, idx) => (
-                <PressableChip
-                    key={`${opt.value || idx}-${idx}`}
-                    label={opt.label}
-                    isSelected={isSelected(opt.value)}
-                    onSelect={() => handleSelect(opt.value)}
-                />
-            ))}
-        </ScrollView>
-    );
-}
+const SectionHeader = FormSectionHeader;
+const Field = FormField;
+const Input = FormInput;
+const PressableChip = FormChip;
+const SelectButton = FormSelectButton;
 
 function ModernPicker({
     label, value, options, onSelect, placeholder = "Select..."
 }: {
     label: string; value: string; options: { label: string, value: string }[]; onSelect: (v: string) => void; placeholder?: string;
 }) {
-    const { theme } = useTheme();
     const [visible, setVisible] = useState(false);
     const selectedLabel = options.find(o => o.value === value)?.label || placeholder;
 
     return (
         <>
-            <TouchableOpacity
-                style={[styles.pickerTrigger, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+            <FormSelectTrigger
+                value={value ? selectedLabel : ""}
+                placeholder={placeholder || label}
                 onPress={() => setVisible(true)}
-            >
-                <Text style={[styles.fieldLabel, { marginBottom: 0, color: theme.textMuted, fontSize: 12 }]}>{label}</Text>
-                <View style={styles.pickerValueRow}>
-                    <Text style={[styles.pickerValue, { color: value ? theme.textPrimary : theme.textMuted }]}>{selectedLabel}</Text>
-                    <Ionicons name="chevron-down" size={18} color={theme.textMuted} />
-                </View>
-            </TouchableOpacity>
-
-            <Modal visible={visible} transparent animationType="slide">
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.cardBg }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>{label}</Text>
-                            <TouchableOpacity onPress={() => setVisible(false)}><Ionicons name="close" size={24} color={theme.textPrimary} /></TouchableOpacity>
-                        </View>
-                        <FlatList
-                            data={options}
-                            keyExtractor={item => item.value}
-                            renderItem={({ item }) => (
-                                <TouchableOpacity
-                                    style={[styles.optionItem, { borderBottomColor: theme.border + '50' }]}
-                                    onPress={() => { onSelect(item.value); setVisible(false); }}
-                                >
-                                    <Text style={[styles.optionLabel, { color: theme.textPrimary }, value === item.value && { color: theme.primary, fontWeight: '700' }]}>{item.label}</Text>
-                                    {value === item.value && <Ionicons name="checkmark" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            )}
-                        />
-                    </View>
-                </View>
-            </Modal>
+                icon="chevron-down-circle-outline"
+            />
+            <FormSelectorModal
+                visible={visible}
+                onClose={() => setVisible(false)}
+                title={label}
+                options={options}
+                selectedValue={value}
+                onSelect={onSelect}
+            />
         </>
     );
 }
@@ -455,26 +279,23 @@ export default function AddProjectScreen() {
     const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-                <View style={[styles.header, { backgroundColor: theme.background }]}>
-                    <TouchableOpacity onPress={prevStep} style={styles.backBtn}>
-                        <Ionicons name={step === 0 ? "close" : "arrow-back"} size={26} color={theme.textPrimary} />
-                    </TouchableOpacity>
-                    <View style={styles.headerTitleContainer}>
-                        <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>{id ? "Edit Project" : "Add Project"}</Text>
-                        <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>Step {step + 1} of {STEPS.length}: {STEPS[step]}</Text>
-                    </View>
-                    <View style={{ width: 28 }} />
-                </View>
+                <FormHeroHeader
+                    title={id ? "Edit Project" : "Add Project"}
+                    subtitle={`Step ${step + 1} of ${STEPS.length} • ${STEPS[step]}`}
+                    badgeLabel={id ? "Edit" : "New"}
+                    badgeColor={id ? "#D97706" : "#2563EB"}
+                    onBack={prevStep}
+                />
 
-                <View style={[styles.progressBarContainer, { backgroundColor: theme.border }]}>
-                    {STEPS.map((_, i) => (
-                        <View key={i} style={[styles.progressBar, i < step && { backgroundColor: theme.primary + '40' }, i === step && { backgroundColor: theme.primary }]} />
-                    ))}
-                </View>
+                <FormStepBar
+                    steps={STEPS}
+                    currentStep={step}
+                    onStepPress={(i) => setStep(i)}
+                />
 
-                <ScrollView style={styles.content} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <ScrollView style={styles.content} contentContainerStyle={[styles.scroll, { paddingBottom: 110 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                     {renderStepContent()}
                 </ScrollView>
 
@@ -504,16 +325,17 @@ export default function AddProjectScreen() {
                     placeholder="Select Assigned Users"
                 />
 
-                <View style={[styles.footer, { backgroundColor: theme.cardBg, borderTopColor: theme.border }]}>
-                    <TouchableOpacity style={[styles.footerBtnSecondary, { backgroundColor: theme.background, borderColor: theme.border }]} onPress={prevStep}>
-                        <Text style={[styles.footerBtnTextSecondary, { color: theme.textSecondary }]}>{step === 0 ? "Cancel" : "Previous"}</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity style={[styles.footerBtnPrimary, { backgroundColor: theme.primary, shadowColor: theme.primary }, loading && { opacity: 0.7 }]} onPress={nextStep} disabled={loading}>
-                        {loading ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.footerBtnTextPrimary}>{step === STEPS.length - 1 ? (id ? "Update Project" : "Complete Setup") : "Continue"}</Text>}
-                    </TouchableOpacity>
-                </View>
+                <FormStickyFooter
+                    primaryLabel={step === STEPS.length - 1 ? (id ? "Update Project" : "Complete Setup") : "Continue"}
+                    onPrimaryPress={nextStep}
+                    primaryLoading={loading}
+                    primaryDisabled={loading}
+                    primaryIcon={step === STEPS.length - 1 ? "checkmark-circle" : "arrow-forward"}
+                    secondaryLabel={step === 0 ? "Cancel" : "Previous"}
+                    onSecondaryPress={prevStep}
+                />
             </KeyboardAvoidingView>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -535,7 +357,7 @@ function BasicStep({ data, update, lookups, developers }: any) {
 
                 <View style={[styles.row, { marginBottom: 20 }]}>
                     <Text style={[styles.fieldLabel, { flex: 1, marginBottom: 0, color: theme.textSecondary }]}>Joint Venture?</Text>
-                    <Switch value={data.isJointVenture} onValueChange={v => update({ ...data, isJointVenture: v })} trackColor={{ true: theme.primary }} />
+                    <Switch value={data.isJointVenture} onValueChange={v => update({ ...data, isJointVenture: v })} trackColor={{ true: '#2563EB' }} />
                 </View>
 
                 {data.isJointVenture && (
@@ -804,7 +626,7 @@ function AmenitiesStep({ data, update }: any) {
                         {cat.list.map(a => (
                             <TouchableOpacity key={a} style={[styles.amenityRow, { borderBottomColor: theme.border + '50' }]} onPress={() => toggle(a)}>
                                 <Text style={[styles.amenityLabel, { color: theme.textSecondary }, data.amenities?.[a] && { color: theme.textPrimary, fontWeight: '700' }]}>{a}</Text>
-                                <Switch value={!!data.amenities?.[a]} onValueChange={() => toggle(a)} trackColor={{ true: theme.primary }} />
+                                <Switch value={!!data.amenities?.[a]} onValueChange={() => toggle(a)} trackColor={{ true: '#2563EB' }} />
                             </TouchableOpacity>
                         ))}
                     </View>
@@ -847,7 +669,7 @@ function BlockStep({ data, update, lookups }: any) {
         <View style={styles.stepContainer}>
             <SectionHeader title="Project Blocks" icon="🧊" subtitle="Manage individual building blocks" />
 
-            <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.primary + '30', borderWidth: 2 }]}>
+            <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: '#2563EB35', borderWidth: 1.5 }]}>
                 <Text style={[styles.sectionTitle, { color: theme.textPrimary, marginBottom: 12 }]}>{editingIndex !== null ? "Edit Block" : "Add Block"}</Text>
 
                 <Field label="Block Name" required>
@@ -880,7 +702,7 @@ function BlockStep({ data, update, lookups }: any) {
                     <Input placeholder="YYYY-MM-DD" value={blockForm.possessionDate} onChangeText={t => setBlockForm({ ...blockForm, possessionDate: t })} icon="calendar-outline" />
                 </Field>
 
-                <TouchableOpacity style={[styles.addBlockBtn, { backgroundColor: theme.primary }]} onPress={addBlock}>
+                <TouchableOpacity style={[styles.addBlockBtn, { backgroundColor: '#2563EB' }]} onPress={addBlock}>
                     <Text style={{ color: '#fff', fontWeight: '700' }}>{editingIndex !== null ? "Update Block" : "Add to List"}</Text>
                 </TouchableOpacity>
                 {editingIndex !== null && (
@@ -900,7 +722,7 @@ function BlockStep({ data, update, lookups }: any) {
                             </View>
                             <View style={styles.blockActions}>
                                 <TouchableOpacity onPress={() => editBlock(i)} style={styles.blockActionBtn}>
-                                    <Ionicons name="pencil" size={18} color={theme.primary} />
+                                    <Ionicons name="pencil" size={18} color="#2563EB" />
                                 </TouchableOpacity>
                                 <TouchableOpacity onPress={() => update({ ...data, blocks: data.blocks.filter((_: any, idx: number) => idx !== i) })} style={styles.blockActionBtn}>
                                     <Ionicons name="trash" size={18} color={theme.error} />
@@ -950,9 +772,9 @@ function AssignmentStep({ data, update, teams, users, activeDropdown, setActiveD
                     <SelectButton value={data.visibility} options={[{ label: "Public", value: "Public" }, { label: "Team", value: "Team" }, { label: "Private", value: "Private" }]} onSelect={v => update({ ...data, visibility: v })} />
                 </Field>
             </View>
-            <View style={[styles.hintBox, { backgroundColor: theme.primary + '10' }]}>
-                <Ionicons name="information-circle" size={20} color={theme.primary} />
-                <Text style={[styles.hintText, { color: theme.primary, marginLeft: 10 }]}>Assigning the correct team and owner ensures the project is visible to the right people.</Text>
+            <View style={[styles.hintBox, { backgroundColor: '#2563EB15', borderWidth: 1, borderColor: '#2563EB30' }]}>
+                <Ionicons name="information-circle" size={20} color="#2563EB" />
+                <Text style={[styles.hintText, { color: '#2563EB', marginLeft: 10 }]}>Assigning the correct team and owner ensures the project is visible to the right people.</Text>
             </View>
         </View>
     );
@@ -960,34 +782,29 @@ function AssignmentStep({ data, update, teams, users, activeDropdown, setActiveD
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
-    header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingBottom: 16, paddingTop: Platform.OS === 'ios' ? 60 : 20 },
-    backBtn: { padding: 4 },
-    headerTitleContainer: { flex: 1, alignItems: 'center' },
-    headerTitle: { fontSize: 18, fontWeight: "800" },
-    headerSubtitle: { fontSize: 11, fontWeight: "600", marginTop: 2 },
-    progressBarContainer: { flexDirection: "row", height: 3 },
+    progressBarContainer: { flexDirection: "row", height: 4, borderRadius: 2, overflow: "hidden" },
     progressBar: { flex: 1, height: '100%' },
     content: { flex: 1 },
-    scroll: { padding: SPACING.outer, paddingBottom: 40 },
+    scroll: { padding: 16, paddingBottom: 40 },
     stepContainer: { gap: 8 },
-    sectionHeader: { marginTop: 8, marginBottom: 16 },
+    sectionHeader: { marginTop: 6, marginBottom: 14 },
     sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-    sectionIconBox: { width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-    sectionIconText: { fontSize: 18 },
-    sectionTitle: { fontSize: 16, fontWeight: "800" },
-    sectionSubtitle: { fontSize: 11, marginTop: 1 },
-    sectionSeparator: { height: 1, marginTop: 16, opacity: 0.3 },
-    card: { borderRadius: 20, padding: 16, marginBottom: 20, borderWidth: 1 },
+    sectionIconBox: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+    sectionIconText: { fontSize: 17 },
+    sectionTitle: { fontSize: 15.5, fontWeight: "800" },
+    sectionSubtitle: { fontSize: 11.5, marginTop: 1 },
+    sectionSeparator: { height: 1, marginTop: 12, opacity: 0.4 },
+    card: { borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1 },
     row: { flexDirection: "row", alignItems: "center", gap: 12 },
     field: { marginBottom: 16 },
-    fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 8 },
-    inputWrapper: { height: 50, borderRadius: 12, borderWidth: 1.5, justifyContent: 'center' },
-    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 16 },
+    fieldLabel: { fontSize: 12.5, fontWeight: "700", marginBottom: 7 },
+    inputWrapper: { height: 50, borderRadius: 12, borderWidth: 1, justifyContent: 'center' },
+    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 14 },
     inputIcon: { marginRight: 10 },
     input: { fontSize: 15, fontWeight: '600', flex: 1 },
     chipRow: { flexDirection: "row" },
     chipRowContent: { paddingRight: 20 },
-    selectableChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1.5, marginRight: 8, flexDirection: 'row', alignItems: 'center' },
+    selectableChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, marginRight: 8, flexDirection: 'row', alignItems: 'center' },
     selectableChipText: { fontSize: 13, fontWeight: "600" },
     pickerTrigger: { height: 56, borderRadius: 12, borderWidth: 1.5, paddingHorizontal: 16, justifyContent: 'center' },
     pickerValueRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 },

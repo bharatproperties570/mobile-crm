@@ -1,14 +1,24 @@
 import React, { useState, useCallback } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    RefreshControl, ActivityIndicator, SafeAreaView, Alert
+    RefreshControl, ActivityIndicator, SafeAreaView, Alert, Modal, TextInput
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { usePermissions } from '@/hooks/usePermissions';
-import { getFieldCommandSummary, MobileFieldSummaryPayload } from '@/services/rentalField.service';
+import {
+    getFieldCommandSummary,
+    getRentObligations,
+    recordManualRentalPayment,
+    getKycCases,
+    uploadRentalKycDocument,
+    getMaintenanceRequests,
+    completeMaintenanceWork,
+    MobileFieldSummaryPayload
+} from '@/services/rentalField.service';
 import {
     clearConflictOfflineMutations,
     flushOfflineQueue,
@@ -29,6 +39,28 @@ export default function RentalFieldWorkspaceScreen() {
     const [summary, setSummary] = useState<MobileFieldSummaryPayload | null>(null);
     const [outbox, setOutbox] = useState<QueuedMutation[]>([]);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
+    const [fieldSheet, setFieldSheet] = useState<'collections' | 'kyc' | 'maintenance' | null>(null);
+    const [fieldRows, setFieldRows] = useState<any[]>([]);
+    const [fieldLoading, setFieldLoading] = useState(false);
+
+    const openFieldDesk = async (desk: 'collections' | 'kyc' | 'maintenance') => {
+        setFieldSheet(desk);
+        setFieldLoading(true);
+        setFieldRows([]);
+        try {
+            if (desk === 'collections') {
+                setFieldRows(await getRentObligations({ limit: 20 }));
+            } else if (desk === 'kyc') {
+                setFieldRows(await getKycCases({ limit: 20 }));
+            } else {
+                setFieldRows(await getMaintenanceRequests({ limit: 20 }));
+            }
+        } catch {
+            setFieldRows([]);
+        } finally {
+            setFieldLoading(false);
+        }
+    };
 
     const loadData = useCallback(async () => {
         try {
@@ -321,9 +353,129 @@ export default function RentalFieldWorkspaceScreen() {
                                     ))}
                                 </View>
                             ) : null}
+
+                            {/* Field Execution Shortcuts: Rent Collections, KYC Camera Upload & Maintenance */}
+                            <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 14 }]}>FIELD DESKS (COLLECTIONS · KYC · MAINTENANCE)</Text>
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 24 }}>
+                                <TouchableOpacity
+                                    style={[styles.moduleCard, { flex: 1, flexDirection: 'column', alignItems: 'flex-start', backgroundColor: theme.card, borderColor: theme.border, marginBottom: 0 }]}
+                                    onPress={() => openFieldDesk('collections')}
+                                >
+                                    <Ionicons name="cash-outline" size={20} color="#059669" />
+                                    <Text style={{ fontSize: 13, fontWeight: '800', color: theme.text }}>Rent Due</Text>
+                                    <Text style={{ fontSize: 10, color: theme.textMuted }}>Record manual payment</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    style={[styles.moduleCard, { flex: 1, flexDirection: 'column', alignItems: 'flex-start', backgroundColor: theme.card, borderColor: theme.border, marginBottom: 0 }]}
+                                    onPress={() => openFieldDesk('kyc')}
+                                >
+                                    <Ionicons name="camera-outline" size={20} color="#2563EB" />
+                                    <Text style={{ fontSize: 13, fontWeight: '800', color: theme.text }}>KYC Upload</Text>
+                                    <Text style={{ fontSize: 10, color: theme.textMuted }}>Capture Aadhaar/PAN</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    style={[styles.moduleCard, { flex: 1, flexDirection: 'column', alignItems: 'flex-start', backgroundColor: theme.card, borderColor: theme.border, marginBottom: 0 }]}
+                                    onPress={() => openFieldDesk('maintenance')}
+                                >
+                                    <Ionicons name="construct-outline" size={20} color="#D97706" />
+                                    <Text style={{ fontSize: 13, fontWeight: '800', color: theme.text }}>Maintenance</Text>
+                                    <Text style={{ fontSize: 10, color: theme.textMuted }}>Close field tickets</Text>
+                                </TouchableOpacity>
+                            </View>
                         </>
                     )}
                 </ScrollView>
+
+                <Modal visible={fieldSheet !== null} transparent animationType="slide" onRequestClose={() => setFieldSheet(null)}>
+                    <View style={{ flex: 1, backgroundColor: 'rgba(11,30,61,0.6)', justifyContent: 'flex-end' }}>
+                        <View style={{ backgroundColor: theme.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '80%', padding: 18 }}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                                <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }}>
+                                    {fieldSheet === 'collections' ? 'Rent Obligations & Collections' : fieldSheet === 'kyc' ? 'KYC Camera Upload' : 'Maintenance Tickets'}
+                                </Text>
+                                <TouchableOpacity onPress={() => setFieldSheet(null)}>
+                                    <Ionicons name="close" size={24} color={theme.textMuted} />
+                                </TouchableOpacity>
+                            </View>
+                            <ScrollView>
+                                {fieldLoading ? (
+                                    <ActivityIndicator size="large" color="#0F766E" style={{ marginVertical: 30 }} />
+                                ) : fieldRows.length === 0 ? (
+                                    <Text style={{ color: theme.textMuted, textAlign: 'center', marginVertical: 24 }}>No active records found.</Text>
+                                ) : (
+                                    fieldRows.slice(0, 15).map((row: any, idx: number) => (
+                                        <View key={row._id || idx} style={[styles.queueItem, { backgroundColor: theme.background, borderColor: theme.border }]}>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.queueTitle, { color: theme.text }]}>
+                                                    {row.title || row.periodKey || row.tenantName || row.caseNumber || `Record #${idx + 1}`}
+                                                </Text>
+                                                <Text style={[styles.queueMeta, { color: theme.textMuted }]}>
+                                                    Status: {row.status || 'Open'} {row.amountDue ? `• ₹${row.amountDue}` : ''}
+                                                </Text>
+                                            </View>
+                                            {fieldSheet === 'collections' && (
+                                                <TouchableOpacity
+                                                    onPress={async () => {
+                                                        try {
+                                                            await recordManualRentalPayment({
+                                                                tenancyId: String(row.tenancyId?._id || row.tenancyId || ''),
+                                                                amount: Number(row.amountDue || row.balanceDue || 0),
+                                                                purpose: 'MonthlyRent',
+                                                                paymentMode: 'UPI',
+                                                            });
+                                                            Alert.alert('Recorded', 'Manual rent payment submitted.');
+                                                            openFieldDesk('collections');
+                                                        } catch (e: any) {
+                                                            Alert.alert('Failed', e?.response?.data?.message || 'Could not record payment.');
+                                                        }
+                                                    }}
+                                                    style={{ backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                                >
+                                                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Collect</Text>
+                                                </TouchableOpacity>
+                                            )}
+                                            {fieldSheet === 'kyc' && (
+                                                <TouchableOpacity
+                                                    onPress={async () => {
+                                                        const docRes = await DocumentPicker.getDocumentAsync({ type: ['image/*', 'application/pdf'], copyToCacheDirectory: true });
+                                                        if (docRes.canceled || !docRes.assets?.[0]) return;
+                                                        const f = docRes.assets[0];
+                                                        try {
+                                                            await uploadRentalKycDocument(String(row._id), f.uri, f.name || 'kyc.jpg', f.mimeType || 'image/jpeg');
+                                                            Alert.alert('Uploaded', 'KYC document attached.');
+                                                            openFieldDesk('kyc');
+                                                        } catch (e: any) {
+                                                            Alert.alert('Upload Failed', e?.response?.data?.message || 'Could not upload KYC doc.');
+                                                        }
+                                                    }}
+                                                    style={{ backgroundColor: '#2563EB', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                                >
+                                                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Upload</Text>
+                                                </TouchableOpacity>
+                                            )}
+                                            {fieldSheet === 'maintenance' && (
+                                                <TouchableOpacity
+                                                    onPress={async () => {
+                                                        try {
+                                                            await completeMaintenanceWork(String(row._id), { remarks: 'Completed via Mobile Field Ops' });
+                                                            Alert.alert('Completed', 'Maintenance ticket marked complete.');
+                                                            openFieldDesk('maintenance');
+                                                        } catch (e: any) {
+                                                            Alert.alert('Failed', e?.response?.data?.message || 'Could not complete ticket.');
+                                                        }
+                                                    }}
+                                                    style={{ backgroundColor: '#D97706', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                                >
+                                                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Complete</Text>
+                                                </TouchableOpacity>
+                                            )}
+                                        </View>
+                                    ))
+                                )}
+                            </ScrollView>
+                        </View>
+                    </View>
+                </Modal>
             </SafeAreaView>
         </RentalAccessGuard>
     );
@@ -335,7 +487,7 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 18,
+        paddingHorizontal: 12,
         paddingVertical: 14,
         borderBottomWidth: 1,
     },
@@ -349,7 +501,7 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         borderRadius: 12,
     },
-    scroll: { flex: 1, paddingHorizontal: 16, paddingTop: 14 },
+    scroll: { flex: 1, paddingHorizontal: 10, paddingTop: 12 },
     errorBanner: {
         flexDirection: 'row',
         alignItems: 'center',

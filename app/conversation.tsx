@@ -2,12 +2,24 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
     AppState, View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity,
     KeyboardAvoidingView, Platform, ActivityIndicator, Image,
-    Dimensions, Alert, Pressable, Modal
+    Dimensions, Alert, Pressable, Modal, StatusBar, ScrollView
 } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import { getMessagingStream, sendReply } from '@/services/activities.service';
+import {
+    getThreadHistory,
+    getConversationMessages,
+    markAiConversationRead,
+    updateAiConversationStatus,
+    getEmailContent,
+    sendEmail,
+    convertEmailToLead,
+    getWhatsAppTemplates,
+    getSmsTemplates,
+    sendSmsMessage,
+} from '@/services/communication.service';
 import api from '@/services/api';
 import * as DocumentPicker from 'expo-document-picker';
 import { safeApiCall } from '@/services/api.helpers';
@@ -17,13 +29,35 @@ import {
     Phase11EntityType,
     uploadPhase11Document,
 } from '@/services/documents.service';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActionSheetHeader, ActionGridTile, actionSheetStyles } from '@/components/ActionSheetPrimitives';
+import { useAppWidth } from '@/utils/responsive';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
+const CHANNEL_COLOR_MAP: Record<string, { color: string; icon: string }> = {
+    AI: { color: '#8b5cf6', icon: 'chatbox-ellipses-outline' },
+    Voice: { color: '#ec4899', icon: 'call-outline' },
+    WhatsApp: { color: '#22c55e', icon: 'logo-whatsapp' },
+    WhatsApp_API: { color: '#22c55e', icon: 'logo-whatsapp' },
+    WhatsApp_Web: { color: '#10b981', icon: 'phone-landscape-outline' },
+    Web_Chat: { color: '#06b6d4', icon: 'chatbubbles-outline' },
+    SMS: { color: '#f59e0b', icon: 'phone-portrait-outline' },
+    Email: { color: '#0ea5e9', icon: 'mail-outline' },
+};
+
 export default function ConversationScreen() {
-    const { id, participant, phone, via, entityType: paramEntityType, entityId: paramEntityId } = useLocalSearchParams();
+    const { id, participant, phone, via, email, status: paramStatus, entityType: paramEntityType, entityId: paramEntityId } = useLocalSearchParams();
     const { theme, isDarkMode } = useTheme();
+    const appWidth = useAppWidth();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const pageBg = isDark ? (theme.background || '#121212') : '#F8FAFC';
+    const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
+    const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+    const primaryText = isDark ? (theme.text || '#FFFFFF') : '#0F172A';
+    const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textMuted || theme.textLight || '#64748B');
+    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
+    const channelMeta = CHANNEL_COLOR_MAP[String(via || '')] || { color: '#2563EB', icon: 'chatbubbles-outline' };
     const insets = useSafeAreaInsets();
     const router = useRouter();
     const flatListRef = useRef<FlatList>(null);
@@ -32,10 +66,22 @@ export default function ConversationScreen() {
     const [loading, setLoading] = useState(true);
     const [inputText, setInputText] = useState('');
     const [sending, setSending] = useState(false);
-    const [mediaModal, setMediaModal] = useState(false);
+    const [actionSheetVisible, setActionSheetVisible] = useState(false);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
     const [isActionLoading, setIsActionLoading] = useState(false);
-    const [matched, setMatched] = useState(false); // Local state for match status
+    const [matched, setMatched] = useState(false);
+    const [aiStatus, setAiStatus] = useState<string>(String(paramStatus || 'active'));
+    const [emailSubject, setEmailSubject] = useState<string>('');
+    const [outboundChannel, setOutboundChannel] = useState<string>(() => {
+        const v = String(via || 'whatsapp_api').toLowerCase();
+        if (v === 'sms') return 'sms';
+        if (v === 'email') return 'email';
+        if (v.includes('web') && !v.includes('chat')) return 'whatsapp_web';
+        return 'whatsapp_api';
+    });
+    const [templateModalVisible, setTemplateModalVisible] = useState(false);
+    const [templates, setTemplates] = useState<any[]>([]);
+    const [loadingTemplates, setLoadingTemplates] = useState(false);
     const [linkedEntity, setLinkedEntity] = useState<{ entityType: Phase11EntityType; entityId: string } | null>(() => {
         if (isValidPhase11Entity(paramEntityType, paramEntityId)) {
             return { entityType: paramEntityType as Phase11EntityType, entityId: String(paramEntityId) };
@@ -46,12 +92,72 @@ export default function ConversationScreen() {
 
     const fetchMessages = useCallback(async () => {
         try {
-            // Fetch the stream and filter for this participant
+            const viaStr = String(via || '');
+            if (viaStr === 'Email' && id) {
+                const emailRes = await getEmailContent(String(id));
+                const emailData = emailRes?.data || emailRes;
+                if (emailData) {
+                    const subj = emailData.subject || '(No Subject)';
+                    setEmailSubject(subj);
+                    const plainBody = emailData.text || (emailData.html ? String(emailData.html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
+                    setMessages([{
+                        id: String(id),
+                        text: `Subject: ${subj}\n\n${plainBody || 'No readable email body.'}`,
+                        sender: 'customer',
+                        time: emailData.date || new Date().toISOString(),
+                        type: 'text',
+                    }]);
+                }
+                return;
+            }
+
+            if (viaStr === 'AI' && id) {
+                markAiConversationRead(String(id)).catch(() => {});
+                const aiRes = await safeApiCall(() => getConversationMessages(String(id)));
+                const conv: any = aiRes.data;
+                const rawMsgs = Array.isArray(conv) ? conv : (conv?.messages || []);
+                if (conv?.status) setAiStatus(conv.status);
+                if (Array.isArray(rawMsgs) && rawMsgs.length > 0) {
+                    setMessages(rawMsgs.map((m: any, idx: number) => ({
+                        id: m._id || `${id}_${idx}`,
+                        text: m.content || m.text || '',
+                        sender: m.role === 'user' || m.sender === 'customer' ? 'customer' : (m.role === 'assistant' ? 'ai' : 'agent'),
+                        time: m.timestamp || m.createdAt || new Date().toISOString(),
+                        type: 'text',
+                    })));
+                    return;
+                }
+            }
+
+            const identifier = String(phone || participant || id || '');
+            if (identifier) {
+                const threadRes = await safeApiCall(() => getThreadHistory(identifier, { via: viaStr || undefined }));
+                const tData: any = threadRes.data;
+                const rawThread = Array.isArray(tData) ? tData : (tData?.messages || tData?.thread || []);
+                if (tData?.matchedLead?._id) setLinkedEntity({ entityType: 'Lead', entityId: String(tData.matchedLead._id) });
+                else if (tData?.matchedContact?._id) setLinkedEntity({ entityType: 'Contact', entityId: String(tData.matchedContact._id) });
+                if (tData?.conversationId) markAiConversationRead(String(tData.conversationId)).catch(() => {});
+
+                if (Array.isArray(rawThread) && rawThread.length > 0) {
+                    const mapped = rawThread.map((m: any, idx: number) => ({
+                        id: m.id || m._id || `${identifier}_${idx}`,
+                        text: m.text || m.content || m.body || m.message || '',
+                        sender: m.sender === 'inbound' || m.direction === 'inbound' || m.sender === 'customer' || m.role === 'user'
+                            ? 'customer'
+                            : (m.sender === 'ai' || m.role === 'assistant' ? 'ai' : 'agent'),
+                        time: m.time || m.timestamp || m.createdAt || new Date().toISOString(),
+                        type: m.attachment || m.metadata?.url ? 'media' : 'text',
+                        metadata: m.metadata || m.attachment,
+                    }));
+                    setMessages(mapped.sort((a: any, b: any) => new Date(a.time).getTime() - new Date(b.time).getTime()));
+                    return;
+                }
+            }
+
+            // Graceful fallback to unified stream filter
             const res = await safeApiCall(() => getMessagingStream());
             if (res.data) {
                 const participantKey = (phone as string) || (participant as string);
-                
-                // Filtering messages for this specific conversation
                 const thread = res.data.filter((act: any) => {
                     const actKey = act.phone || act.phoneNumber || act.participant || act.details?.from || '';
                     return actKey === participantKey;
@@ -67,14 +173,13 @@ export default function ConversationScreen() {
                     }
                 }
 
-                // Flatten threads if any
                 const allMsgs: any[] = [];
                 thread.forEach((act: any) => {
                     if (act.thread && act.thread.length > 0) {
                         allMsgs.push(...act.thread.map((m: any) => ({
                             id: m.id || `${act._id}_${m.time}`,
                             text: m.text,
-                            sender: m.sender, // agent | customer | ai
+                            sender: m.sender,
                             time: m.time,
                             type: m.type || 'text',
                             metadata: m.metadata
@@ -91,10 +196,7 @@ export default function ConversationScreen() {
                     }
                 });
 
-                // Sort by time
                 const sorted = allMsgs.sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-                
-                // Deduplicate
                 const seen = new Set();
                 const unique = sorted.filter(m => {
                     const key = `${m.time}_${m.text}`;
@@ -102,7 +204,6 @@ export default function ConversationScreen() {
                     seen.add(key);
                     return true;
                 });
-
                 setMessages(unique);
             }
         } catch (e) {
@@ -110,7 +211,7 @@ export default function ConversationScreen() {
         } finally {
             setLoading(false);
         }
-    }, [id, participant, phone]);
+    }, [id, participant, phone, via]);
 
     useEffect(() => {
         fetchMessages();
@@ -140,10 +241,41 @@ export default function ConversationScreen() {
         setSending(true);
 
         try {
+            if (outboundChannel === 'email' || String(via) === 'Email') {
+                const toAddr = String(email || (String(participant || '').includes('@') ? participant : '') || '');
+                if (!toAddr) {
+                    Alert.alert("Missing Email", "Recipient email address is unavailable.");
+                    setInputText(text);
+                    return;
+                }
+                await sendEmail({
+                    to: toAddr,
+                    subject: emailSubject ? `Re: ${emailSubject.replace(/^Re:\s*/i, '')}` : `Message for ${participant || 'Client'}`,
+                    body: text,
+                    entityId: linkedEntity?.entityId,
+                    entityType: linkedEntity?.entityType,
+                });
+                setMessages(prev => [...prev, { id: `local_${Date.now()}`, text, sender: 'agent', time: new Date().toISOString(), type: 'text' }]);
+                return;
+            }
+
+            if (outboundChannel === 'sms') {
+                await sendSmsMessage({
+                    to: String(phone || ''),
+                    message: text,
+                    entityId: linkedEntity?.entityId,
+                    entityType: linkedEntity?.entityType,
+                });
+                fetchMessages();
+                return;
+            }
+
             const res = await sendReply({
                 phoneNumber: phone as string,
                 message: text,
-                channel: (via as string).toLowerCase()
+                channel: outboundChannel,
+                entityId: linkedEntity?.entityId,
+                entityType: linkedEntity?.entityType,
             });
 
             if (res.success) {
@@ -151,14 +283,65 @@ export default function ConversationScreen() {
             } else {
                 Alert.alert("Failed", res.error || "Could not send message");
             }
-        } catch (e) {
-            Alert.alert("Error", "Something went wrong while sending.");
+        } catch (e: any) {
+            Alert.alert("Error", e?.response?.data?.message || "Something went wrong while sending.");
         } finally {
             setSending(false);
         }
     };
 
+    const handleToggleAiTakeover = async () => {
+        if (!id) return;
+        const nextStatus = aiStatus === 'handed_off' ? 'active' : 'handed_off';
+        setIsActionLoading(true);
+        try {
+            await updateAiConversationStatus(String(id), nextStatus);
+            setAiStatus(nextStatus);
+            Alert.alert(
+                nextStatus === 'handed_off' ? "Manual Mode Enabled" : "AI Bot Resumed",
+                nextStatus === 'handed_off' ? "AI paused; your replies now go out manually." : "AI assistant resumed for this thread."
+            );
+        } catch (err: any) {
+            Alert.alert("Failed", err?.response?.data?.message || "Could not update AI status.");
+        } finally {
+            setIsActionLoading(false);
+        }
+    };
+
+    const handleOpenTemplates = async () => {
+        setTemplateModalVisible(true);
+        setLoadingTemplates(true);
+        try {
+            if (outboundChannel === 'sms') {
+                const res = await getSmsTemplates();
+                setTemplates(Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []));
+            } else {
+                const res = await getWhatsAppTemplates();
+                const list = Array.isArray(res?.templates) ? res.templates : (Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []));
+                setTemplates(list);
+            }
+        } catch {
+            setTemplates([]);
+        } finally {
+            setLoadingTemplates(false);
+        }
+    };
+
     const handleConvertToLead = async () => {
+        if (String(via) === 'Email' && id && !isActionLoading) {
+            setIsActionLoading(true);
+            try {
+                await convertEmailToLead(String(id));
+                Alert.alert("Success", "Email converted to Lead successfully!");
+                setMatched(true);
+                fetchMessages();
+            } catch (e: any) {
+                Alert.alert("Error", e?.response?.data?.message || "Could not convert email to lead.");
+            } finally {
+                setIsActionLoading(false);
+            }
+            return;
+        }
         if (!phone || isActionLoading) return;
         
         setIsActionLoading(true);
@@ -326,8 +509,9 @@ export default function ConversationScreen() {
         return (
             <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowThem]}>
                 <View style={[
-                    styles.bubble, 
-                    isMe ? { backgroundColor: theme.primary } : { backgroundColor: theme.card, borderColor: theme.border, borderWidth: 1 },
+                    styles.bubble,
+                    { maxWidth: appWidth * 0.78 },
+                    isMe ? { backgroundColor: '#2563EB' } : { backgroundColor: cardBg, borderColor: cardBorder, borderWidth: 1 },
                     isAI && { backgroundColor: '#8b5cf6' }
                 ]}>
                     {item.type === 'media' || item.metadata?.url ? (
@@ -337,23 +521,23 @@ export default function ConversationScreen() {
                                     <Image source={{ uri: item.metadata.url }} style={styles.mediaImage} />
                                 ) : (
                                     <View style={styles.fileContainer}>
-                                        <Ionicons name="document-text" size={24} color={isMe ? "#fff" : theme.primary} />
-                                        <Text style={[styles.fileName, { color: isMe ? "#fff" : theme.text }]} numberOfLines={1}>
+                                        <Ionicons name="document-text" size={24} color={isMe ? "#fff" : accentBlue} />
+                                        <Text style={[styles.fileName, { color: isMe ? "#fff" : primaryText }]} numberOfLines={1}>
                                             {item.metadata?.filename || 'Document'}
                                         </Text>
                                     </View>
                                 )}
-                                {item.text && <Text style={[styles.bubbleText, { color: isMe ? '#fff' : theme.text, marginTop: 5 }]}>{item.text}</Text>}
+                                {item.text && <Text style={[styles.bubbleText, { color: isMe ? '#fff' : primaryText, marginTop: 5 }]}>{item.text}</Text>}
                             </View>
                         </TouchableOpacity>
                     ) : (
-                        <Text style={[styles.bubbleText, { color: isMe ? '#fff' : theme.text }]}>
+                        <Text style={[styles.bubbleText, { color: isMe ? '#fff' : primaryText }]}>
                             {item.text}
                         </Text>
                     )}
                     <View style={styles.bubbleFooter}>
                         {isAI && <Text style={styles.aiBadge}>AI Bot</Text>}
-                        <Text style={[styles.timeText, { color: isMe ? 'rgba(255,255,255,0.7)' : theme.textMuted }]}>
+                        <Text style={[styles.timeText, { color: isMe ? 'rgba(255,255,255,0.75)' : mutedText }]}>
                             {new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </Text>
                     </View>
@@ -362,40 +546,83 @@ export default function ConversationScreen() {
         );
     };
 
+    const participantStr = String(participant || 'Conversation');
+    const initials = participantStr.split(' ').slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+
     return (
-        <View style={{ flex: 1, backgroundColor: theme.background }}>
-            <Stack.Screen 
-                options={{
-                    headerTitle: () => (
-                        <View>
-                            <Text style={{ fontSize: 16, fontWeight: '800', color: theme.text }}>{participant}</Text>
-                            <Text style={{ fontSize: 10, color: theme.textMuted, fontWeight: '600' }}>{via} • {phone}</Text>
+        <View style={{ flex: 1, backgroundColor: pageBg }}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <Stack.Screen options={{ headerShown: false }} />
+
+            {/* Deep Navy Hero Header matching Lead Details UI */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
+                    <View style={styles.heroTopRow}>
+                        <TouchableOpacity onPress={() => router.back()} style={styles.heroIconBtn} accessibilityLabel="Go back">
+                            <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+                        </TouchableOpacity>
+
+                        <View style={[styles.heroAvatar, { backgroundColor: channelMeta.color + '28', borderColor: channelMeta.color + '60' }]}>
+                            <Text style={[styles.heroAvatarText, { color: '#FFFFFF' }]}>{initials}</Text>
                         </View>
-                    ),
-                    headerRight: () => (
-                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                            {!matched && (
-                                <TouchableOpacity 
-                                    onPress={handleConvertToLead} 
+
+                        <View style={{ flex: 1 }}>
+                            <Text style={styles.heroTitle} numberOfLines={1}>{participantStr}</Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                                <View style={[styles.channelPill, { backgroundColor: channelMeta.color + '30' }]}>
+                                    <Ionicons name={channelMeta.icon as any} size={11} color="#FFFFFF" />
+                                    <Text style={styles.channelPillText}>{String(via || 'Channel')}</Text>
+                                </View>
+                                {phone ? <Text style={styles.heroSub} numberOfLines={1}>{String(phone)}</Text> : null}
+                            </View>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            {String(via) === 'AI' && (
+                                <TouchableOpacity
+                                    onPress={handleToggleAiTakeover}
                                     disabled={isActionLoading}
-                                    style={{ marginRight: 15, padding: 6, borderRadius: 8, backgroundColor: theme.primary + '15' }}
+                                    style={[
+                                        styles.heroIconBtn,
+                                        {
+                                            width: 'auto',
+                                            paddingHorizontal: 10,
+                                            backgroundColor: aiStatus === 'handed_off' ? '#F59E0B' : '#8B5CF6',
+                                        },
+                                    ]}
+                                    accessibilityLabel="Toggle AI takeover"
+                                >
+                                    <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>
+                                        {aiStatus === 'handed_off' ? 'Resume AI' : 'Takeover'}
+                                    </Text>
+                                </TouchableOpacity>
+                            )}
+                            {!matched && !linkedEntity && (
+                                <TouchableOpacity
+                                    onPress={handleConvertToLead}
+                                    disabled={isActionLoading}
+                                    style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                    accessibilityLabel="Convert to lead"
                                 >
                                     {isActionLoading ? (
-                                        <ActivityIndicator size="small" color={theme.primary} />
+                                        <ActivityIndicator size="small" color="#FFFFFF" />
                                     ) : (
-                                        <Ionicons name="person-add" size={18} color={theme.primary} />
+                                        <Ionicons name="person-add-outline" size={18} color="#FFFFFF" />
                                     )}
                                 </TouchableOpacity>
                             )}
-                            <TouchableOpacity onPress={() => Alert.alert("Actions", "Extra actions here")}>
-                                <Ionicons name="ellipsis-vertical" size={20} color={theme.text} />
+                            <TouchableOpacity
+                                onPress={() => setActionSheetVisible(true)}
+                                style={styles.heroIconBtn}
+                                accessibilityLabel="Open conversation actions"
+                            >
+                                <Ionicons name="ellipsis-vertical" size={18} color="#FFFFFF" />
                             </TouchableOpacity>
                         </View>
-                    ),
-                    headerStyle: { backgroundColor: theme.card },
-                    headerTintColor: theme.text,
-                }} 
-            />
+                    </View>
+                </SafeAreaView>
+            </View>
 
             <FlatList 
                 ref={flatListRef}
@@ -406,10 +633,12 @@ export default function ConversationScreen() {
                 onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
                 ListEmptyComponent={
                     loading ? (
-                        <ActivityIndicator size="large" color={theme.primary} style={{ marginTop: 50 }} />
+                        <ActivityIndicator size="large" color={accentBlue} style={{ marginTop: 50 }} />
                     ) : (
-                        <View style={styles.emptyContainer}>
-                            <Text style={{ color: theme.textMuted }}>No message history found.</Text>
+                        <View style={[styles.emptyContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                            <Ionicons name="chatbubbles-outline" size={38} color={accentBlue} />
+                            <Text style={{ color: primaryText, fontSize: 16, fontWeight: '800', marginTop: 10 }}>No message history found</Text>
+                            <Text style={{ color: mutedText, fontSize: 12, marginTop: 4 }}>Send a message below to start the thread.</Text>
                         </View>
                     )
                 }
@@ -419,22 +648,54 @@ export default function ConversationScreen() {
                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
             >
-                <View style={[styles.inputContainer, { backgroundColor: theme.card, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 15) }]}>
-                    <TouchableOpacity style={styles.attachBtn} onPress={handlePickMedia}>
-                        <Ionicons name="add" size={24} color={theme.primary} />
+                {String(via) !== 'Email' && (
+                    <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingTop: 8, backgroundColor: cardBg, borderTopWidth: 1, borderTopColor: cardBorder }}>
+                        {[
+                            { id: 'whatsapp_api', label: 'WA API', color: '#22C55E' },
+                            { id: 'whatsapp_web', label: 'WA Web', color: '#10B981' },
+                            { id: 'sms', label: 'SMS', color: '#F59E0B' },
+                        ].map((ch) => {
+                            const active = outboundChannel === ch.id;
+                            return (
+                                <TouchableOpacity
+                                    key={ch.id}
+                                    onPress={() => setOutboundChannel(ch.id)}
+                                    style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 4,
+                                        borderRadius: 8,
+                                        backgroundColor: active ? ch.color : (isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9'),
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#FFFFFF' : mutedText }}>{ch.label}</Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                        <TouchableOpacity
+                            onPress={handleOpenTemplates}
+                            style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, backgroundColor: isDark ? 'rgba(37,99,235,0.18)' : '#EFF6FF' }}
+                        >
+                            <Ionicons name="flash-outline" size={12} color={accentBlue} />
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: accentBlue }}>Templates</Text>
+                        </TouchableOpacity>
+                    </View>
+                )}
+                <View style={[styles.inputContainer, { backgroundColor: cardBg, borderTopColor: String(via) === 'Email' ? cardBorder : 'transparent', paddingBottom: Math.max(insets.bottom, 15) }]}>
+                    <TouchableOpacity style={[styles.attachBtn, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#EFF6FF', borderColor: cardBorder }]} onPress={handlePickMedia}>
+                        <Ionicons name="add" size={22} color={accentBlue} />
                     </TouchableOpacity>
                     
                     <TextInput 
-                        style={[styles.input, { backgroundColor: isDarkMode ? '#1e293b' : '#f1f5f9', color: theme.text }]}
+                        style={[styles.input, { backgroundColor: isDark ? (theme.inputBg || '#282828') : '#F1F5F9', color: primaryText }]}
                         value={inputText}
                         onChangeText={setInputText}
-                        placeholder="Type a message..."
-                        placeholderTextColor={theme.textMuted}
+                        placeholder={String(via) === 'Email' ? "Write email reply..." : "Type a message..."}
+                        placeholderTextColor={mutedText}
                         multiline
                     />
 
                     <TouchableOpacity 
-                        style={[styles.sendBtn, { backgroundColor: theme.primary }, !inputText.trim() && { opacity: 0.5 }]} 
+                        style={[styles.sendBtn, { backgroundColor: '#2563EB' }, !inputText.trim() && { opacity: 0.5 }]} 
                         onPress={handleSendMessage}
                         disabled={!inputText.trim() || sending}
                     >
@@ -446,6 +707,107 @@ export default function ConversationScreen() {
                     </TouchableOpacity>
                 </View>
             </KeyboardAvoidingView>
+
+            {/* Quick Template Picker Modal */}
+            <Modal visible={templateModalVisible} transparent animationType="slide" onRequestClose={() => setTemplateModalVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setTemplateModalVisible(false)}>
+                    <View style={[actionSheetStyles.sheetContainer, { backgroundColor: cardBg, borderColor: cardBorder, maxHeight: '72%' }]}>
+                        <ActionSheetHeader
+                            title={outboundChannel === 'sms' ? "DLT SMS Templates" : "WhatsApp Templates"}
+                            subtitle="Tap to insert into compose box"
+                            accentColor={outboundChannel === 'sms' ? '#F59E0B' : '#22C55E'}
+                            icon="flash-outline"
+                            onClose={() => setTemplateModalVisible(false)}
+                        />
+                        <ScrollView style={{ padding: 16 }}>
+                            {loadingTemplates ? (
+                                <ActivityIndicator size="large" color={accentBlue} style={{ marginVertical: 30 }} />
+                            ) : templates.length === 0 ? (
+                                <Text style={{ color: mutedText, textAlign: 'center', marginVertical: 24 }}>No templates found for this channel.</Text>
+                            ) : (
+                                templates.map((tpl: any, idx: number) => {
+                                    const bodyText = tpl.body || tpl.content || tpl.text || tpl.components?.find((c: any) => c.type === 'BODY')?.text || '';
+                                    return (
+                                        <TouchableOpacity
+                                            key={tpl._id || tpl.id || idx}
+                                            onPress={() => {
+                                                const interpolated = String(bodyText)
+                                                    .replace(/\{\{name\}\}/gi, String(participant || 'Client'))
+                                                    .replace(/\{\{1\}\}/g, String(participant || 'Client'));
+                                                setInputText(interpolated);
+                                                setTemplateModalVisible(false);
+                                            }}
+                                            style={{ padding: 14, borderRadius: 14, borderWidth: 1, borderColor: cardBorder, marginBottom: 10 }}
+                                        >
+                                            <Text style={{ fontSize: 14, fontWeight: '800', color: primaryText }}>{tpl.name || tpl.title || 'Template'}</Text>
+                                            <Text style={{ fontSize: 12, color: mutedText, marginTop: 4 }} numberOfLines={3}>{bodyText}</Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </ScrollView>
+                    </View>
+                </Pressable>
+            </Modal>
+
+            {/* Quick Action Sheet matching Contact Action Hub */}
+            <Modal visible={actionSheetVisible} transparent animationType="fade" onRequestClose={() => setActionSheetVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setActionSheetVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: cardBg,
+                                borderColor: cardBorder,
+                                borderTopWidth: isDark ? 1 : 0,
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title={participantStr}
+                            subtitle={`${String(via || 'Conversation')} • ${String(phone || 'No Phone')}`}
+                            accentColor={channelMeta.color}
+                            icon={channelMeta.icon}
+                            onClose={() => setActionSheetVisible(false)}
+                            accessibilityLabel="Close conversation actions"
+                        />
+                        <View style={actionSheetStyles.sheetBody}>
+                            <View style={actionSheetStyles.actionGrid}>
+                                {!matched && !linkedEntity && (
+                                    <ActionGridTile
+                                        icon="person-add-outline"
+                                        label="Convert to Lead"
+                                        color="#2563EB"
+                                        loading={isActionLoading}
+                                        onPress={() => {
+                                            setActionSheetVisible(false);
+                                            handleConvertToLead();
+                                        }}
+                                    />
+                                )}
+                                <ActionGridTile
+                                    icon="attach-outline"
+                                    label="Send Attachment"
+                                    color="#7C3AED"
+                                    onPress={() => {
+                                        setActionSheetVisible(false);
+                                        handlePickMedia();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="refresh-outline"
+                                    label="Refresh Thread"
+                                    color="#10B981"
+                                    onPress={() => {
+                                        setActionSheetVisible(false);
+                                        fetchMessages();
+                                    }}
+                                />
+                            </View>
+                        </View>
+                    </View>
+                </Pressable>
+            </Modal>
 
             {/* Image Preview Modal */}
             <Modal visible={!!previewImage} transparent animationType="fade">
@@ -461,15 +823,56 @@ export default function ConversationScreen() {
 }
 
 const styles = StyleSheet.create({
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 14,
+        paddingTop: 6,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 160,
+        height: 160,
+        borderRadius: 80,
+        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+    },
+    heroTopRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    heroAvatar: {
+        width: 40,
+        height: 40,
+        borderRadius: 12,
+        borderWidth: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    heroAvatarText: { fontSize: 15, fontWeight: '800' },
+    heroTitle: { fontSize: 17, fontWeight: '800', color: '#FFFFFF' },
+    heroSub: { fontSize: 11, fontWeight: '600', color: '#94A3B8', flexShrink: 1 },
+    channelPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
+    channelPillText: { fontSize: 10, fontWeight: '800', color: '#FFFFFF' },
+
     listContent: { padding: 15 },
     messageRow: { marginBottom: 10, flexDirection: 'row', width: '100%' },
     messageRowMe: { justifyContent: 'flex-end' },
     messageRowThem: { justifyContent: 'flex-start' },
     bubble: {
         maxWidth: SCREEN_WIDTH * 0.75,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 18,
+        paddingHorizontal: 13,
+        paddingVertical: 9,
+        borderRadius: 16,
     },
     bubbleText: { fontSize: 15, fontWeight: '500', lineHeight: 20 },
     bubbleFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4, gap: 5 },
@@ -477,16 +880,16 @@ const styles = StyleSheet.create({
     aiBadge: { fontSize: 8, fontWeight: '800', color: '#fff', backgroundColor: 'rgba(0,0,0,0.2)', paddingHorizontal: 4, borderRadius: 4 },
     
     inputContainer: { flexDirection: 'row', alignItems: 'center', padding: 10, borderTopWidth: 1 },
-    attachBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
-    input: { flex: 1, borderRadius: 20, paddingHorizontal: 15, paddingVertical: 8, fontSize: 15, maxHeight: 100, marginHorizontal: 8 },
-    sendBtn: { width: 40, height: 40, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
+    attachBtn: { width: 40, height: 40, borderRadius: 12, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
+    input: { flex: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 9, fontSize: 15, maxHeight: 100, marginHorizontal: 8 },
+    sendBtn: { width: 40, height: 40, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
     
     mediaContainer: { width: 200, overflow: 'hidden' },
     mediaImage: { width: '100%', height: 150, borderRadius: 12 },
     fileContainer: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 5 },
     fileName: { fontSize: 13, fontWeight: '600', flex: 1 },
     
-    emptyContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', marginTop: 100 },
+    emptyContainer: { justifyContent: 'center', alignItems: 'center', marginTop: 60, paddingVertical: 36, paddingHorizontal: 24, borderRadius: 16, borderWidth: 1 },
     previewOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.9)', justifyContent: 'center', alignItems: 'center' },
     fullImage: { width: '100%', height: '100%' },
     closePreview: { position: 'absolute', top: 50, right: 20 },

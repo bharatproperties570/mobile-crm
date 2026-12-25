@@ -1,12 +1,15 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
     View, Text, StyleSheet, FlatList, TouchableOpacity,
-    RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert
+    RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
 import { safeApiCall } from "@/services/api.helpers";
+import { shareContent } from "@/utils/share";
+import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 
 function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void }) {
     const { theme } = useTheme();
@@ -38,7 +41,9 @@ function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void 
 }
 
 export default function AccountsScreen() {
-    const { theme } = useTheme();
+    const router = useRouter();
+    const { theme, isDarkMode } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const [transactions, setTransactions] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -75,11 +80,28 @@ export default function AccountsScreen() {
         const result = await safeApiCall<any>(() => api.get("/bookings"));
         if (!result.error) {
             const data = result.data as any;
-            const bookings = data?.records || data || [];
-            const lines = bookings.flatMap((b: any) => [
-                { _id: b._id + '_token', clientName: b.lead?.name, reference: b.applicationNo, date: b.bookingDate, amount: b.tokenAmount, type: 'Credit', status: 'Token' },
-                b.agreementAmount ? { _id: b._id + '_aggr', clientName: b.lead?.name, reference: b.applicationNo, date: b.agreementDate, amount: b.agreementAmount, type: 'Credit', status: 'Agreement' } : null
-            ]).filter(Boolean);
+            const bookings = data?.records || data?.data || (Array.isArray(data) ? data : []);
+            const lines = bookings.flatMap((b: any) => {
+                const partyName = b.customer?.buyer?.name || b.lead?.name || "General Client";
+                const ref = b.applicationNo || b.id || "Booking";
+                const realTx = Array.isArray(b.transactions) && b.transactions.length > 0
+                    ? b.transactions.map((t: any, idx: number) => ({
+                        _id: `${b._id}_tx_${t._id || idx}`,
+                        bookingId: b._id,
+                        paymentId: t._id,
+                        clientName: partyName,
+                        reference: `${ref} • ${t.paymentMode || 'Payment'}`,
+                        date: t.paidDate || t.date || b.bookingDate || b.dealDate,
+                        amount: Number(t.amount || 0),
+                        type: 'Credit',
+                        status: t.status || t.paymentMode || 'Paid',
+                    }))
+                    : [
+                        b.tokenAmount ? { _id: b._id + '_token', bookingId: b._id, clientName: partyName, reference: `${ref} • Token`, date: b.bookingDate || b.dealDate, amount: Number(b.tokenAmount), type: 'Credit', status: 'Token' } : null,
+                        b.agreementAmount ? { _id: b._id + '_aggr', bookingId: b._id, clientName: partyName, reference: `${ref} • Agreement`, date: b.agreementDate || b.bookingDate, amount: Number(b.agreementAmount), type: 'Credit', status: 'Agreement' } : null
+                    ].filter(Boolean);
+                return realTx;
+            }).filter((row: any) => row && row.amount > 0);
             setTransactions(lines);
             Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
         }
@@ -131,52 +153,110 @@ export default function AccountsScreen() {
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={actionHubStyles.modalOverlay} onPress={closeHub}>
-                    <Animated.View style={[actionHubStyles.sheetContainer, { transform: [{ translateY: slideAnim }] }]}>
-                        <View style={actionHubStyles.sheetHandle} />
-                        <View style={actionHubStyles.sheetHeader}>
-                            <Text style={actionHubStyles.sheetTitle}>Payment Actions</Text>
-                            <Text style={actionHubStyles.sheetSub}>{selectedItem?.clientName || "General Transaction"}</Text>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={closeHub}>
+                    {(() => {
+                        const acctColor = selectedItem?.type === 'Credit' ? '#10B981' : '#EF4444';
+                        return (
+                        <Animated.View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                    borderColor: theme.border,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                    transform: [{ translateY: slideAnim }],
+                                },
+                            ]}
+                        >
+                        <ActionSheetHeader
+                            title="Payment Actions"
+                            subtitle={selectedItem?.clientName || "General Transaction"}
+                            accentColor={acctColor}
+                            icon="wallet"
+                            onClose={closeHub}
+                            accessibilityLabel="Close payment actions"
+                        />
+
+                        <View style={actionSheetStyles.sheetBody}>
+                            <View style={actionSheetStyles.actionGrid}>
+                                <ActionGridTile
+                                    icon="document-text"
+                                    label="View Receipt"
+                                    color="#64748B"
+                                    onPress={async () => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        if (!item?.bookingId) {
+                                            Alert.alert("Receipt Unavailable", "No booking linked to this entry.");
+                                            return;
+                                        }
+                                        try {
+                                            const res = await api.get(`/bookings/${item.bookingId}/document?type=Receipt`);
+                                            const docUrl = res.data?.url || res.data?.data?.url;
+                                            if (docUrl) {
+                                                await Linking.openURL(docUrl);
+                                            } else {
+                                                router.push({ pathname: "/(tabs)/bookings", params: { bookingId: item.bookingId } });
+                                            }
+                                        } catch {
+                                            router.push({ pathname: "/(tabs)/bookings", params: { bookingId: item.bookingId } });
+                                        }
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="share-social"
+                                    label="Share"
+                                    color="#2563EB"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        if (!item) return;
+                                        shareContent({
+                                            title: "Payment Confirmation",
+                                            message: [
+                                                `Client: ${item.clientName || "General Client"}`,
+                                                `Reference: ${item.reference || "Transaction"}`,
+                                                `Amount: ₹${Number(item.amount || 0).toLocaleString("en-IN")}`,
+                                                `Status: ${item.status || "Paid"}`,
+                                                item.date ? `Date: ${new Date(item.date).toLocaleDateString()}` : null,
+                                            ].filter(Boolean).join("\n"),
+                                        });
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="add-circle"
+                                    label="Activity"
+                                    color="#0EA5E9"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        router.push({
+                                            pathname: "/add-activity",
+                                            params: {
+                                                ...(item?.bookingId ? { id: String(item.bookingId), type: "Deal" } : {}),
+                                                subject: `Payment Follow-up: ${item?.clientName || "Client"}`,
+                                            },
+                                        });
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="create"
+                                    label="Edit"
+                                    color="#DB2777"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        router.push({
+                                            pathname: "/(tabs)/bookings",
+                                            params: item?.bookingId ? { bookingId: String(item.bookingId) } : undefined,
+                                        });
+                                    }}
+                                />
+                            </View>
                         </View>
-
-                        <View style={actionHubStyles.actionGrid}>
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Receipt", "Generating receipt PDF..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#F1F5F9" }]}>
-                                    <Ionicons name="document-text" size={24} color="#64748B" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>View Receipt</Text>
-                            </TouchableOpacity >
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Share", "Sharing payment confirmation..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#EFF6FF" }]}>
-                                    <Ionicons name="share-social" size={24} color="#3B82F6" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>Share</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Activity", "Recording payment follow-up..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#F0F9FF" }]}>
-                                    <Ionicons name="add-circle" size={24} color="#0EA5E9" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>Activity</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Edit", "Redirecting to entry correction..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#FDF2F8" }]}>
-                                    <Ionicons name="create" size={24} color="#DB2777" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>Edit</Text>
-                            </TouchableOpacity>
-                        </View >
-                    </Animated.View >
+                        </Animated.View >
+                        );
+                    })()}
                 </Pressable >
             </Modal >
         </View>

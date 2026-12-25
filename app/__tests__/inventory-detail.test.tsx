@@ -349,4 +349,112 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
 
     expect(docService.getDownloadUrl).not.toHaveBeenCalled();
   });
+
+  it('renders Lead-style hero header, Activities timeline, Details banner, and Documents tab parity', async () => {
+    const { getAllByText, getByText, getByLabelText } = render(<InventoryDetailScreen />);
+
+    await waitFor(() => expect(getByText('Inventory Details')).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText('A-101')).toBeTruthy();
+    expect(getByText('Skyline')).toBeTruthy();
+    ['Activities', 'Details', 'Location', 'Owner', 'History', 'Documents'].forEach((tab) =>
+      expect(getAllByText(tab).length).toBeGreaterThanOrEqual(1)
+    );
+
+    fireEvent.press(getByLabelText('Filter activities'));
+    expect(getByText('Tasks')).toBeTruthy();
+    expect(getByText('Notes')).toBeTruthy();
+  });
+
+  it('renders complete owner profile (father name, all phones, emails, full address) and history source/date', async () => {
+    (api.get as jest.Mock).mockResolvedValue({
+      data: {
+        _id: 'inv-100',
+        unitNumber: 'A-101',
+        projectName: 'Skyline',
+        inventoryDocuments: [],
+        inventoryImages: [],
+        inventoryVideos: [],
+        owners: [
+          {
+            _id: 'owner-inv-1',
+            name: 'Anita',
+            surname: 'Bansal',
+            fatherName: 'Harish Bansal',
+            phones: [
+              { number: '9876500001', type: 'Personal' },
+              { number: '9876500002', type: 'Office' },
+            ],
+            emails: [{ address: 'anita@example.com', type: 'Personal' }],
+            personalAddress: {
+              hNo: 'Plot 18',
+              location: { lookup_value: 'MDC Sector 5' },
+              city: { lookup_value: 'Panchkula' },
+              state: { lookup_value: 'Haryana' },
+            },
+          },
+        ],
+        associates: [
+          {
+            relationship: 'Partner',
+            contact: {
+              _id: 'assoc-inv-1',
+              name: 'Deepak',
+              surname: 'Malhotra',
+              fatherName: 'Suresh Malhotra',
+              phones: [{ number: '9888001122', type: 'Personal' }],
+              emails: [{ address: 'deepak@example.com', type: 'Personal' }],
+            },
+          },
+        ],
+        ownerHistory: [
+          {
+            contactId: 'prev-inv-1',
+            contactName: 'Vikram Mehta',
+            contactMobile: '9911223344',
+            type: 'Removed',
+            date: '2026-12-01T09:15:00.000Z',
+            source: 'Family transfer',
+            role: 'Property Owner',
+          },
+          {
+            contactId: 'owner-inv-1',
+            contactName: 'Anita Bansal',
+            contactMobile: '9876500001',
+            type: 'Added',
+            date: '2026-12-01T09:15:00.000Z',
+            source: 'Family transfer',
+            role: 'Property Owner',
+          },
+        ],
+      },
+    });
+
+    const { getAllByText, getByText } = render(<InventoryDetailScreen />);
+    await waitFor(() => expect(getByText('Inventory Details')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getAllByText('Owner')[0]);
+    await waitFor(() => {
+      expect(getByText('Anita Bansal')).toBeTruthy();
+      expect(getByText("Father's Name: Harish Bansal")).toBeTruthy();
+      expect(getByText('9876500001')).toBeTruthy();
+      expect(getByText('9876500002')).toBeTruthy();
+      expect(getAllByText('anita@example.com').length).toBeGreaterThanOrEqual(1);
+      expect(getByText('Plot 18, MDC Sector 5, Panchkula, Haryana')).toBeTruthy();
+      expect(getByText('Associates (1)')).toBeTruthy();
+      expect(getByText('Deepak Malhotra')).toBeTruthy();
+      expect(getByText('Partner')).toBeTruthy();
+      expect(getByText('ASSOCIATE · PARTNER')).toBeTruthy();
+      expect(getByText('9888001122')).toBeTruthy();
+    });
+
+    fireEvent.press(getAllByText('History')[0]);
+    await waitFor(() => {
+      expect(getByText('Vikram Mehta')).toBeTruthy();
+      expect(getByText('Source: Family transfer')).toBeTruthy();
+      expect(getByText('PREVIOUS OWNER')).toBeTruthy();
+      // Anita Bansal (present owner) appears once in Owner tab (and Hero), NOT in History tab
+      expect(getAllByText('Anita Bansal')).toHaveLength(1);
+    });
+  });
 });

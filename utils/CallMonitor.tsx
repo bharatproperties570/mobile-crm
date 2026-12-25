@@ -1,10 +1,47 @@
 import React, { useEffect } from 'react';
-import { AppState, Platform, Alert } from 'react-native';
+import { AppState, Platform, Alert, PermissionsAndroid } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { getLeads } from '../services/leads.service';
 import CallSyncService from '../services/CallSyncService';
+import { useAuth } from '../context/AuthContext';
 
 let CallKeep: any = null;
+
+export const CALL_MONITOR_PROMPTED_KEY = '@call_monitor_permission_prompted';
+
+/**
+ * Checks/requests Android READ_PHONE_STATE permission without trapping the user
+ * in react-native-callkeep's blocking PhoneAccount AlertDialog loop on every mount.
+ */
+export async function ensurePhoneStatePermission(forcePrompt = false): Promise<boolean> {
+    if (Platform.OS !== 'android') return false;
+    try {
+        const permission = PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+        const alreadyGranted = await PermissionsAndroid.check(permission);
+        if (alreadyGranted) {
+            return true;
+        }
+
+        if (!forcePrompt) {
+            const alreadyPrompted = await AsyncStorage.getItem(CALL_MONITOR_PROMPTED_KEY).catch(() => null);
+            if (alreadyPrompted === 'true') {
+                return false;
+            }
+        }
+
+        await AsyncStorage.setItem(CALL_MONITOR_PROMPTED_KEY, 'true').catch(() => {});
+        const status = await PermissionsAndroid.request(permission, {
+            title: 'Phone State Permission',
+            message: 'Allow Bharat Properties CRM to read phone state so incoming lead calls can be identified.',
+            buttonPositive: 'Allow',
+            buttonNegative: 'Not Now',
+        });
+        return status === PermissionsAndroid.RESULTS.GRANTED;
+    } catch {
+        return false;
+    }
+}
 
 /**
  * Enterprise Call Monitor
@@ -13,9 +50,10 @@ let CallKeep: any = null;
  */
 export const useCallMonitor = () => {
     const router = useRouter();
+    const { isAuthenticated } = useAuth();
 
     useEffect(() => {
-        if (Platform.OS !== 'android') return;
+        if (Platform.OS !== 'android' || !isAuthenticated) return;
 
         let isCancelled = false;
         let interval: ReturnType<typeof setInterval> | null = null;
@@ -45,24 +83,30 @@ export const useCallMonitor = () => {
 
         const setupCallKeep = async () => {
             try {
+                const hasPhoneState = await ensurePhoneStatePermission(false);
+                if (!hasPhoneState || isCancelled) return;
+
                 if (!CallKeep) {
                     try {
                         const Module = require('react-native-callkeep');
                         CallKeep = Module.default || Module;
-                    } catch (e) {
+                    } catch {
                         console.warn('[CallMonitor] Native CallKeep module not available.');
                         return;
                     }
                 }
                 if (!CallKeep?.setup || isCancelled) return;
+
+                // selfManaged: true prevents RNCallKeep._setupAndroid from popping up
+                // the blocking "Permissions required -> Open Phone Accounts" dialog loop on every launch.
                 await CallKeep.setup({
                     ios: { appName: 'Bharat Properties' },
                     android: {
                         alertTitle: 'Permissions required',
                         alertDescription: 'This app needs access to your phone state to identify leads.',
                         cancelButton: 'Cancel',
-                        okButton: 'ok',
-                        selfManaged: false,
+                        okButton: 'OK',
+                        selfManaged: true,
                     }
                 });
 
@@ -90,7 +134,7 @@ export const useCallMonitor = () => {
                     const res = await CallSyncService.syncLogs();
                     handlePendingResolutions(res);
                 }, 15 * 60 * 1000);
-            } catch (e) {
+            } catch {
                 console.warn('[CallMonitor] Setup failed');
             }
         };
@@ -106,7 +150,7 @@ export const useCallMonitor = () => {
                 CallKeep.removeEventListener('endCall');
             }
         };
-    }, [router]);
+    }, [router, isAuthenticated]);
 
     const identifyCaller = async (phoneNumber: string) => {
         try {
@@ -137,7 +181,7 @@ export const useCallMonitor = () => {
                     { cancelable: true }
                 );
             }
-        } catch (e) {
+        } catch {
             console.warn('[CallMonitor] Caller lookup error');
         }
     };

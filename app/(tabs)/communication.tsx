@@ -1,27 +1,39 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
-import { 
-    View, Text, StyleSheet, ScrollView, TouchableOpacity, 
+import {
+    View, Text, StyleSheet, ScrollView, TouchableOpacity,
     Animated, ActivityIndicator, RefreshControl, TextInput,
-    Dimensions, Modal, Pressable, Alert, FlatList
+    Modal, Pressable, Alert, FlatList, StatusBar
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useTheme } from '@/context/ThemeContext';
-import { getMessagingStream, sendReply } from '@/services/activities.service';
-import { getEmails, getAiConversations, updateAiConversationStatus, getOAuthUrl } from '@/services/communication.service';
+import { getMessagingStream } from '@/services/activities.service';
+import {
+    getEmails,
+    getAiConversations,
+    getOAuthUrl,
+    getUnreadConversations,
+    updateAiConversationStatus,
+    convertEmailToLead,
+    getWhatsAppAccounts,
+    getBaileysGroups,
+    requestActivityStreamTicket,
+} from '@/services/communication.service';
+import api from '@/services/api';
 import { safeApiCall, safeApiCallSingle } from '@/services/api.helpers';
 import * as Linking from 'expo-linking';
 import CallSyncService from '@/services/CallSyncService';
+import { ActionSheetHeader, ActionGridTile, actionSheetStyles } from '@/components/ActionSheetPrimitives';
 
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 const CHANNELS = [
-    { id: 'all', label: 'All', icon: 'globe-outline', color: '#6366f1' },
+    { id: 'all', label: 'All', icon: 'globe-outline', color: '#2563EB' },
     { id: 'AI', label: 'AI Bot', icon: 'chatbox-ellipses-outline', color: '#8b5cf6' },
     { id: 'Voice', label: 'Voice', icon: 'call-outline', color: '#ec4899' },
-    { id: 'WhatsApp', label: 'WhatsApp', icon: 'logo-whatsapp', color: '#22c55e' },
+    { id: 'WhatsApp_API', label: 'WA API', icon: 'logo-whatsapp', color: '#22c55e' },
+    { id: 'WhatsApp_Web', label: 'WA Web', icon: 'phone-landscape-outline', color: '#10b981' },
+    { id: 'Web_Chat', label: 'Web Chat', icon: 'chatbubbles-outline', color: '#06b6d4' },
     { id: 'SMS', label: 'SMS', icon: 'phone-portrait-outline', color: '#f59e0b' },
     { id: 'Email', label: 'Email', icon: 'mail-outline', color: '#0ea5e9' },
 ];
@@ -44,15 +56,23 @@ function getInitials(n = '') {
 
 export default function CommunicationHub() {
     const { theme, isDarkMode } = useTheme();
-    const insets = useSafeAreaInsets();
     const router = useRouter();
-    const isDark = isDarkMode;
-    
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const pageBg = isDark ? theme.background : '#F8FAFC';
+    const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
+    const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+    const primaryText = isDark ? (theme.text || '#FFFFFF') : '#0F172A';
+    const secondaryText = isDark ? (theme.textSecondary || '#CBD5E1') : (theme.textSecondary || '#475569');
+    const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textMuted || theme.textLight || '#64748B');
+    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
+
     const [channel, setChannel] = useState('all');
-    const [subTab, setSubTab] = useState('all'); // all | matched | unmatched
+    const [subTab, setSubTab] = useState('all'); // all | unread | matched | unmatched | groups
     const [activities, setActivities] = useState<any[]>([]);
     const [emails, setEmails] = useState<any[]>([]);
     const [aiConvos, setAiConvos] = useState<any[]>([]);
+    const [unreadConvos, setUnreadConvos] = useState<any[]>([]);
+    const [waGroups, setWaGroups] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [searchQ, setSearchQ] = useState('');
@@ -71,61 +91,113 @@ export default function CommunicationHub() {
                 await CallSyncService.syncLogs();
             }
 
-            const [msgRes, aiRes] = await Promise.all([
+            const [msgRes, aiRes, unreadRes] = await Promise.all([
                 safeApiCall(() => getMessagingStream()),
-                safeApiCall(() => getAiConversations())
+                safeApiCall(() => getAiConversations()),
+                typeof getUnreadConversations === 'function'
+                    ? safeApiCall(() => getUnreadConversations())
+                    : Promise.resolve({ data: [] }),
             ]);
 
             if (msgRes.data) {
-                const mapped = msgRes.data.map((act: any) => ({
-                    id: act._id,
-                    participant: act.participant || act.details?.senderName || act.details?.from || 'Unknown',
-                    via: act.via || (act.platform === 'whatsapp' ? 'WhatsApp' : (act.type === 'Call' ? 'Voice' : 'SMS')),
-                    type: act.type || 'Messaging',
-                    subject: act.subject || act.details?.message || act.description || '',
-                    outcome: act.outcome || act.status || 'Delivered',
-                    date: act.date || act.timestamp || act.createdAt,
-                    isMatched: !!(act.entityId || act.relatedTo?.length),
-                    phone: act.phone || act.phoneNumber || act.details?.from,
-                    thread: act.thread || []
-                }));
+                const mapped = msgRes.data.map((act: any) => {
+                    const rawVia = String(act.via || act.platform || act.type || '').toLowerCase();
+                    const viaNormalized =
+                        rawVia.includes('whatsapp_web') || rawVia.includes('baileys') || String(act.details?.groupJid || '').includes('@g.us')
+                            ? 'WhatsApp_Web'
+                            : rawVia.includes('whatsapp')
+                            ? 'WhatsApp_API'
+                            : rawVia.includes('web') || rawVia.includes('website_chat')
+                            ? 'Web_Chat'
+                            : rawVia.includes('voice') || rawVia === 'call'
+                            ? 'Voice'
+                            : rawVia.includes('email')
+                            ? 'Email'
+                            : rawVia.includes('sms')
+                            ? 'SMS'
+                            : (act.via || 'WhatsApp_API');
+                    return {
+                        id: act._id,
+                        participant: act.participant || act.details?.senderName || act.details?.from || 'Unknown',
+                        via: viaNormalized,
+                        rawVia: act.via || act.platform || act.type,
+                        type: act.type || 'Messaging',
+                        subject: act.subject || act.details?.message || act.description || '',
+                        outcome: act.outcome || act.status || 'Delivered',
+                        date: act.date || act.timestamp || act.createdAt,
+                        isMatched: !!(act.entityId || act.relatedTo?.length),
+                        isUnread: Boolean(act.unreadCount > 0 || act.isUnread || act.unread),
+                        unreadCount: Number(act.unreadCount || 0),
+                        entityId: act.entityId || act.relatedTo?.[0]?.id || act.relatedTo?.[0]?._id,
+                        entityType: act.entityType || act.relatedTo?.[0]?.type || (act.entityId ? 'Lead' : undefined),
+                        phone: act.phone || act.phoneNumber || act.details?.from,
+                        thread: act.thread || []
+                    };
+                });
                 setActivities(mapped);
             }
 
             if (aiRes.data) {
                 const mappedAI = aiRes.data.map((conv: any) => ({
                     id: conv._id,
-                    participant: conv.lead ? `${conv.lead.firstName} ${conv.lead.lastName}` : (conv.contact ? `${conv.contact.firstName} ${conv.contact.lastName}` : 'Unmatched'),
+                    participant: conv.lead ? `${conv.lead.firstName || ''} ${conv.lead.lastName || ''}`.trim() : (conv.contact ? `${conv.contact.firstName || ''} ${conv.contact.lastName || ''}`.trim() : (conv.phoneNumber || 'Unmatched')),
                     via: 'AI',
                     subject: conv.messages?.[conv.messages.length - 1]?.content || 'AI Session Active',
                     date: conv.updatedAt,
                     isMatched: !!(conv.lead || conv.contact),
+                    isUnread: Number(conv.unreadCount || 0) > 0,
+                    unreadCount: Number(conv.unreadCount || 0),
+                    entityId: conv.lead?._id || conv.contact?._id,
+                    entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
+                    phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phone || conv.phoneNumber,
                     status: conv.status,
                     messages: conv.messages
                 }));
                 setAiConvos(mappedAI);
             }
 
+            if (Array.isArray(unreadRes.data)) {
+                setUnreadConvos(unreadRes.data.map((conv: any) => ({
+                    id: conv._id,
+                    participant: conv.lead ? `${conv.lead.firstName || ''} ${conv.lead.lastName || ''}`.trim() : (conv.contact ? `${conv.contact.firstName || ''} ${conv.contact.lastName || ''}`.trim() : (conv.phoneNumber || 'Unread Thread')),
+                    via: conv.channel === 'website_chat' ? 'Web_Chat' : (conv.channel === 'sms' ? 'SMS' : 'AI'),
+                    subject: conv.messages?.[conv.messages.length - 1]?.content || conv.lastMessage || 'Unread message',
+                    date: conv.updatedAt || conv.lastMessageAt,
+                    isMatched: !!(conv.lead || conv.contact),
+                    isUnread: true,
+                    unreadCount: Number(conv.unreadCount || 1),
+                    entityId: conv.lead?._id || conv.contact?._id,
+                    entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
+                    phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phoneNumber,
+                    status: conv.status,
+                })));
+            }
+
             // Force fetch emails if manually refreshing or channel is selected or first load
             if (isRefresh || channel === 'Email' || emails.length === 0) {
                 const emailRes = await safeApiCallSingle<any>(() => getEmails({ limit: 20 }));
-                const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : (emailRes.data?.emails || []);
 
-                if (Array.isArray(rawEmails)) {
-                    const mappedEmails = rawEmails.map((e: any) => ({
-                        id: e.id || e.uid,
-                        participant: e.fromName || e.from || 'Unknown',
-                        via: 'Email',
-                        subject: e.subject || '(no subject)',
-                        date: e.date,
-                        isMatched: !!e.associated,
-                        outcome: 'Received',
-                        snippet: e.snippet
-                    }));
-                    setEmails(mappedEmails);
-                    setEmailError(null);
-                } else if (emailRes.error) {
+                if (emailRes.error) {
                     setEmailError('oauth');
+                } else {
+                    const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : (emailRes.data?.emails || []);
+                    if (Array.isArray(rawEmails)) {
+                        const mappedEmails = rawEmails.map((e: any) => ({
+                            id: e.id || e.uid,
+                            participant: e.fromName || e.from || 'Unknown',
+                            via: 'Email',
+                            subject: e.subject || '(no subject)',
+                            date: e.date,
+                            isMatched: !!e.associated,
+                            entityId: e.entityId || e.associated?.id || e.associated?._id,
+                            entityType: e.entityType || e.associated?.type,
+                            email: e.fromEmail || (typeof e.from === 'string' && e.from.includes('@') ? e.from : undefined),
+                            outcome: 'Received',
+                            snippet: e.snippet
+                        }));
+                        setEmails(mappedEmails);
+                        setEmailError(null);
+                    }
                 }
             }
 
@@ -142,12 +214,87 @@ export default function CommunicationHub() {
         fetchAll();
     }, []);
 
+    // Real-time SSE updates on Web (EventSource + single-use stream ticket)
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof EventSource === 'undefined' || typeof requestActivityStreamTicket !== 'function') {
+            return;
+        }
+        let es: EventSource | null = null;
+        let cancelled = false;
+        (async () => {
+            try {
+                const ticketRes = await requestActivityStreamTicket();
+                const ticket = ticketRes?.ticket || ticketRes?.data?.ticket;
+                if (!ticket || cancelled) return;
+                const baseUrl = String(api?.defaults?.baseURL || '').replace(/\/+$/, '');
+                if (!baseUrl) return;
+                es = new EventSource(`${baseUrl}/activities/stream-live?ticket=${encodeURIComponent(ticket)}`);
+                es.onmessage = () => {
+                    if (!cancelled) fetchAll(true);
+                };
+            } catch {
+                // Non-fatal: manual & focus refresh remain available
+            }
+        })();
+        return () => {
+            cancelled = true;
+            if (es) es.close();
+        };
+    }, [fetchAll]);
+
+    // Lazy load WhatsApp Web (Baileys) groups when Groups tab is active
+    useEffect(() => {
+        if (subTab !== 'groups' || typeof getWhatsAppAccounts !== 'function' || typeof getBaileysGroups !== 'function') return;
+        let active = true;
+        (async () => {
+            try {
+                const accRes = await getWhatsAppAccounts();
+                const accounts = Array.isArray(accRes?.accounts) ? accRes.accounts : (Array.isArray(accRes?.data) ? accRes.data : []);
+                const baileysAcc = accounts.find((a: any) => String(a.provider || '').toUpperCase() === 'BAILEYS' && a.status === 'ACTIVE');
+                if (!baileysAcc?._id || !active) return;
+                const grpRes = await getBaileysGroups(baileysAcc._id);
+                const list = Array.isArray(grpRes?.groups) ? grpRes.groups : (Array.isArray(grpRes?.data) ? grpRes.data : []);
+                if (active) {
+                    setWaGroups(list.map((g: any) => ({
+                        id: g.id || g.jid,
+                        participant: g.subject || g.name || g.id,
+                        via: 'WhatsApp_Web',
+                        subject: `${g.size || g.participantsCount || 0} participants • WhatsApp Group`,
+                        date: g.creation ? new Date(g.creation * 1000).toISOString() : new Date().toISOString(),
+                        isMatched: true,
+                        phone: g.id || g.jid,
+                        outcome: 'Group',
+                    })));
+                }
+            } catch {
+                // Group sync non-fatal
+            }
+        })();
+        return () => { active = false; };
+    }, [subTab]);
+
     const filteredItems = useMemo(() => {
+        if (subTab === 'groups') {
+            return searchQ.trim()
+                ? waGroups.filter(g => (g.participant || '').toLowerCase().includes(searchQ.toLowerCase()))
+                : waGroups;
+        }
         let base: any[] = [];
-        if (channel === 'all') base = [...activities, ...emails, ...aiConvos];
-        else if (channel === 'AI') base = aiConvos;
-        else if (channel === 'Email') base = emails;
-        else base = activities.filter(a => a.via === channel);
+        if (subTab === 'unread') {
+            base = [
+                ...unreadConvos,
+                ...activities.filter(a => a.isUnread),
+                ...aiConvos.filter(a => a.isUnread),
+            ];
+        } else if (channel === 'all') {
+            base = [...activities, ...emails, ...aiConvos];
+        } else if (channel === 'AI') {
+            base = aiConvos;
+        } else if (channel === 'Email') {
+            base = emails;
+        } else {
+            base = activities.filter(a => a.via === channel);
+        }
 
         // Sorting by date
         base.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -159,8 +306,8 @@ export default function CommunicationHub() {
         // Search
         if (searchQ.trim()) {
             const q = searchQ.toLowerCase();
-            base = base.filter(i => 
-                (i.participant || '').toLowerCase().includes(q) || 
+            base = base.filter(i =>
+                (i.participant || '').toLowerCase().includes(q) ||
                 (i.subject || '').toLowerCase().includes(q)
             );
         }
@@ -173,11 +320,11 @@ export default function CommunicationHub() {
             seen.add(uniqueId);
             return true;
         });
-    }, [channel, subTab, activities, emails, aiConvos, searchQ]);
+    }, [channel, subTab, activities, emails, aiConvos, unreadConvos, waGroups, searchQ]);
 
     const displayItems = useMemo(() => {
         let base = filteredItems;
-        
+
         // Grouping logic (similar to Web CRM)
         const groups: Record<string, any> = {};
         base.forEach(item => {
@@ -206,77 +353,119 @@ export default function CommunicationHub() {
     }), [activities, emails, aiConvos]);
 
     return (
-        <View style={{ flex: 1, backgroundColor: theme.background }}>
-            {/* Professional Header */}
-            <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border, paddingTop: Math.max((insets?.top ?? 0) + 15, 45) }]}>
-                <View style={styles.topRow}>
-                    <View>
-                        <Text style={[styles.title, { color: theme.text }]}>Communication Hub</Text>
-                        <Text style={[styles.subtitle, { color: theme.textMuted }]}>Unified Enterprise Stream</Text>
-                    </View>
-                    <TouchableOpacity onPress={() => fetchAll(true)} style={[styles.refreshBtn, { backgroundColor: theme.primary + '15' }]}>
-                        <Ionicons name="refresh" size={18} color={theme.primary} />
-                    </TouchableOpacity>
-                </View>
+        <View style={[styles.container, { backgroundColor: pageBg }]}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
 
-                {/* KPI Bar */}
-                <View style={styles.kpiRow}>
-                    <KPIItem label="Total" value={kpis.total} color={theme.primary} icon="globe" theme={theme} />
-                    <KPIItem label="Matched" value={kpis.matched} color="#10B981" icon="link" theme={theme} />
-                    <KPIItem label="AI" value={kpis.ai} color="#8B5CF6" icon="chatbox" theme={theme} />
-                    <KPIItem label="Failed" value={kpis.failed} color="#EF4444" icon="alert-circle" theme={theme} />
-                </View>
+            {/* Deep Navy Hero Header matching Lead Details UI */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
 
-                {/* Channel Switcher */}
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.channelScroll}>
-                    {CHANNELS.map(ch => (
-                        <TouchableOpacity 
-                            key={ch.id} 
-                            onPress={() => setChannel(ch.id)}
-                            style={[
-                                styles.channelTab, 
-                                channel === ch.id ? { backgroundColor: ch.color, borderColor: ch.color } : { backgroundColor: theme.background, borderColor: theme.border }
-                            ]}
+                    <View style={styles.topRow}>
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.title}>Communication Hub</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={styles.whiteCountBadgeText}>{displayItems.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.subtitle}>Unified Enterprise Stream</Text>
+                        </View>
+                        <TouchableOpacity
+                            onPress={() => fetchAll(true)}
+                            style={styles.heroIconBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel="Refresh inbox"
                         >
-                            <Ionicons name={ch.icon as any} size={16} color={channel === ch.id ? '#fff' : theme.textMuted} />
-                            <Text style={[styles.channelText, { color: channel === ch.id ? '#fff' : theme.textSecondary }]}>{ch.label}</Text>
+                            <Ionicons name="refresh" size={18} color="#FFFFFF" />
                         </TouchableOpacity>
-                    ))}
-                </ScrollView>
-
-                {/* Sub-Tabs and Search */}
-                <View style={styles.filterRow}>
-                    <View style={styles.subTabs}>
-                        <SubTab label="All" active={subTab === 'all'} onPress={() => setSubTab('all')} theme={theme} />
-                        <SubTab label="Matched" active={subTab === 'matched'} onPress={() => setSubTab('matched')} theme={theme} />
-                        <SubTab label="Unmatched" active={subTab === 'unmatched'} onPress={() => setSubTab('unmatched')} theme={theme} />
                     </View>
-                    <View style={[styles.searchBox, { backgroundColor: theme.background, borderColor: theme.border }]}>
-                        <Ionicons name="search" size={14} color={theme.textMuted} />
-                        <TextInput 
+
+                    {/* KPI Bar */}
+                    <View style={styles.kpiRow}>
+                        <KPIItem label="Total" value={kpis.total} color="#60A5FA" icon="globe" />
+                        <KPIItem label="Matched" value={kpis.matched} color="#34D399" icon="link" />
+                        <KPIItem label="AI" value={kpis.ai} color="#A78BFA" icon="chatbox" />
+                        <KPIItem label="Failed" value={kpis.failed} color="#F87171" icon="alert-circle" />
+                    </View>
+
+                    {/* Frosted Search Bar */}
+                    <View style={styles.heroSearchBar}>
+                        <Ionicons name="search" size={15} color="#94A3B8" />
+                        <TextInput
                             value={searchQ}
                             onChangeText={setSearchQ}
-                            placeholder="Filter..."
-                            placeholderTextColor={theme.textMuted}
-                            style={[styles.searchInput, { color: theme.text }]}
+                            placeholder="Search conversations, name, message..."
+                            placeholderTextColor="#94A3B8"
+                            style={styles.searchInput}
                         />
+                        {searchQ.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearchQ('')} accessibilityLabel="Clear search">
+                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
                     </View>
+                </SafeAreaView>
+            </View>
+
+            {/* Channel & Sub-Tab Strip matching Lead Details tab bar */}
+            <View style={[styles.filterBar, { backgroundColor: cardBg, borderBottomColor: cardBorder }]}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.channelScroll}>
+                    {CHANNELS.map(ch => {
+                        const isActive = channel === ch.id;
+                        return (
+                            <TouchableOpacity
+                                key={ch.id}
+                                onPress={() => setChannel(ch.id)}
+                                style={[
+                                    styles.channelTab,
+                                    isActive
+                                        ? { backgroundColor: ch.color, borderColor: ch.color }
+                                        : {
+                                              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : '#F8FAFC',
+                                              borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0',
+                                          },
+                                ]}
+                            >
+                                <Ionicons name={ch.icon as any} size={14} color={isActive ? '#FFFFFF' : mutedText} />
+                                <Text style={[styles.channelText, { color: isActive ? '#FFFFFF' : secondaryText }]}>{ch.label}</Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </ScrollView>
+
+                <View style={styles.subTabs}>
+                    <SubTab label="All" active={subTab === 'all'} onPress={() => setSubTab('all')} accentBlue={accentBlue} mutedText={mutedText} />
+                    <SubTab label={`Unread${unreadConvos.length ? ` (${unreadConvos.length})` : ''}`} active={subTab === 'unread'} onPress={() => setSubTab('unread')} accentBlue={accentBlue} mutedText={mutedText} />
+                    <SubTab label="Matched" active={subTab === 'matched'} onPress={() => setSubTab('matched')} accentBlue={accentBlue} mutedText={mutedText} />
+                    <SubTab label="Unmatched" active={subTab === 'unmatched'} onPress={() => setSubTab('unmatched')} accentBlue={accentBlue} mutedText={mutedText} />
+                    <SubTab label="Groups" active={subTab === 'groups'} onPress={() => setSubTab('groups')} accentBlue={accentBlue} mutedText={mutedText} />
                 </View>
             </View>
 
             {loading ? (
                 <View style={styles.center}>
-                    <ActivityIndicator size="large" color={theme.primary} />
-                    <Text style={[styles.loadingText, { color: theme.textSecondary }]}>Syncing Omnichannel Stream...</Text>
+                    <ActivityIndicator size="large" color={accentBlue} />
+                    <Text style={[styles.loadingText, { color: secondaryText }]}>Syncing Omnichannel Stream...</Text>
                 </View>
             ) : (
                 <>
                     {channel === 'Email' && emailError === 'oauth' && (
-                        <View style={[styles.card, { backgroundColor: '#0ea5e915', margin: 15, padding: 20, borderRadius: 20, borderWidth: 1, borderColor: '#0ea5e9' }]}>
-                            <Ionicons name="mail-open-outline" size={32} color="#0ea5e9" style={{ marginBottom: 10 }} />
-                            <Text style={[styles.cardTitle, { color: theme.text, fontSize: 16 }]}>Email Session Expired</Text>
-                            <Text style={{ color: theme.textSecondary, fontSize: 13, marginBottom: 15 }}>Please reconnect your Google account to sync your latest enterprise emails.</Text>
-                            <TouchableOpacity 
+                        <View
+                            style={[
+                                styles.oauthCard,
+                                {
+                                    backgroundColor: isDark ? 'rgba(14, 165, 233, 0.12)' : '#F0F9FF',
+                                    borderColor: isDark ? 'rgba(56, 189, 248, 0.35)' : '#BAE6FD',
+                                },
+                            ]}
+                        >
+                            <Ionicons name="mail-open-outline" size={30} color="#0ea5e9" style={{ marginBottom: 8 }} />
+                            <Text style={[styles.cardTitle, { color: primaryText, fontSize: 16 }]}>Email Session Expired</Text>
+                            <Text style={{ color: secondaryText, fontSize: 13, marginBottom: 14, marginTop: 4 }}>
+                                Please reconnect your Google account to sync your latest enterprise emails.
+                            </Text>
+                            <TouchableOpacity
                                 onPress={async () => {
                                     const res = await safeApiCallSingle<string>(() => getOAuthUrl());
                                     if (typeof res.data === 'string' && res.data) {
@@ -285,43 +474,61 @@ export default function CommunicationHub() {
                                         Alert.alert('Email Connection Error', res.error);
                                     }
                                 }}
-                                style={{ backgroundColor: '#0ea5e9', padding: 12, borderRadius: 10, alignItems: 'center' }}
+                                style={{ backgroundColor: '#0ea5e9', padding: 12, borderRadius: 12, alignItems: 'center' }}
                             >
                                 <Text style={{ color: '#fff', fontWeight: '800' }}>Reconnect Google</Text>
                             </TouchableOpacity>
                         </View>
                     )}
 
-                    <FlatList 
+                    <FlatList
                         data={displayItems}
                         keyExtractor={item => `${item.id}_${item.via}`}
                         contentContainerStyle={styles.listContent}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => fetchAll(true)} tintColor={theme.primary} />}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => fetchAll(true)} tintColor={accentBlue} />}
                         renderItem={({ item }) => (
-                                    <InboxRow 
-                                        item={item} 
-                                        theme={theme} 
-                                        isDark={isDark} 
-                                        onPress={() => {
-                                            router.push({
-                                                pathname: "/conversation",
-                                                params: {
-                                                    id: item.id,
-                                                    participant: item.participant,
-                                                    phone: item.phone || '',
-                                                    via: item.via
-                                                }
-                                            });
-                                        }}
-                                        onLongPress={() => setSelectedItem(item)}
-                                    />
+                            <InboxRow
+                                item={item}
+                                cardBg={cardBg}
+                                cardBorder={cardBorder}
+                                primaryText={primaryText}
+                                secondaryText={secondaryText}
+                                mutedText={mutedText}
+                                isDark={isDark}
+                                onPress={() => {
+                                    router.push({
+                                        pathname: "/conversation",
+                                        params: {
+                                            id: item.id,
+                                            participant: item.participant,
+                                            phone: item.phone || '',
+                                            via: item.via,
+                                            ...(item.email ? { email: String(item.email) } : {}),
+                                            ...(item.status ? { status: String(item.status) } : {}),
+                                            ...(item.entityId ? { entityId: String(item.entityId) } : {}),
+                                            ...(item.entityType ? { entityType: String(item.entityType) } : {}),
+                                        }
+                                    });
+                                }}
+                                onLongPress={() => setSelectedItem(item)}
+                            />
                         )}
                         ListEmptyComponent={
-                            <View style={styles.emptyContainer}>
-                                <Ionicons name="chatbubbles-outline" size={64} color={theme.primary + '20'} />
-                                <Text style={[styles.emptyTitle, { color: theme.text }]}>No Conversations</Text>
-                                <Text style={[styles.emptySub, { color: theme.textMuted }]}>This channel is currently silent.</Text>
-                                <TouchableOpacity onPress={() => fetchAll(true)} style={[styles.refreshEmptyBtn, { backgroundColor: theme.primary }]}>
+                            <View style={[styles.emptyContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                <View
+                                    style={[
+                                        styles.emptyIconWrap,
+                                        {
+                                            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF',
+                                            borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE',
+                                        },
+                                    ]}
+                                >
+                                    <Ionicons name="chatbubbles-outline" size={42} color={accentBlue} />
+                                </View>
+                                <Text style={[styles.emptyTitle, { color: primaryText }]}>No Conversations</Text>
+                                <Text style={[styles.emptySub, { color: mutedText }]}>This channel is currently silent.</Text>
+                                <TouchableOpacity onPress={() => fetchAll(true)} style={[styles.refreshEmptyBtn, { backgroundColor: '#2563EB' }]}>
                                     <Text style={{ color: '#fff', fontWeight: '800' }}>Refresh Stream</Text>
                                 </TouchableOpacity>
                             </View>
@@ -329,7 +536,7 @@ export default function CommunicationHub() {
                     />
                 </>
             )}
-            
+
             {/* Quick Action Modal */}
             <Modal
                 visible={!!selectedItem}
@@ -337,155 +544,327 @@ export default function CommunicationHub() {
                 animationType="fade"
                 onRequestClose={() => setSelectedItem(null)}
             >
-                <Pressable style={styles.modalOverlay} onPress={() => setSelectedItem(null)}>
-                    <View style={[styles.actionSheet, { backgroundColor: theme.card }]}>
-                        <View style={[styles.sheetHeader, { borderBottomColor: theme.border }]}>
-                            <View style={[styles.sheetIndicator, { backgroundColor: theme.border }]} />
-                            <Text style={[styles.sheetTitle, { color: theme.text }]}>{selectedItem?.participant}</Text>
-                            <Text style={[styles.sheetSub, { color: theme.textMuted }]}>{selectedItem?.via} • {selectedItem?.phone || 'No Phone'}</Text>
-                        </View>
-
-                        <View style={styles.sheetBody}>
-                            {selectedItem?.isMatched ? (
-                                <ActionBtn 
-                                    icon="eye-outline" 
-                                    label="View Details in CRM" 
-                                    onPress={() => {
-                                        setSelectedItem(null);
-                                        // Logic to navigate based on type
-                                        Alert.alert("Navigation", "Navigating to linked record...");
-                                    }} 
-                                    theme={theme} 
-                                />
-                            ) : (
-                                <>
-                                    <ActionBtn 
-                                        icon="person-add-outline" 
-                                        label="Create New Lead" 
-                                        color="#6366f1"
-                                        onPress={() => {
-                                            const item = selectedItem;
-                                            setSelectedItem(null);
-                                            router.push({
-                                                pathname: "/add-lead",
-                                                params: { 
-                                                    mobile: item.phone || '', 
-                                                    firstName: item.participant !== 'Unknown' ? item.participant.split(' ')[0] : '',
-                                                    lastName: item.participant.split(' ').slice(1).join(' ') || ''
-                                                }
-                                            });
-                                        }} 
-                                        theme={theme} 
-                                    />
-                                    <ActionBtn 
-                                        icon="business-outline" 
-                                        label="Add as Inventory Owner" 
-                                        color="#ec4899"
-                                        onPress={() => {
-                                            const item = selectedItem;
-                                            setSelectedItem(null);
-                                            router.push({
-                                                pathname: "/add-contact",
-                                                params: { 
-                                                    mobile: item.phone || '',
-                                                    name: item.participant 
-                                                }
-                                            });
-                                        }} 
-                                        theme={theme} 
-                                    />
-                                    <ActionBtn 
-                                        icon="rocket-outline" 
-                                        label="Open New Deal" 
-                                        color="#f59e0b"
-                                        onPress={() => {
-                                            const item = selectedItem;
-                                            setSelectedItem(null);
-                                            router.push({
-                                                pathname: "/add-deal",
-                                                params: { 
-                                                    partyName: item.participant,
-                                                    partyPhone: item.phone || ''
-                                                }
-                                            });
-                                        }} 
-                                        theme={theme} 
-                                    />
-                                </>
-                            )}
-                            
-                            {selectedItem?.via === 'AI' && (
-                                <ActionBtn 
-                                    icon="hand-right-outline" 
-                                    label="AI Takeover" 
-                                    color="#8b5cf6"
-                                    onPress={() => {
-                                        setSelectedItem(null);
-                                        Alert.alert("AI Takeover", "Transferring conversation to manual mode...");
-                                    }} 
-                                    theme={theme} 
-                                />
-                            )}
-
-                            <ActionBtn 
-                                icon="close-outline" 
-                                label="Cancel" 
-                                isCancel
-                                onPress={() => setSelectedItem(null)} 
-                                theme={theme} 
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSelectedItem(null)}>
+                    {(() => {
+                        const ch = CHANNELS.find(c => c.id === selectedItem?.via) || CHANNELS[0];
+                        return (
+                        <View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: cardBg,
+                                    borderColor: cardBorder,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                },
+                            ]}
+                        >
+                            <ActionSheetHeader
+                                title={selectedItem?.participant || 'Conversation'}
+                                subtitle={`${selectedItem?.via || 'Channel'} • ${selectedItem?.phone || 'No Phone'}`}
+                                accentColor={ch.color}
+                                icon={ch.icon}
+                                onClose={() => setSelectedItem(null)}
+                                accessibilityLabel="Close quick actions"
                             />
+
+                        <View style={actionSheetStyles.sheetBody}>
+                            <View style={actionSheetStyles.actionGrid}>
+                                <ActionGridTile
+                                    icon="chatbubbles-outline"
+                                    label="Open Thread"
+                                    color="#2563EB"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        setSelectedItem(null);
+                                        router.push({
+                                            pathname: "/conversation",
+                                            params: {
+                                                id: item.id,
+                                                participant: item.participant,
+                                                phone: item.phone || '',
+                                                via: item.via,
+                                                ...(item.email ? { email: String(item.email) } : {}),
+                                                ...(item.status ? { status: String(item.status) } : {}),
+                                                ...(item.entityId ? { entityId: String(item.entityId) } : {}),
+                                                ...(item.entityType ? { entityType: String(item.entityType) } : {}),
+                                            }
+                                        });
+                                    }}
+                                />
+
+                                {selectedItem?.isMatched ? (
+                                    <>
+                                        <ActionGridTile
+                                            icon="eye-outline"
+                                            label="View Details in CRM"
+                                            color="#0EA5E9"
+                                            onPress={() => {
+                                                const item = selectedItem;
+                                                setSelectedItem(null);
+                                                if (item?.entityId) {
+                                                    const t = String(item.entityType || 'lead').toLowerCase();
+                                                    const route = t === 'contact'
+                                                        ? '/contact-detail'
+                                                        : t === 'deal'
+                                                        ? '/deal-detail'
+                                                        : t === 'company' || t === 'developer'
+                                                        ? '/company-detail'
+                                                        : '/lead-detail';
+                                                    router.push({ pathname: route as any, params: { id: String(item.entityId) } });
+                                                } else {
+                                                    router.push({
+                                                        pathname: "/add-lead",
+                                                        params: {
+                                                            name: item?.participant || '',
+                                                            mobile: item?.phone || '',
+                                                        },
+                                                    });
+                                                }
+                                            }}
+                                        />
+                                        <ActionGridTile
+                                            icon="calendar-outline"
+                                            label="Log Activity"
+                                            color="#7C3AED"
+                                            onPress={() => {
+                                                const item = selectedItem;
+                                                setSelectedItem(null);
+                                                router.push({
+                                                    pathname: "/add-activity",
+                                                    params: {
+                                                        ...(item.entityId ? { entityId: String(item.entityId) } : {}),
+                                                        ...(item.entityType ? { entityType: String(item.entityType) } : {}),
+                                                        entityName: item.participant || '',
+                                                    }
+                                                });
+                                            }}
+                                        />
+                                        <ActionGridTile
+                                            icon="rocket-outline"
+                                            label="Open New Deal"
+                                            color="#F59E0B"
+                                            onPress={() => {
+                                                const item = selectedItem;
+                                                setSelectedItem(null);
+                                                router.push({
+                                                    pathname: "/add-deal",
+                                                    params: {
+                                                        partyName: item.participant,
+                                                        partyPhone: item.phone || ''
+                                                    }
+                                                });
+                                            }}
+                                        />
+                                    </>
+                                ) : (
+                                    <>
+                                        <ActionGridTile
+                                            icon="person-add-outline"
+                                            label="Create New Lead"
+                                            color="#2563EB"
+                                            onPress={() => {
+                                                const item = selectedItem;
+                                                setSelectedItem(null);
+                                                router.push({
+                                                    pathname: "/add-lead",
+                                                    params: {
+                                                        mobile: item.phone || '',
+                                                        firstName: item.participant !== 'Unknown' ? item.participant.split(' ')[0] : '',
+                                                        lastName: item.participant.split(' ').slice(1).join(' ') || ''
+                                                    }
+                                                });
+                                            }}
+                                        />
+                                        <ActionGridTile
+                                            icon="business-outline"
+                                            label="Add as Inventory Owner"
+                                            color="#ec4899"
+                                            onPress={() => {
+                                                const item = selectedItem;
+                                                setSelectedItem(null);
+                                                router.push({
+                                                    pathname: "/add-contact",
+                                                    params: {
+                                                        mobile: item.phone || '',
+                                                        name: item.participant
+                                                    }
+                                                });
+                                            }}
+                                        />
+                                        <ActionGridTile
+                                            icon="rocket-outline"
+                                            label="Open New Deal"
+                                            color="#f59e0b"
+                                            onPress={() => {
+                                                const item = selectedItem;
+                                                setSelectedItem(null);
+                                                router.push({
+                                                    pathname: "/add-deal",
+                                                    params: {
+                                                        partyName: item.participant,
+                                                        partyPhone: item.phone || ''
+                                                    }
+                                                });
+                                            }}
+                                        />
+                                    </>
+                                )}
+
+                                {selectedItem?.phone ? (
+                                    <>
+                                        <ActionGridTile
+                                            icon="call-outline"
+                                            label="Call"
+                                            color="#10B981"
+                                            onPress={() => {
+                                                const phone = String(selectedItem.phone || '');
+                                                setSelectedItem(null);
+                                                if (phone) Linking.openURL(`tel:${phone}`);
+                                            }}
+                                        />
+                                        <ActionGridTile
+                                            icon="logo-whatsapp"
+                                            label="WhatsApp"
+                                            color="#22C55E"
+                                            onPress={() => {
+                                                const digits = String(selectedItem.phone || '').replace(/\D/g, '');
+                                                setSelectedItem(null);
+                                                if (digits) {
+                                                    const intl = digits.length === 10 ? `91${digits}` : digits;
+                                                    Linking.openURL(`https://wa.me/${intl}`);
+                                                }
+                                            }}
+                                        />
+                                        <ActionGridTile
+                                            icon="chatbox-outline"
+                                            label="SMS"
+                                            color="#D97706"
+                                            onPress={() => {
+                                                const phone = String(selectedItem.phone || '');
+                                                setSelectedItem(null);
+                                                if (phone) Linking.openURL(`sms:${phone}`);
+                                            }}
+                                        />
+                                    </>
+                                ) : null}
+
+                                {selectedItem?.email ? (
+                                    <ActionGridTile
+                                        icon="mail-outline"
+                                        label="Email"
+                                        color="#0EA5E9"
+                                        onPress={() => {
+                                            const email = String(selectedItem.email || '');
+                                            setSelectedItem(null);
+                                            if (email) Linking.openURL(`mailto:${email}`);
+                                        }}
+                                    />
+                                ) : null}
+
+                                {selectedItem?.via === 'AI' && (
+                                    <ActionGridTile
+                                        icon={selectedItem?.status === 'handed_off' ? "sparkles-outline" : "hand-right-outline"}
+                                        label={selectedItem?.status === 'handed_off' ? "Resume AI" : "AI Takeover"}
+                                        color="#8b5cf6"
+                                        onPress={async () => {
+                                            const item = selectedItem;
+                                            const nextStatus = item?.status === 'handed_off' ? 'active' : 'handed_off';
+                                            setSelectedItem(null);
+                                            try {
+                                                await updateAiConversationStatus(item.id, nextStatus);
+                                                Alert.alert(
+                                                    nextStatus === 'handed_off' ? "AI Takeover Active" : "AI Resumed",
+                                                    nextStatus === 'handed_off'
+                                                        ? "Conversation switched to manual human mode."
+                                                        : "AI Bot resumed for this thread."
+                                                );
+                                                fetchAll(true);
+                                            } catch (err: any) {
+                                                Alert.alert("Failed", err?.response?.data?.message || "Could not update AI conversation status.");
+                                            }
+                                        }}
+                                    />
+                                )}
+                                {selectedItem?.via === 'Email' && !selectedItem?.isMatched && (
+                                    <ActionGridTile
+                                        icon="person-add-outline"
+                                        label="Convert Email"
+                                        color="#0EA5E9"
+                                        onPress={async () => {
+                                            const item = selectedItem;
+                                            setSelectedItem(null);
+                                            try {
+                                                await convertEmailToLead(String(item.id));
+                                                Alert.alert("Converted", "Email sender converted to Lead!");
+                                                fetchAll(true);
+                                            } catch (err: any) {
+                                                Alert.alert("Conversion Failed", err?.response?.data?.message || "Could not convert email.");
+                                            }
+                                        }}
+                                    />
+                                )}
+                            </View>
                         </View>
                     </View>
+                        );
+                    })()}
                 </Pressable>
             </Modal>
         </View>
     );
 }
 
-function KPIItem({ label, value, color, icon, theme }: any) {
+function KPIItem({ label, value, color, icon }: any) {
     return (
-        <View style={[styles.kpiItem, { backgroundColor: theme.background, borderColor: theme.border }]}>
-            <View style={[styles.kpiIcon, { backgroundColor: color + '15' }]}>
-                <Ionicons name={icon} size={14} color={color} />
+        <View style={styles.kpiItem}>
+            <View style={[styles.kpiIcon, { backgroundColor: color + '22' }]}>
+                <Ionicons name={icon} size={13} color={color} />
             </View>
             <View>
-                <Text style={[styles.kpiValue, { color }]}>{value}</Text>
-                <Text style={[styles.kpiLabel, { color: theme.textMuted }]}>{label}</Text>
+                <Text style={styles.kpiValue}>{value}</Text>
+                <Text style={styles.kpiLabel}>{label}</Text>
             </View>
         </View>
     );
 }
 
-function SubTab({ label, active, onPress, theme }: any) {
+function SubTab({ label, active, onPress, accentBlue, mutedText }: any) {
     return (
-        <TouchableOpacity 
+        <TouchableOpacity
             onPress={onPress}
-            style={[styles.subTab, active && { borderBottomColor: theme.primary }]}
+            style={[styles.subTab, active && { borderBottomColor: accentBlue }]}
         >
-            <Text style={[styles.subTabText, { color: active ? theme.primary : theme.textMuted }]}>{label}</Text>
+            <Text style={[styles.subTabText, { color: active ? accentBlue : mutedText }]}>{label}</Text>
         </TouchableOpacity>
     );
 }
 
-function ActionBtn({ icon, label, onPress, theme, color, isCancel }: any) {
+function ActionBtn({ icon, label, onPress, color, isCancel, isDark, cardBorder, primaryText }: any) {
     return (
-        <TouchableOpacity 
-            onPress={onPress} 
+        <TouchableOpacity
+            onPress={onPress}
             style={[
-                styles.actionBtn, 
-                { backgroundColor: theme.background, borderColor: theme.border },
-                isCancel && { marginTop: 10, backgroundColor: '#EF444410', borderColor: '#EF4444' }
+                styles.actionBtn,
+                {
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC',
+                    borderColor: cardBorder,
+                },
+                isCancel && {
+                    marginTop: 6,
+                    backgroundColor: isDark ? 'rgba(239, 68, 68, 0.14)' : '#FEF2F2',
+                    borderColor: isDark ? 'rgba(248, 113, 113, 0.35)' : '#FECACA',
+                },
             ]}
         >
-            <Ionicons name={icon} size={20} color={color || (isCancel ? '#EF4444' : theme.text)} />
-            <Text style={[styles.actionLabel, { color: isCancel ? '#EF4444' : theme.text }]}>{label}</Text>
+            <Ionicons name={icon} size={20} color={color || (isCancel ? '#EF4444' : primaryText)} />
+            <Text style={[styles.actionLabel, { color: isCancel ? '#EF4444' : primaryText }]}>{label}</Text>
         </TouchableOpacity>
     );
 }
 
-function InboxRow({ item, theme, isDark, onPress, onLongPress }: any) {
+function InboxRow({ item, cardBg, cardBorder, primaryText, secondaryText, mutedText, isDark, onPress, onLongPress }: any) {
     const ch = CHANNELS.find(c => c.id === item.via) || CHANNELS[0];
-    const outcomeColor = OUTCOME_COLOR[item.outcome] || theme.textMuted;
+    const outcomeColor = OUTCOME_COLOR[item.outcome] || '#64748B';
 
     const scaleAnim = useRef(new Animated.Value(1)).current;
 
@@ -499,107 +878,198 @@ function InboxRow({ item, theme, isDark, onPress, onLongPress }: any) {
     };
 
     return (
-        <Pressable 
-            onPressIn={() => animatePress(0.97)}
+        <Pressable
+            onPressIn={() => animatePress(0.98)}
             onPressOut={() => animatePress(1)}
             onPress={onPress}
             onLongPress={onLongPress}
         >
             <Animated.View style={[
-                styles.inboxRow, 
-                { backgroundColor: theme.card, borderColor: theme.border, transform: [{ scale: scaleAnim }] }
+                styles.inboxRow,
+                { backgroundColor: cardBg, borderColor: cardBorder, transform: [{ scale: scaleAnim }] }
             ]}>
-            <View style={[styles.avatar, { backgroundColor: ch.color + '15', borderColor: ch.color + '30' }]}>
-                <Text style={[styles.avatarText, { color: ch.color }]}>{getInitials(item.participant)}</Text>
-                <View style={[styles.channelIconSmall, { backgroundColor: ch.color }]}>
-                    <Ionicons name={ch.icon as any} size={8} color="#fff" />
-                </View>
-            </View>
-
-            <View style={styles.rowContent}>
-                <View style={styles.rowTop}>
-                    <Text style={[styles.rowName, { color: theme.primary }]} numberOfLines={1}>{item.participant}</Text>
-                    <Text style={[styles.rowTime, { color: '#64748B' }]}>{formatTimeAgo(item.date)}</Text>
-                </View>
-                <Text style={[styles.rowSubject, { color: theme.textSecondary }]} numberOfLines={1}>
-                    {item.subject || '(No message content)'}
-                </Text>
-                <View style={styles.rowMeta}>
-                    {item.isMatched && (
-                        <View style={[styles.matchedBadge, { backgroundColor: '#22C55E15' }]}>
-                            <Ionicons name="link" size={10} color="#22C55E" />
-                            <Text style={styles.matchedText}>CRM</Text>
-                        </View>
-                    )}
-                    <View style={[styles.outcomeBadge, { backgroundColor: outcomeColor + '10' }]}>
-                        <Text style={[styles.outcomeText, { color: outcomeColor }]}>{item.outcome}</Text>
+                <View style={[styles.avatar, { backgroundColor: ch.color + (isDark ? '22' : '15'), borderColor: ch.color + '40' }]}>
+                    <Text style={[styles.avatarText, { color: ch.color }]}>{getInitials(item.participant)}</Text>
+                    <View style={[styles.channelIconSmall, { backgroundColor: ch.color, borderColor: cardBg }]}>
+                        <Ionicons name={ch.icon as any} size={8} color="#fff" />
                     </View>
                 </View>
-            </View>
-            <Ionicons name="chevron-forward" size={14} color={theme.textMuted} style={styles.chevron} />
+
+                <View style={styles.rowContent}>
+                    <View style={styles.rowTop}>
+                        <Text style={[styles.rowName, { color: primaryText }]} numberOfLines={1}>{item.participant}</Text>
+                        <Text style={[styles.rowTime, { color: mutedText }]}>{formatTimeAgo(item.date)}</Text>
+                    </View>
+                    <Text style={[styles.rowSubject, { color: secondaryText }]} numberOfLines={1}>
+                        {item.subject || '(No message content)'}
+                    </Text>
+                    <View style={styles.rowMeta}>
+                        {item.isMatched ? (
+                            <View
+                                style={[
+                                    styles.matchedBadge,
+                                    {
+                                        backgroundColor: isDark ? 'rgba(34, 197, 94, 0.16)' : '#DCFCE7',
+                                        borderColor: isDark ? 'rgba(74, 222, 128, 0.28)' : '#BBF7D0',
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="link" size={10} color={isDark ? '#4ADE80' : '#16A34A'} />
+                                <Text style={[styles.matchedText, { color: isDark ? '#4ADE80' : '#15803D' }]}>CRM</Text>
+                            </View>
+                        ) : null}
+                        {item.outcome ? (
+                            <View
+                                style={[
+                                    styles.outcomeBadge,
+                                    {
+                                        backgroundColor: outcomeColor + (isDark ? '22' : '14'),
+                                        borderColor: outcomeColor + '35',
+                                    },
+                                ]}
+                            >
+                                <Text style={[styles.outcomeText, { color: outcomeColor }]}>{item.outcome}</Text>
+                            </View>
+                        ) : null}
+                    </View>
+                </View>
+                <TouchableOpacity
+                    onPress={onLongPress}
+                    style={[styles.moreBtn, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F8FAFC', borderColor: cardBorder }]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open conversation actions"
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                    <Ionicons name="ellipsis-vertical" size={16} color={mutedText} />
+                </TouchableOpacity>
             </Animated.View>
         </Pressable>
     );
 }
 
 const styles = StyleSheet.create({
-    card: {},
+    container: { flex: 1 },
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
     cardTitle: { fontSize: 16, fontWeight: '700' },
-    header: { padding: 18, borderBottomWidth: 1 },
-    topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 },
-    title: { fontSize: 24, fontWeight: '900', letterSpacing: -0.5 },
-    subtitle: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5, textTransform: 'uppercase' },
-    refreshBtn: { width: 34, height: 34, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
-    
-    kpiRow: { flexDirection: 'row', gap: 10, marginBottom: 18 },
-    kpiItem: { flex: 1, padding: 8, borderRadius: 12, borderWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
-    kpiIcon: { width: 28, height: 28, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
-    kpiValue: { fontSize: 14, fontWeight: '800' },
-    kpiLabel: { fontSize: 8, fontWeight: '700', textTransform: 'uppercase' },
+    topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    title: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    subtitle: { fontSize: 12, color: '#94A3B8', fontWeight: '600', marginTop: 2 },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
 
-    channelScroll: { gap: 10, paddingRight: 20, marginBottom: 15 },
-    channelTab: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1, gap: 6 },
-    channelText: { fontSize: 12, fontWeight: '800' },
+    kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+    kpiItem: {
+        flex: 1,
+        paddingHorizontal: 8,
+        paddingVertical: 7,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    kpiIcon: { width: 24, height: 24, borderRadius: 7, justifyContent: 'center', alignItems: 'center' },
+    kpiValue: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' },
+    kpiLabel: { fontSize: 9, fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' },
 
-    filterRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    subTabs: { flexDirection: 'row', gap: 12, flex: 1 },
-    subTab: { paddingBottom: 6, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-    subTabText: { fontSize: 13, fontWeight: '700' },
-    searchBox: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, height: 32, borderRadius: 10, borderWidth: 1, width: 120 },
-    searchInput: { flex: 1, fontSize: 12, fontWeight: '600', padding: 0, marginLeft: 6 },
+    heroSearchBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderRadius: 12,
+        paddingHorizontal: 12,
+        height: 40,
+        gap: 8,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+    },
+    searchInput: { flex: 1, fontSize: 13, fontWeight: '600', color: '#FFFFFF', padding: 0 },
 
-    listContent: { paddingHorizontal: 0, paddingVertical: 18, paddingBottom: 100 },
-    inboxRow: { flexDirection: 'row', padding: 15, borderRadius: 20, borderWidth: 1, marginBottom: 6, alignItems: 'center', marginHorizontal: 10 },
-    avatar: { width: 48, height: 48, borderRadius: 14, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
-    avatarText: { fontSize: 18, fontWeight: '800' },
-    channelIconSmall: { position: 'absolute', bottom: -4, right: -4, width: 16, height: 16, borderRadius: 8, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#fff' },
-    rowContent: { flex: 1, marginLeft: 15 },
-    rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
-    rowName: { fontSize: 15, fontWeight: '800' },
+    filterBar: {
+        borderBottomWidth: 1,
+        paddingTop: 10,
+    },
+    channelScroll: { paddingHorizontal: 14, gap: 8, paddingBottom: 10 },
+    channelTab: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 10, borderWidth: 1, gap: 6 },
+    channelText: { fontSize: 12, fontWeight: '700' },
+
+    subTabs: { flexDirection: 'row', paddingHorizontal: 16, gap: 20 },
+    subTab: { paddingVertical: 9, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+    subTabText: { fontSize: 13, fontWeight: '800' },
+
+    oauthCard: { margin: 16, padding: 18, borderRadius: 16, borderWidth: 1 },
+    listContent: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110, gap: 6 },
+    inboxRow: {
+        flexDirection: 'row',
+        padding: 14,
+        borderRadius: 16,
+        borderWidth: 1,
+        alignItems: 'center',
+        shadowColor: '#0B1E3D',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 8,
+        elevation: 2,
+    },
+    avatar: { width: 46, height: 46, borderRadius: 14, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
+    avatarText: { fontSize: 16, fontWeight: '800' },
+    channelIconSmall: { position: 'absolute', bottom: -3, right: -3, width: 17, height: 17, borderRadius: 9, justifyContent: 'center', alignItems: 'center', borderWidth: 2 },
+    rowContent: { flex: 1, marginLeft: 13 },
+    rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3, gap: 8 },
+    rowName: { flex: 1, fontSize: 15, fontWeight: '800' },
     rowTime: { fontSize: 11, fontWeight: '600' },
-    rowSubject: { fontSize: 13, fontWeight: '600', marginBottom: 8 },
-    rowMeta: { flexDirection: 'row', gap: 8 },
-    matchedBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-    matchedText: { fontSize: 9, fontWeight: '800', color: '#22C55E' },
-    outcomeBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-    outcomeText: { fontSize: 9, fontWeight: '900', textTransform: 'uppercase' },
-    chevron: { marginLeft: 10 },
+    rowSubject: { fontSize: 13, fontWeight: '500', marginBottom: 8 },
+    rowMeta: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
+    matchedBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
+    matchedText: { fontSize: 10, fontWeight: '800' },
+    outcomeBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
+    outcomeText: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
+    moreBtn: { width: 32, height: 32, borderRadius: 10, borderWidth: 1, justifyContent: 'center', alignItems: 'center', marginLeft: 8 },
 
     center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-    loadingText: { marginTop: 15, fontSize: 14, fontWeight: '700' },
-    
-    emptyContainer: { alignItems: 'center', marginTop: 100 },
-    emptyTitle: { fontSize: 20, fontWeight: '800', marginTop: 20 },
-    emptySub: { fontSize: 14, fontWeight: '600', marginTop: 10, textAlign: 'center' },
-    refreshEmptyBtn: { marginTop: 20, paddingHorizontal: 24, paddingVertical: 12, borderRadius: 12 },
+    loadingText: { marginTop: 14, fontSize: 14, fontWeight: '700' },
 
-    modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
-    actionSheet: { borderTopLeftRadius: 30, borderTopRightRadius: 30, paddingBottom: 40 },
-    sheetHeader: { alignItems: 'center', padding: 20, borderBottomWidth: 1 },
-    sheetIndicator: { width: 40, height: 4, borderRadius: 2, marginBottom: 15 },
-    sheetTitle: { fontSize: 20, fontWeight: '800' },
-    sheetSub: { fontSize: 12, fontWeight: '700', marginTop: 4 },
-    sheetBody: { padding: 20, gap: 12 },
-    actionBtn: { flexDirection: 'row', alignItems: 'center', padding: 16, borderRadius: 16, borderWidth: 1, gap: 12 },
-    actionLabel: { fontSize: 15, fontWeight: '800' },
+    emptyContainer: { alignItems: 'center', marginTop: 24, borderRadius: 16, borderWidth: 1, paddingVertical: 36, paddingHorizontal: 20 },
+    emptyIconWrap: { width: 84, height: 84, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+    emptyTitle: { fontSize: 19, fontWeight: '800', marginTop: 16 },
+    emptySub: { fontSize: 13, fontWeight: '500', marginTop: 6, textAlign: 'center' },
+    refreshEmptyBtn: { marginTop: 20, paddingHorizontal: 22, paddingVertical: 12, borderRadius: 12 },
+
+    modalOverlay: { flex: 1, backgroundColor: 'rgba(11, 30, 61, 0.55)', justifyContent: 'flex-end' },
+    actionSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: 32, overflow: 'hidden' },
+    sheetHeader: { alignItems: 'center', padding: 18, backgroundColor: '#0B1E3D' },
+    sheetIndicator: { width: 40, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.25)', marginBottom: 12 },
+    sheetTitle: { fontSize: 18, fontWeight: '800', color: '#FFFFFF' },
+    sheetSub: { fontSize: 12, fontWeight: '600', color: '#94A3B8', marginTop: 3 },
+    sheetBody: { padding: 18, gap: 10 },
+    actionBtn: { flexDirection: 'row', alignItems: 'center', padding: 15, borderRadius: 14, borderWidth: 1, gap: 12 },
+    actionLabel: { fontSize: 15, fontWeight: '700' },
 });

@@ -8,6 +8,7 @@ import {
     TouchableOpacity,
     Platform,
 } from "react-native";
+import { APP_MAX_WIDTH, useResponsiveLayout } from "../utils/responsive";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
@@ -151,30 +152,50 @@ export default function RootLayout() {
         }
     }, [readyToHide]);
 
+    const { isWideViewport } = useResponsiveLayout();
+
     // If nothing is ready yet, keep the splash on screen (blank view underneath)
     if (!readyToHide) {
         return <View style={{ flex: 1, backgroundColor: "#121212" }} />;
     }
 
     return (
-        <View style={styles.root}>
-            <StatusBar style="light" />
-            <ErrorBoundary>
-                <SafeAreaProvider style={styles.root}>
-                    <GestureHandlerRootView style={styles.flex}>
-                        <RootContent />
-                    </GestureHandlerRootView>
-                </SafeAreaProvider>
-            </ErrorBoundary>
-            <Toast />
+        <View style={[styles.outerBackdrop, isWideViewport && styles.outerBackdropWide]}>
+            <View style={[styles.root, isWideViewport && styles.rootWide]}>
+                <StatusBar style="light" />
+                <ErrorBoundary>
+                    <SafeAreaProvider style={styles.flex}>
+                        <GestureHandlerRootView style={styles.flex}>
+                            <RootContent />
+                        </GestureHandlerRootView>
+                    </SafeAreaProvider>
+                </ErrorBoundary>
+                <Toast />
+            </View>
         </View>
     );
 }
 
 const styles = StyleSheet.create({
-    root: {
+    outerBackdrop: {
         flex: 1,
         backgroundColor: "#121212",
+    },
+    outerBackdropWide: {
+        backgroundColor: "#0B1120",
+    },
+    root: {
+        flex: 1,
+        width: "100%",
+        backgroundColor: "#121212",
+    },
+    rootWide: {
+        maxWidth: APP_MAX_WIDTH,
+        alignSelf: "center",
+        borderLeftWidth: 1,
+        borderRightWidth: 1,
+        borderColor: "rgba(148, 163, 184, 0.16)",
+        overflow: "hidden",
     },
     flex: {
         flex: 1,

@@ -5,6 +5,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTheme } from "@/context/ThemeContext";
 import { getDealById } from "@/services/deals.service";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, useFormTheme } from "@/components/form/FormPrimitives";
 
 export default function GeographyScreen() {
     const { dealId } = useLocalSearchParams<{ dealId: string }>();
@@ -69,10 +71,12 @@ export default function GeographyScreen() {
         }
     };
 
+    const ft = useFormTheme();
+
     if (loading) {
         return (
-            <View style={[styles.container, { backgroundColor: theme.background }, styles.centered]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.container, { backgroundColor: ft.pageBg }, styles.centered]}>
+                <ActivityIndicator size="large" color={ft.accentBlue} />
             </View>
         );
     }
@@ -82,41 +86,40 @@ export default function GeographyScreen() {
     const addressDetails = [deal?.inventoryId?.block, deal?.inventoryId?.sector, deal?.inventoryId?.city].filter(Boolean).join(", ") || "No address details available";
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-                    <Ionicons name="arrow-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Property Location</Text>
-                <View style={{ width: 40 }} />
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Property Location"
+                subtitle={projectName}
+                badgeLabel="MAPS"
+                onBack={() => router.back()}
+            />
 
             <ScrollView contentContainerStyle={styles.content}>
-                <View style={[styles.card, { backgroundColor: theme.cardBg || theme.card || "#fff" }]}>
-                    <View style={styles.iconContainer}>
-                        <Ionicons name="location" size={32} color={theme.primary} />
+                <FormCard style={{ alignItems: "center", padding: 24 }}>
+                    <View style={[styles.iconContainer, { backgroundColor: ft.accentSoft, borderWidth: 1, borderColor: ft.accentBorder }]}>
+                        <Ionicons name="location" size={32} color={ft.accentBlue} />
                     </View>
                     
-                    <Text style={[styles.projectName, { color: theme.text }]}>{projectName}</Text>
-                    <Text style={[styles.locationName, { color: theme.textSecondary }]}>{locationName}</Text>
+                    <Text style={[styles.projectName, { color: ft.primaryText }]}>{projectName}</Text>
+                    <Text style={[styles.locationName, { color: ft.secondaryText }]}>{locationName}</Text>
                     
-                    <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                    <View style={[styles.divider, { backgroundColor: ft.cardBorder }]} />
                     
                     <View style={styles.detailRow}>
-                        <Ionicons name="map-outline" size={20} color={theme.textSecondary} />
-                        <Text style={[styles.detailText, { color: theme.textSecondary }]}>{addressDetails}</Text>
+                        <Ionicons name="map-outline" size={20} color={ft.mutedText} />
+                        <Text style={[styles.detailText, { color: ft.secondaryText }]}>{addressDetails}</Text>
                     </View>
 
                     {deal?.inventoryId?.unitNumber && (
                         <View style={styles.detailRow}>
-                            <Ionicons name="business-outline" size={20} color={theme.textSecondary} />
-                            <Text style={[styles.detailText, { color: theme.textSecondary }]}>Unit: {deal.inventoryId.unitNumber}</Text>
+                            <Ionicons name="business-outline" size={20} color={ft.mutedText} />
+                            <Text style={[styles.detailText, { color: ft.secondaryText }]}>Unit: {deal.inventoryId.unitNumber}</Text>
                         </View>
                     )}
-                </View>
+                </FormCard>
 
                 <TouchableOpacity 
-                    style={[styles.mapButton, { backgroundColor: theme.primary }]}
+                    style={[styles.mapButton, { backgroundColor: ft.accentBlueSolid }]}
                     onPress={openInMaps}
                 >
                     <Ionicons name="navigate" size={20} color="#fff" />
@@ -124,13 +127,13 @@ export default function GeographyScreen() {
                 </TouchableOpacity>
 
                 <View style={styles.infoBox}>
-                    <Ionicons name="information-circle-outline" size={20} color={theme.textSecondary} />
-                    <Text style={[styles.infoText, { color: theme.textSecondary }]}>
+                    <Ionicons name="information-circle-outline" size={20} color={ft.mutedText} />
+                    <Text style={[styles.infoText, { color: ft.mutedText }]}>
                         Tap the button above to view the exact location and get directions.
                     </Text>
                 </View>
             </ScrollView>
-        </SafeAreaView>
+        </View>
     );
 }
 

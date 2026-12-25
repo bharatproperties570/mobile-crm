@@ -25,8 +25,8 @@ export const marketingService = {
     try {
       const { data } = await api.get("/sms-gateway/status");
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch SMS status", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: SMS status unavailable, using fallback", error?.message || error);
       return { success: false, status: "DISCONNECTED", balance: "0" };
     }
   },
@@ -153,6 +153,55 @@ export const marketingService = {
     } catch (error) {
       console.error("[MARKETING SERVICE]: Failed to import audience", error);
       return { success: false, error: "File parsing failed" };
+    }
+  },
+
+  /**
+   * Fetch Live Active WhatsApp Broadcasts
+   */
+  getLiveBroadcasts: async () => {
+    try {
+      const { data } = await api.get("/marketing/broadcast/live");
+      return data;
+    } catch {
+      return { success: false, data: [] };
+    }
+  },
+
+  /**
+   * Pause / Resume / Cancel / Retry-Failed on live broadcast
+   */
+  controlBroadcast: async (campaignId: string, action: "pause" | "resume" | "cancel" | "retry-failed") => {
+    const { data } = await api.post(`/marketing/broadcast/${encodeURIComponent(campaignId)}/${action}`);
+    return data;
+  },
+
+  /**
+   * Fetch single campaign run metrics
+   */
+  getCampaignRunMetrics: async (runId: string) => {
+    const { data } = await api.get(`/marketing/campaign-runs/${encodeURIComponent(runId)}/metrics`);
+    return data;
+  },
+
+  /**
+   * Cancel a scheduled orchestration
+   */
+  cancelScheduledCampaign: async (id: string) => {
+    const { data } = await api.delete(`/marketing/scheduled/${encodeURIComponent(id)}`);
+    return data;
+  },
+
+  /**
+   * Fetch Omnichannel Telemetry (Email, RCS, SMS credits, Groups)
+   */
+  getOmnichannelTelemetry: async () => {
+    try {
+      const { data } = await api.get("/marketing/omnichannel/telemetry");
+      return data;
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Omnichannel telemetry unavailable", error?.message || error);
+      return { success: false, telemetry: null };
     }
   }
 };

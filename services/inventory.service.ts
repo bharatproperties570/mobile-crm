@@ -31,6 +31,9 @@ export interface Inventory {
     createdAt?: string;
     associatedContact?: string;
     associatedPhone?: string;
+    hasDeal?: boolean;
+    dealIntents?: string[];
+    primaryDealIntent?: string | null;
 }
 
 export const getInventory = async (params?: Record<string, string>) => {
@@ -60,6 +63,26 @@ export const getInventoryHistoryByContact = async (contactId: string) => {
 
 export const deleteInventory = async (id: string) => {
     const res = await api.delete(`/inventory/${id}`);
+    return res.data;
+};
+
+export const getSuggestedOwners = async (id: string) => {
+    const res = await api.get(`/inventory/${encodeURIComponent(id)}/suggested-owners`);
+    return res.data;
+};
+
+export const getAuthorityVerificationLinks = async (inventoryId: string) => {
+    const res = await api.get(`/authority-verification/links/${encodeURIComponent(inventoryId)}`);
+    return res.data;
+};
+
+export const getAuthorityVerificationHistory = async (inventoryId: string) => {
+    const res = await api.get(`/authority-verification/history/${encodeURIComponent(inventoryId)}`);
+    return res.data;
+};
+
+export const getInventoryMatchingLeads = async (inventoryId: string) => {
+    const res = await api.get("/inventory/match", { params: { inventoryId } });
     return res.data;
 };
 

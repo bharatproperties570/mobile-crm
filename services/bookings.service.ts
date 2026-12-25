@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import api from "./api";
 
 export interface Booking {
@@ -61,5 +62,54 @@ export const updateBooking = async (id: string, data: Partial<Booking>) => {
 
 export const deleteBooking = async (id: string) => {
     const res = await api.delete(`/bookings/${id}`);
+    return res.data;
+};
+
+export const closeBooking = async (id: string, payload: Record<string, any> = {}) => {
+    const res = await api.post(`/bookings/${encodeURIComponent(id)}/close`, payload);
+    return res.data;
+};
+
+export const recordBookingPayment = async (id: string, payload: {
+    amount: number;
+    paymentMode: string;
+    paymentPurpose?: string;
+    referenceNumber?: string;
+    paidDate?: string;
+}) => {
+    const res = await api.post(`/bookings/${encodeURIComponent(id)}/payments`, payload);
+    return res.data;
+};
+
+export const editBookingPayment = async (id: string, paymentId: string, payload: Record<string, any>) => {
+    const res = await api.put(`/bookings/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}`, payload);
+    return res.data;
+};
+
+export const uploadPaymentReceipt = async (
+    id: string,
+    paymentId: string,
+    fileUri: string,
+    fileName: string,
+    mimeType: string = "image/jpeg"
+) => {
+    const formData = new FormData();
+    if (Platform.OS === "web" && typeof fetch === "function") {
+        try {
+            const resp = await fetch(fileUri);
+            const blob = await resp.blob();
+            const fileObj = typeof File !== "undefined" ? new File([blob], fileName, { type: mimeType || blob.type }) : blob;
+            formData.append("receipt", fileObj as any);
+        } catch {
+            formData.append("receipt", { uri: fileUri, name: fileName, type: mimeType } as any);
+        }
+    } else {
+        formData.append("receipt", { uri: fileUri, name: fileName, type: mimeType } as any);
+    }
+    const res = await api.post(
+        `/bookings/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/receipt`,
+        formData,
+        { timeout: 60000 }
+    );
     return res.data;
 };

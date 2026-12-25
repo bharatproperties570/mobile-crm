@@ -14,6 +14,8 @@ import { extractList } from "../services/api.helpers";
 import { useProjects } from "../context/ProjectContext";
 import { useUsers } from "../context/UserContext";
 import { useTheme } from "../context/ThemeContext";
+import FormHeroHeader from "../components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormStepBar, FormStickyFooter, useFormTheme } from "../components/form/FormPrimitives";
 
 const FORM_STEPS = ["Client", "Property", "Financials", "Brokerage", "Team", "Confirm"];
 
@@ -21,6 +23,7 @@ export default function AddBookingScreen() {
     const router = useRouter();
     const params = useLocalSearchParams();
     const { theme } = useTheme();
+    const ft = useFormTheme();
     
     // Casting params for safety
     const id = params.id as string;
@@ -160,140 +163,180 @@ export default function AddBookingScreen() {
 
     if (loading || projectsLoading || usersLoading) {
         return (
-            <View style={[styles.center, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
-                <Text style={[styles.loadingTxt, { color: theme.textSecondary }]}>SYNCING ENTERPRISE CORE...</Text>
+            <View style={[styles.center, { backgroundColor: ft.pageBg }]}>
+                <ActivityIndicator size="large" color={ft.accentBlue} />
+                <Text style={[styles.loadingTxt, { color: ft.mutedText }]}>SYNCING ENTERPRISE CORE...</Text>
             </View>
         );
     }
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <StatusBar barStyle={theme.background === '#121212' ? 'light-content' : 'dark-content'} />
-            
-            {/* Header */}
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="arrow-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>{id ? "EDIT BOOKING" : "NEW BOOKING"}</Text>
-                <TouchableOpacity onPress={handleSave} disabled={isSaving}>
-                    {isSaving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveBtn, { color: theme.primary }]}>SAVE</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
 
-            {/* Step Indicator */}
-            <View style={[styles.stepBar, { backgroundColor: theme.card }]}>
-                {FORM_STEPS.map((s, i) => (
-                    <View key={i} style={styles.stepItem}>
-                        <View style={[styles.stepDot, step >= i && { backgroundColor: theme.primary }]} />
-                        <Text style={[styles.stepLabel, { color: step === i ? theme.primary : theme.textMuted }]}>{s}</Text>
-                    </View>
-                ))}
-            </View>
+            <FormHeroHeader
+                title={id ? "Edit Booking" : "New Booking"}
+                subtitle={`Step ${step + 1} of ${FORM_STEPS.length}: ${FORM_STEPS[step]}`}
+                badgeLabel="BOOKING"
+                onBack={() => router.back()}
+                rightActionLabel="SAVE"
+                onRightAction={handleSave}
+                rightActionDisabled={isSaving}
+                rightActionLoading={isSaving}
+            />
+
+            <FormStepBar steps={FORM_STEPS} currentStep={step} onStepPress={(i) => setStep(i)} />
 
             <ScrollView contentContainerStyle={styles.scroll}>
                 {step === 0 && (
-                    <View style={styles.section}>
-                        <Text style={[styles.sectionTitle, { color: theme.primary }]}>CLIENT CONTEXT</Text>
-                        <Text style={[styles.label, { color: theme.textSecondary }]}>SELECT CLIENT (LEAD)</Text>
+                    <FormCard>
+                        <FormSectionHeader title="Client Context" icon="person-outline" color="#2563EB" />
+                        <Text style={[styles.label, { color: ft.mutedText }]}>SELECT CLIENT (LEAD)</Text>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                            {leads.slice(0, 15).map(l => (
-                                <TouchableOpacity key={l._id} style={[styles.chip, formData.lead === l._id && { backgroundColor: theme.primary, borderColor: theme.primary }]} onPress={() => setFormData({ ...formData, lead: l._id })}>
-                                    <Text style={[styles.chipTxt, { color: formData.lead === l._id ? "#fff" : theme.textSecondary }]}>{leadName(l)}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {leads.slice(0, 15).map(l => {
+                                const selected = formData.lead === l._id;
+                                return (
+                                    <TouchableOpacity
+                                        key={l._id}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
+                                        ]}
+                                        onPress={() => setFormData({ ...formData, lead: l._id })}
+                                    >
+                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{leadName(l)}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </ScrollView>
-                        <Text style={[styles.label, { color: theme.textSecondary, marginTop: 20 }]}>BOOKING TYPE</Text>
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>BOOKING TYPE</Text>
                         <View style={styles.tabRow}>
-                            {["Sale", "Rent", "Lease"].map(t => (
-                                <TouchableOpacity key={t} style={[styles.tab, formData.type === t && { backgroundColor: theme.primary }]} onPress={() => setFormData({ ...formData, type: t })}>
-                                    <Text style={[styles.tabTxt, { color: formData.type === t ? "#fff" : theme.textSecondary }]}>{t}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {["Sale", "Rent", "Lease"].map(t => {
+                                const selected = formData.type === t;
+                                return (
+                                    <TouchableOpacity
+                                        key={t}
+                                        style={[
+                                            styles.tab,
+                                            {
+                                                backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg,
+                                                borderColor: selected ? ft.accentBlueSolid : ft.cardBorder,
+                                            },
+                                        ]}
+                                        onPress={() => setFormData({ ...formData, type: t })}
+                                    >
+                                        <Text style={[styles.tabTxt, { color: selected ? "#fff" : ft.secondaryText }]}>{t}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
-                    </View>
+                    </FormCard>
                 )}
 
                 {step === 1 && (
-                    <View style={styles.section}>
-                        <Text style={[styles.sectionTitle, { color: theme.primary }]}>PROPERTY SELECTION</Text>
-                        <Text style={[styles.label, { color: theme.textSecondary }]}>SELECT PROJECT</Text>
+                    <FormCard>
+                        <FormSectionHeader title="Property Selection" icon="business-outline" color="#7C3AED" />
+                        <Text style={[styles.label, { color: ft.mutedText }]}>SELECT PROJECT</Text>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                            {projects.map(p => (
-                                <TouchableOpacity key={p._id} style={[styles.chip, formData.project === p._id && { backgroundColor: theme.primary, borderColor: theme.primary }]} onPress={() => setFormData({ ...formData, project: p._id, property: "" })}>
-                                    <Text style={[styles.chipTxt, { color: formData.project === p._id ? "#fff" : theme.textSecondary }]}>{p.name}</Text>
-                                </TouchableOpacity>
-                            ))}
-                        </ScrollView>
-                        <Text style={[styles.label, { color: theme.textSecondary, marginTop: 20 }]}>SELECT UNIT</Text>
-                        {units.length === 0 ? <Text style={{ color: theme.textMuted, fontStyle: 'italic' }}>Select project first...</Text> : (
-                            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                                {units.slice(0, 20).map(u => (
-                                    <TouchableOpacity key={u._id} style={[styles.chip, formData.property === u._id && { backgroundColor: theme.primary, borderColor: theme.primary }]} onPress={() => setFormData({ ...formData, property: u._id, unitNumber: u.unitNo || u.unitNumber })}>
-                                        <Text style={[styles.chipTxt, { color: formData.property === u._id ? "#fff" : theme.textSecondary }]}>{u.unitNo || u.unitNumber}</Text>
+                            {projects.map(p => {
+                                const selected = formData.project === p._id;
+                                return (
+                                    <TouchableOpacity
+                                        key={p._id}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
+                                        ]}
+                                        onPress={() => setFormData({ ...formData, project: p._id, property: "" })}
+                                    >
+                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{p.name}</Text>
                                     </TouchableOpacity>
-                                ))}
+                                );
+                            })}
+                        </ScrollView>
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>SELECT UNIT</Text>
+                        {units.length === 0 ? <Text style={{ color: ft.mutedText, fontStyle: 'italic' }}>Select project first...</Text> : (
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+                                {units.slice(0, 20).map(u => {
+                                    const selected = formData.property === u._id;
+                                    return (
+                                        <TouchableOpacity
+                                            key={u._id}
+                                            style={[
+                                                styles.chip,
+                                                { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
+                                            ]}
+                                            onPress={() => setFormData({ ...formData, property: u._id, unitNumber: u.unitNo || u.unitNumber })}
+                                        >
+                                            <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{u.unitNo || u.unitNumber}</Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
                             </ScrollView>
                         )}
-                    </View>
+                    </FormCard>
                 )}
 
                 {step === 2 && (
-                    <View style={styles.section}>
-                        <Text style={[styles.sectionTitle, { color: theme.primary }]}>FINANCIALS</Text>
-                        <Text style={[styles.label, { color: theme.textSecondary }]}>TOTAL DEAL VALUE</Text>
-                        <TextInput style={[styles.input, { backgroundColor: theme.card, borderColor: theme.border, color: theme.text }]} keyboardType="numeric" value={formData.totalDealAmount} onChangeText={t => setFormData({ ...formData, totalDealAmount: t })} placeholder="₹ 0.00" placeholderTextColor={theme.textMuted} />
-                        <Text style={[styles.label, { color: theme.textSecondary, marginTop: 20 }]}>TOKEN AMOUNT</Text>
-                        <TextInput style={[styles.input, { backgroundColor: theme.card, borderColor: theme.border, color: theme.text }]} keyboardType="numeric" value={formData.tokenAmount} onChangeText={t => setFormData({ ...formData, tokenAmount: t })} placeholder="₹ 0.00" placeholderTextColor={theme.textMuted} />
-                    </View>
+                    <FormCard>
+                        <FormSectionHeader title="Financials" icon="wallet-outline" color="#10B981" />
+                        <Text style={[styles.label, { color: ft.mutedText }]}>TOTAL DEAL VALUE</Text>
+                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.totalDealAmount} onChangeText={t => setFormData({ ...formData, totalDealAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>TOKEN AMOUNT</Text>
+                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.tokenAmount} onChangeText={t => setFormData({ ...formData, tokenAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
+                    </FormCard>
                 )}
             </ScrollView>
 
-            <View style={[styles.footer, { borderTopColor: theme.border }]}>
-                {step > 0 && (
-                    <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => setStep(step - 1)}>
-                        <Text style={[styles.navBtnTxt, { color: theme.textSecondary }]}>BACK</Text>
-                    </TouchableOpacity>
-                )}
-                {step < 5 ? (
-                    <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.primary, flex: 1, marginLeft: 10 }]} onPress={() => setStep(step + 1)}>
-                        <Text style={[styles.navBtnTxt, { color: "#fff" }]}>CONTINUE</Text>
-                    </TouchableOpacity>
-                ) : (
-                    <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.success, flex: 1, marginLeft: 10 }]} onPress={handleSave}>
-                        <Text style={[styles.navBtnTxt, { color: "#fff" }]}>FINALIZE BOOKING</Text>
-                    </TouchableOpacity>
-                )}
-            </View>
+            {step < 5 ? (
+                <FormStickyFooter
+                    primaryLabel="CONTINUE"
+                    onPrimaryPress={() => setStep(step + 1)}
+                    primaryIcon="arrow-forward"
+                    secondaryLabel={step > 0 ? "BACK" : undefined}
+                    onSecondaryPress={step > 0 ? () => setStep(step - 1) : undefined}
+                />
+            ) : (
+                <FormStickyFooter
+                    primaryLabel="FINALIZE BOOKING"
+                    onPrimaryPress={handleSave}
+                    primaryLoading={isSaving}
+                    primaryDisabled={isSaving}
+                    primaryIcon="checkmark-circle"
+                    secondaryLabel="BACK"
+                    onSecondaryPress={() => setStep(step - 1)}
+                />
+            )}
         </View>
     );
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, paddingTop: Platform.OS === 'ios' ? 60 : 30 },
+    container: { flex: 1 },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
     loadingTxt: { marginTop: 15, fontSize: 12, fontWeight: "900", letterSpacing: 2 },
     header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, paddingBottom: 15, borderBottomWidth: 1 },
     headerTitle: { fontSize: 16, fontWeight: "900", letterSpacing: 1 },
     backBtn: { padding: 5 },
     saveBtn: { fontWeight: "900" },
-    stepBar: { flexDirection: "row", paddingVertical: 12, paddingHorizontal: 10, justifyContent: "space-between" },
+    stepBar: { flexDirection: "row", paddingTop: 10, paddingBottom: 4, justifyContent: "space-between", backgroundColor: "rgba(255,255,255,0.06)", borderRadius: 12, paddingHorizontal: 8 },
     stepItem: { alignItems: "center", flex: 1 },
-    stepDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#eee", marginBottom: 4 },
-    stepLabel: { fontSize: 8, fontWeight: "800", textTransform: "uppercase" },
-    scroll: { padding: 20, paddingBottom: 100 },
-    section: { marginBottom: 30 },
-    sectionTitle: { fontSize: 13, fontWeight: "900", letterSpacing: 1, marginBottom: 20 },
-    label: { fontSize: 10, fontWeight: "800", marginBottom: 10, textTransform: "uppercase" },
-    input: { padding: 15, borderRadius: 12, borderWidth: 1, fontSize: 15, fontWeight: "700" },
+    stepDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: "rgba(255,255,255,0.22)", marginBottom: 4 },
+    stepDotActive: { backgroundColor: "#60A5FA" },
+    stepLabel: { fontSize: 9, fontWeight: "700", textTransform: "uppercase", color: "rgba(226,232,240,0.65)" },
+    stepLabelActive: { color: "#FFFFFF", fontWeight: "900" },
+    scroll: { padding: 16, paddingBottom: 110 },
+    section: { marginBottom: 16, backgroundColor: "#FFFFFF", borderRadius: 16, padding: 16, borderWidth: 1, borderColor: "#E2E8F0" },
+    sectionTitle: { fontSize: 12, fontWeight: "900", letterSpacing: 0.8, marginBottom: 14 },
+    label: { fontSize: 10, fontWeight: "800", marginBottom: 8, textTransform: "uppercase", letterSpacing: 0.5 },
+    input: { paddingHorizontal: 14, paddingVertical: 12, borderRadius: 12, borderWidth: 1, fontSize: 14, fontWeight: "700" },
     chipRow: { flexDirection: "row", marginBottom: 10 },
-    chip: { paddingHorizontal: 15, paddingVertical: 8, borderRadius: 20, borderWidth: 1, marginRight: 8, borderColor: "#eee" },
+    chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, borderWidth: 1, marginRight: 8, borderColor: "#E2E8F0" },
     chipTxt: { fontSize: 12, fontWeight: "700" },
     tabRow: { flexDirection: "row", gap: 10 },
-    tab: { flex: 1, padding: 12, backgroundColor: "#eee", borderRadius: 10, alignItems: "center" },
+    tab: { flex: 1, padding: 12, borderRadius: 12, borderWidth: 1, alignItems: "center" },
     tabTxt: { fontWeight: "800", fontSize: 12 },
-    footer: { position: "absolute", bottom: 0, left: 0, right: 0, padding: 20, flexDirection: "row", borderTopWidth: 1, backgroundColor: 'transparent' },
-    navBtn: { paddingVertical: 15, paddingHorizontal: 25, borderRadius: 15, alignItems: "center", justifyContent: "center", borderWidth: 1 },
-    navBtnTxt: { fontWeight: "900", fontSize: 14 }
+    footer: { position: "absolute", bottom: 0, left: 0, right: 0, padding: 16, paddingBottom: 24, flexDirection: "row", borderTopWidth: 1 },
+    navBtn: { paddingVertical: 14, paddingHorizontal: 22, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1 },
+    navBtnTxt: { fontWeight: "800", fontSize: 14 }
 });

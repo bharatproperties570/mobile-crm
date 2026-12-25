@@ -5,7 +5,7 @@ import {
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { getDealById, addDeal, updateDeal, type Deal } from "@/services/deals.service";
+import { getDealById, addDeal, updateDeal, getPriceSuggestion, type Deal } from "@/services/deals.service";
 import { validateWithFieldRules } from "@/services/field-rules.service";
 
 import { useTheme, SPACING } from "@/context/ThemeContext";
@@ -15,6 +15,15 @@ import { useProjects } from "@/context/ProjectContext";
 import { extractList, safeApiCall } from "@/services/api.helpers";
 import api from "@/services/api";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import {
+    FormSectionHeader,
+    FormStepBar,
+    FormStickyFooter,
+    FormSelectorModal,
+    FormChip,
+    useFormTheme,
+} from "@/components/form/FormPrimitives";
 
 const DEAL_LOOKUP_TYPES = [
     "Property Type", "Unit Type", "Pricing Mode", "Transaction Type",
@@ -32,19 +41,15 @@ const formatPhone = (p: any) => {
 // ─── Reusable Components ──────────────────────────────────────────────────────
 
 function SectionTitle({ title, icon }: { title: string; icon: string }) {
-    return (
-        <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionIcon}>{icon}</Text>
-            <Text style={styles.sectionTitle}>{title}</Text>
-        </View>
-    );
+    return <FormSectionHeader title={title} icon={icon} />;
 }
 
 function FormLabel({ label, required }: { label: string; required?: boolean }) {
+    const ft = useFormTheme();
     return (
         <View style={styles.labelContainer}>
-            <Text style={styles.label}>{label}</Text>
-            {required && <Text style={styles.required}>*</Text>}
+            <Text style={[styles.label, { color: ft.secondaryText }]}>{label}</Text>
+            {required && <Text style={[styles.required, { color: ft.danger }]}>*</Text>}
         </View>
     );
 }
@@ -54,18 +59,18 @@ function SelectButton({
 }: {
     value: string; placeholder: string; options: { label: string, value: string }[]; onSelect: (v: string) => void;
 }) {
-    if (options.length === 0) return <Text style={{ color: '#9CA3AF', fontSize: 13, padding: 8 }}>{placeholder}</Text>;
+    const ft = useFormTheme();
+    if (options.length === 0) return <Text style={{ color: ft.mutedText, fontSize: 13, padding: 8 }}>{placeholder}</Text>;
 
     return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={{ paddingRight: 20 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }} contentContainerStyle={{ paddingRight: 20 }}>
             {options.map((opt, idx) => (
-                <TouchableOpacity
+                <FormChip
                     key={`${opt.value || idx}-${idx}`}
-                    style={[styles.chip, value === opt.value && styles.chipActive]}
-                    onPress={() => onSelect(opt.value === value ? "" : opt.value)}
-                >
-                    <Text style={[styles.chipText, value === opt.value && styles.chipTextActive]}>{opt.label}</Text>
-                </TouchableOpacity>
+                    label={opt.label}
+                    isSelected={value === opt.value}
+                    onSelect={() => onSelect(opt.value === value ? "" : opt.value)}
+                />
             ))}
         </ScrollView>
     );
@@ -76,41 +81,14 @@ function SearchableDropdown({
 }: {
     visible: boolean; onClose: () => void; options: { label: string, value: string }[]; onSelect: (v: string) => void; placeholder: string;
 }) {
-    const [search, setSearch] = useState("");
-    const filtered = (options || []).filter(o =>
-        o?.label?.toString().toLowerCase().includes(search.toLowerCase())
-    );
-
     return (
-        <Modal visible={visible} animationType="slide" transparent={true} onRequestClose={onClose}>
-            <View style={styles.modalOverlay}>
-                <View style={styles.modalContent}>
-                    <View style={styles.modalHeader}>
-                        <Text style={styles.modalTitle}>{placeholder}</Text>
-                        <TouchableOpacity onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                            <Ionicons name="close" size={26} color="#64748b" />
-                        </TouchableOpacity>
-                    </View>
-                    <TextInput
-                        style={styles.modalSearchInput}
-                        placeholder="Search..."
-                        value={search}
-                        onChangeText={setSearch}
-                        placeholderTextColor="#9ca3af"
-                    />
-                    <FlatList
-                        data={filtered}
-                        keyExtractor={(item, idx) => `${item.value}-${idx}`}
-                        renderItem={({ item }) => (
-                            <TouchableOpacity style={styles.modalListItem} onPress={() => { onSelect(item.value); onClose(); }}>
-                                <Text style={styles.modalListItemText}>{item.label}</Text>
-                            </TouchableOpacity>
-                        )}
-                        keyboardShouldPersistTaps="handled"
-                    />
-                </View>
-            </View>
-        </Modal>
+        <FormSelectorModal
+            visible={visible}
+            onClose={onClose}
+            title={placeholder}
+            options={options}
+            onSelect={onSelect}
+        />
     );
 }
 
@@ -124,6 +102,7 @@ export default function AddDealScreen() {
     const { users, teams, refreshUsers, loading: loadingUsers } = useUsers();
     const { projects, refreshProjects, loading: loadingProjects } = useProjects();
     const { theme } = useTheme();
+    const ft = useFormTheme();
 
 
     const [formData, setFormData] = useState<any>({
@@ -204,6 +183,19 @@ export default function AddDealScreen() {
 
     const [units, setUnits] = useState<any[]>([]);
     const [isLoadingUnits, setIsLoadingUnits] = useState(false);
+    const [priceSuggestion, setPriceSuggestion] = useState<any>(null);
+
+    useEffect(() => {
+        if (!formData.inventoryId) {
+            setPriceSuggestion(null);
+            return;
+        }
+        getPriceSuggestion(String(formData.inventoryId))
+            .then((res) => {
+                if (res?.success && res?.data?.priceBands) setPriceSuggestion(res.data);
+            })
+            .catch(() => setPriceSuggestion(null));
+    }, [formData.inventoryId]);
 
 
     useEffect(() => {
@@ -518,31 +510,22 @@ export default function AddDealScreen() {
     // Remove blocking spinner for "Instant Open" experience
 
     return (
-        <View style={styles.container}>
-            {/* Header */}
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/deals")} style={styles.backBtn}>
-                    <Ionicons name="arrow-back" size={24} color="#1E293B" />
-                </TouchableOpacity>
-                <Text style={styles.headerTitle}>{id ? "Edit Deal" : "New Deal"}</Text>
-                <TouchableOpacity onPress={handleSave} disabled={isSaving}>
-                    {isSaving ? <ActivityIndicator size="small" color="#1E3A8A" /> : <Text style={styles.saveBtn}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title={id ? "Edit Deal" : "New Deal"}
+                subtitle={`Step ${step + 1} of ${FORM_STEPS.length} • ${FORM_STEPS[step]}`}
+                badgeLabel={id ? "Edit" : "New"}
+                badgeColor={id ? "#D97706" : "#2563EB"}
+                onBack={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/deals"))}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionLoading={isSaving}
+            />
 
             {/* Steps */}
-            <View style={styles.stepsRow}>
-                {FORM_STEPS.map((s, i) => (
-                    <View key={s} style={styles.stepItem}>
-                        <View style={[styles.stepCircle, step >= i && styles.stepCircleActive]}>
-                            <Text style={[styles.stepNumber, step >= i && styles.stepNumberActive]}>{i + 1}</Text>
-                        </View>
-                        <Text style={[styles.stepLabel, step === i && styles.stepLabelActive]}>{s}</Text>
-                    </View>
-                ))}
-            </View>
+            <FormStepBar steps={FORM_STEPS} currentStep={step} onStepPress={(i) => setStep(i)} />
 
-            <ScrollView contentContainerStyle={styles.scroll}>
+            <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: 110 }]}>
                 {step === 0 && (
                     <View>
                         <SectionTitle title="Intent" icon="🎯" />
@@ -655,6 +638,26 @@ export default function AddDealScreen() {
                                 <Text style={[styles.intentText, formData.pricingMode === 'Rate' && styles.intentTextActive]}>Per Unit Rate</Text>
                             </TouchableOpacity>
                         </View>
+
+                        {priceSuggestion?.priceBands ? (
+                            <View style={{ backgroundColor: '#ECFDF5', padding: 12, borderRadius: 12, marginBottom: 14, borderWidth: 1, borderColor: '#A7F3D0' }}>
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#065F46' }}>AI Benchmark Price Suggestion</Text>
+                                    {priceSuggestion.priceBands.recommended ? (
+                                        <TouchableOpacity
+                                            onPress={() => handlePriceChange('quotePrice', String(Math.round(priceSuggestion.priceBands.recommended)))}
+                                            style={{ backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}
+                                        >
+                                            <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>Apply</Text>
+                                        </TouchableOpacity>
+                                    ) : null}
+                                </View>
+                                <Text style={{ fontSize: 12, color: '#047857', marginTop: 4, fontWeight: '600' }}>
+                                    Range: ₹{Number(priceSuggestion.priceBands.min || 0).toLocaleString('en-IN')} – ₹{Number(priceSuggestion.priceBands.max || 0).toLocaleString('en-IN')}
+                                    {priceSuggestion.priceBands.recommended ? ` • Recommended: ₹${Number(priceSuggestion.priceBands.recommended).toLocaleString('en-IN')}` : ''}
+                                </Text>
+                            </View>
+                        ) : null}
 
                         <FormLabel label={`Expected Price ${formData.pricingMode === 'Rate' ? '(Rate)' : '(Total)'}`} />
                         <TextInput
@@ -936,70 +939,68 @@ export default function AddDealScreen() {
             />
 
             {/* Footer Navigation */}
-            <View style={styles.footer}>
-                {step > 0 ? (
-                    <TouchableOpacity style={styles.navBtn} onPress={() => setStep(step - 1)}>
-                        <Text style={styles.navBtnText}>Previous</Text>
-                    </TouchableOpacity>
-                ) : <View style={{ flex: 1 }} />}
-
-                {step < FORM_STEPS.length - 1 ? (
-                    <TouchableOpacity style={[styles.navBtn, styles.navBtnPrimary]} onPress={() => setStep(step + 1)}>
-                        <Text style={styles.navBtnTextPrimary}>Next Step</Text>
-                    </TouchableOpacity>
-                ) : (
-                    <TouchableOpacity style={[styles.navBtn, styles.navBtnPrimary, { backgroundColor: "#10B981" }]} onPress={handleSave}>
-                        <Text style={styles.navBtnTextPrimary}>Finish & Save</Text>
-                    </TouchableOpacity>
-                )}
-            </View>
+            {step < FORM_STEPS.length - 1 ? (
+                <FormStickyFooter
+                    primaryLabel="Next Step"
+                    onPrimaryPress={() => setStep(step + 1)}
+                    primaryIcon="arrow-forward"
+                    secondaryLabel={step > 0 ? "Previous" : undefined}
+                    onSecondaryPress={step > 0 ? () => setStep(step - 1) : undefined}
+                />
+            ) : (
+                <FormStickyFooter
+                    primaryLabel="Finish & Save"
+                    onPrimaryPress={handleSave}
+                    primaryLoading={isSaving}
+                    primaryDisabled={isSaving}
+                    primaryIcon="checkmark-circle"
+                    secondaryLabel="Previous"
+                    onSecondaryPress={() => setStep(step - 1)}
+                />
+            )}
         </View>
     );
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: "#fff" },
+    container: { flex: 1, backgroundColor: "#F8FAFC" },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
-    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, paddingTop: 56, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: "#F1F5F9" },
-    backBtn: { padding: 4 },
-    headerTitle: { fontSize: 18, fontWeight: "800", color: "#1E293B" },
-    saveBtn: { fontSize: 16, fontWeight: "700", color: "#1E3A8A" },
-    stepsRow: { flexDirection: "row", justifyContent: "space-around", paddingVertical: 16, backgroundColor: "#F8FAFC" },
+    stepsRow: { flexDirection: "row", justifyContent: "space-around", paddingVertical: 14, borderBottomWidth: 1 },
     stepItem: { alignItems: "center", flex: 1 },
     stepCircle: { width: 28, height: 28, borderRadius: 14, backgroundColor: "#E2E8F0", justifyContent: "center", alignItems: "center", marginBottom: 4 },
-    stepCircleActive: { backgroundColor: "#1E3A8A" },
+    stepCircleActive: { backgroundColor: "#2563EB" },
     stepNumber: { fontSize: 12, fontWeight: "800", color: "#64748B" },
     stepNumberActive: { color: "#fff" },
-    stepLabel: { fontSize: 10, fontWeight: "600", color: "#94A3B8" },
-    stepLabelActive: { color: "#1E3A8A", fontWeight: "800" },
-    scroll: { padding: 20 },
+    stepLabel: { fontSize: 10.5, fontWeight: "600", color: "#94A3B8" },
+    stepLabelActive: { color: "#2563EB", fontWeight: "800" },
+    scroll: { padding: 18 },
     labelContainer: { flexDirection: "row", marginBottom: 6, marginTop: 12 },
-    label: { fontSize: 13, fontWeight: "700", color: "#475569" },
+    label: { fontSize: 12.5, fontWeight: "700", color: "#475569" },
     required: { color: "#EF4444", marginLeft: 2 },
-    input: { backgroundColor: "#F8FAFC", borderWidth: 1, borderColor: "#E2E8F0", borderRadius: 12, padding: 12, fontSize: 15, color: "#1E293B" },
+    input: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E2E8F0", borderRadius: 12, padding: 12, fontSize: 15, color: "#0F172A" },
     row: { flexDirection: "row" },
-    sectionTitleRow: { flexDirection: "row", alignItems: "center", marginBottom: 16, marginTop: 8 },
-    sectionIcon: { fontSize: 20, marginRight: 8 },
-    sectionTitle: { fontSize: 14, fontWeight: "800", color: "#1E3A8A", textTransform: "uppercase", letterSpacing: 0.5 },
-    toggleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginVertical: 12, padding: 12, backgroundColor: "#F8FAFC", borderRadius: 12 },
+    sectionTitleRow: { flexDirection: "row", alignItems: "center", marginBottom: 14, marginTop: 8 },
+    sectionIcon: { fontSize: 18, marginRight: 8 },
+    sectionTitle: { fontSize: 14, fontWeight: "800", color: "#0B1E3D", textTransform: "uppercase", letterSpacing: 0.4 },
+    toggleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginVertical: 12, padding: 12, backgroundColor: "#FFFFFF", borderRadius: 12, borderWidth: 1, borderColor: "#E2E8F0" },
     toggleLabel: { fontSize: 14, fontWeight: "600", color: "#475569" },
     chipRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
-    chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, backgroundColor: "#F1F5F9", borderWidth: 1, borderColor: "#E2E8F0" },
-    chipActive: { backgroundColor: "#EEF2FF", borderColor: "#6366F1" },
-    chipText: { fontSize: 11, fontWeight: "700", color: "#64748B" },
-    chipTextActive: { color: "#6366F1" },
-    footer: { flexDirection: "row", padding: 20, borderTopWidth: 1, borderTopColor: "#F1F5F9", gap: 12 },
+    chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E2E8F0" },
+    chipActive: { backgroundColor: "#0B1E3D", borderColor: "#0B1E3D" },
+    chipText: { fontSize: 12, fontWeight: "700", color: "#64748B" },
+    chipTextActive: { color: "#FFFFFF" },
+    footer: { flexDirection: "row", padding: 16, borderTopWidth: 1, gap: 12 },
     navBtn: { flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "#F1F5F9" },
-    navBtnPrimary: { backgroundColor: "#1E3A8A" },
-    navBtnText: { fontSize: 15, fontWeight: "700", color: "#64748B" },
+    navBtnPrimary: { backgroundColor: "#0B1E3D" },
+    navBtnText: { fontSize: 15, fontWeight: "700", color: "#475569" },
     navBtnTextPrimary: { fontSize: 15, fontWeight: "700", color: "#fff" },
-    intentRow: { flexDirection: "row", backgroundColor: "#F1F5F9", borderRadius: 12, padding: 4, marginBottom: 20 },
-    intentBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 10 },
-    intentBtnActive: { backgroundColor: "#fff", shadowColor: "#000", shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.1, shadowRadius: 2, elevation: 2 },
-    intentText: { fontSize: 14, fontWeight: "600", color: "#64748B" },
-    intentTextActive: { color: "#1E3A8A", fontWeight: "700" },
-    pickerContainer: { backgroundColor: "#F8FAFC", borderWidth: 1, borderColor: "#E2E8F0", borderRadius: 12, height: 48, justifyContent: 'center' },
-    nativeSelect: { paddingHorizontal: 12, fontSize: 15, color: "#1E293B" },
+    intentRow: { flexDirection: "row", backgroundColor: "#E2E8F0", borderRadius: 12, padding: 4, marginBottom: 18 },
+    intentBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 9 },
+    intentBtnActive: { backgroundColor: "#0B1E3D" },
+    intentText: { fontSize: 14, fontWeight: "600", color: "#475569" },
+    intentTextActive: { color: "#FFFFFF", fontWeight: "700" },
+    pickerContainer: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#E2E8F0", borderRadius: 12, height: 48, justifyContent: 'center' },
+    nativeSelect: { paddingHorizontal: 12, fontSize: 15, color: "#0F172A" },
     modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: 'flex-end' },
     modalContent: { backgroundColor: "#fff", borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '80%', padding: 20 },
     modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },

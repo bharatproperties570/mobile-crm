@@ -21,9 +21,14 @@ jest.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
 
-jest.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+jest.mock('react-native-safe-area-context', () => {
+  const ReactLib = require('react');
+  const { View } = require('react-native');
+  return {
+    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    SafeAreaView: ({ children, style }: any) => ReactLib.createElement(View, { style }, children),
+  };
+});
 
 jest.mock('react-native-gesture-handler', () => {
   const ReactLib = require('react');
@@ -153,5 +158,45 @@ describe('ContactsScreen PII Logging & Action Integrity (M16-R2.24 WP1)', () => 
     expect(serializedLogs).not.toContain('whatsapp://send');
     expect(serializedLogs).not.toContain('sms:');
     expect(serializedLogs).not.toContain('mailto:');
+  });
+
+  it('renders contact without phone or email without emitting text-node warnings inside View', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    (getContacts as jest.Mock).mockResolvedValueOnce({
+      records: [{ _id: 'contact-empty', name: 'Rohan', surname: 'Verma', phones: [], emails: [], stage: 'new' }],
+      total: 1,
+    });
+
+    const { getByText } = render(<ContactsScreen />);
+
+    await waitFor(() => {
+      expect(getByText('Rohan Verma')).toBeTruthy();
+    });
+
+    const errors = errorSpy.mock.calls.flat().map(String).join(' ');
+    expect(errors).not.toContain('Unexpected text node');
+  });
+
+  it('opens Contact Actions hub and Sort Contacts panel with Lead Details styling', async () => {
+    const { getByText, getByLabelText, queryByText } = render(<ContactsScreen />);
+
+    await waitFor(() => expect(getByText('Priya Sharma')).toBeTruthy());
+
+    fireEvent.press(getByLabelText('Actions for Priya Sharma'));
+    expect(getByText('Professional Contact')).toBeTruthy();
+    expect(getByText('Edit')).toBeTruthy();
+    expect(getByText('Document')).toBeTruthy();
+    expect(getByText('Sequence')).toBeTruthy();
+    expect(getByText('Assign')).toBeTruthy();
+    expect(getByText('Lead')).toBeTruthy();
+    expect(getByText('Activity')).toBeTruthy();
+    expect(getByText('Outcome')).toBeTruthy();
+
+    fireEvent.press(getByLabelText('Close contact actions'));
+    await waitFor(() => expect(queryByText('Professional Contact')).toBeNull());
+
+    fireEvent.press(getByLabelText('Sort contacts'));
+    expect(getByText('Sort Contacts')).toBeTruthy();
+    expect(getByText('Order relationships by date or name')).toBeTruthy();
   });
 });

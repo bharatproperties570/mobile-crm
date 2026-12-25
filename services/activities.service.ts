@@ -206,6 +206,8 @@ export const sendReply = async (data: {
     channel: string,
     entityId?: string,
     entityType?: string,
+    integrationId?: string,
+    fromPhoneNumberId?: string,
     idempotencyKey?: string,
     attachment?: {
         type: 'image' | 'video' | 'audio' | 'document' | 'location',
@@ -220,5 +222,41 @@ export const sendReply = async (data: {
     const res = config
         ? await api.post("/activities/messaging/reply", payload, config)
         : await api.post("/activities/messaging/reply", payload);
+    return res.data;
+};
+
+export const completeActivityWithForm = async (id: string, data: {
+    outcome: string;
+    outcomeReason?: string;
+    completionNotes?: string;
+    stageFormData?: Record<string, any>;
+}) => {
+    const res = await api.post(`/activities/${id}/complete-with-form`, data);
+    return res.data;
+};
+
+export const getSiteVisitJourneyLink = async (id: string, rotate = false) => {
+    const endpoint = rotate ? `/site-visits/${id}/journey-link/rotate` : `/site-visits/${id}/journey-link`;
+    const res = await api.post(endpoint, rotate ? { reason: "Rotated from Mobile CRM" } : {});
+    return res.data;
+};
+
+export const resendSiteVisitJourney = async (id: string) => {
+    const res = await api.post(`/site-visits/${id}/resend-journey`);
+    return res.data;
+};
+
+export const rescheduleSiteVisit = async (id: string, data: { dueDate: string; dueTime?: string; reason?: string }) => {
+    const res = await api.post(`/site-visits/${id}/reschedule`, data);
+    return res.data;
+};
+
+export const cancelSiteVisit = async (id: string, data?: { reason?: string }) => {
+    const res = await api.post(`/site-visits/${id}/cancel`, data || {});
+    return res.data;
+};
+
+export const completeSiteVisit = async (id: string, data?: Record<string, any>) => {
+    const res = await api.post(`/site-visits/${id}/complete`, data || {});
     return res.data;
 };

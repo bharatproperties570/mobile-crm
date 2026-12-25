@@ -1,9 +1,10 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     TextInput, Modal, Alert, KeyboardAvoidingView, Platform,
-    ActivityIndicator
+    ActivityIndicator, StatusBar, Pressable
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
@@ -11,13 +12,34 @@ import { useTheme } from "@/context/ThemeContext";
 import { splitIntakeMessage, parseDealContent, ParsedDeal, ParserConfig } from "@/utils/dealParser";
 import { parseWhatsAppZip } from "@/utils/importParsers";
 import { parsingService, ParsingRule } from "@/services/parsing.service";
-import IntakeItemCard from "@/components/IntakeItemCard";
+import IntakeItemCard, { IntakeCardMeta } from "@/components/IntakeItemCard";
+import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 
 export default function IntakeScreen() {
     const router = useRouter();
-    const { theme } = useTheme();
+    const { theme, isDarkMode } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const pageBg = isDark ? theme.background : '#F8FAFC';
+    const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
+    const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+    const primaryText = isDark ? (theme.text || '#FFFFFF') : '#0F172A';
+    const secondaryText = isDark ? (theme.textSecondary || '#CBD5E1') : (theme.textSecondary || '#475569');
+    const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textLight || theme.textMuted || '#64748B');
+    const inputBg = isDark ? (theme.inputBg || '#282828') : '#F8FAFC';
+    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
     const [pastedText, setPastedText] = useState('');
+    const [urlInput, setUrlInput] = useState('');
+    const [modalMode, setModalMode] = useState<'text' | 'url'>('text');
     const [parsedItems, setParsedItems] = useState<ParsedDeal[]>([]);
+    const [itemMetas, setItemMetas] = useState<Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }>>({});
+    const [queueFilter, setQueueFilter] = useState<'all' | 'new' | 'review' | 'verified' | 'duplicates'>('all');
+    const [inspectIdx, setInspectIdx] = useState<number | null>(null);
+    const [waDraft, setWaDraft] = useState('');
+    const [waTargets, setWaTargets] = useState<Array<{ phone: string; label?: string; type?: string }>>([]);
+    const [selectedWaPhone, setSelectedWaPhone] = useState('');
+    const [waProvider, setWaProvider] = useState<'BAILEYS' | 'META'>('BAILEYS');
+    const [waLoading, setWaLoading] = useState(false);
+    const [waStatusData, setWaStatusData] = useState<any>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isProcessing, setIsProcessing] = useState(false);
     const [parserConfig, setParserConfig] = useState<ParserConfig | undefined>(undefined);
@@ -25,10 +47,49 @@ export default function IntakeScreen() {
     const DEFAULT_CITIES = ['Chandigarh', 'Mohali', 'Zirakpur', 'Panchkula', 'Kharar', 'New Chandigarh', 'Derabassi'];
     const DEFAULT_LOCATIONS = ['Sector', 'Aerocity', 'IT City', 'Eco City', 'JLPL', 'TDP', 'Bestech', 'Homeland', 'Marbella', 'Green Lotus', 'Escon Arena'];
 
-    // Fetch dynamic rules on mount
+    // Fetch dynamic rules & persisted intakes on mount
     useEffect(() => {
         loadRules();
+        loadSavedIntakes();
     }, []);
+
+    const loadSavedIntakes = async (forceRefresh = false) => {
+        if (typeof parsingService.getIntakes !== 'function') return;
+        try {
+            const res = await parsingService.getIntakes(50).catch(() => null);
+            const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+            if (list.length > 0) {
+                const nextMetas: Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }> = {};
+                const mapped: ParsedDeal[] = [];
+                list.forEach((doc: any) => {
+                    const raw = doc?.raw_source_data?.text || doc?.description || doc?.contentSnippet || '';
+                    const parsed: ParsedDeal | null = doc?.meta?.parsedData
+                        ? doc.meta.parsedData
+                        : (raw && typeof raw === 'string' ? parseDealContent(raw, parserConfig) : null);
+                    if (parsed) {
+                        const i = mapped.length;
+                        mapped.push(parsed);
+                        nextMetas[i] = {
+                            _id: doc._id,
+                            status: doc.status,
+                            source_type: doc.source_type,
+                            verification_status: doc.verification_status,
+                            duplicateCount: doc.duplicate_intelligence?.totalDuplicates || doc.duplicateCount || 0,
+                            groupName: doc.raw_source_data?.groupName || doc.source,
+                            rawText: raw,
+                            wa_verification: doc.wa_verification,
+                        };
+                    }
+                });
+                if (mapped.length > 0) {
+                    setParsedItems((prev) => (forceRefresh || prev.length === 0 ? mapped : prev));
+                    setItemMetas((prev) => (forceRefresh || Object.keys(prev).length === 0 ? nextMetas : prev));
+                }
+            }
+        } catch {
+            // Non-blocking initial load
+        }
+    };
 
     const loadRules = async () => {
         try {
@@ -88,8 +149,19 @@ export default function IntakeScreen() {
             if (res.success) {
                 // Favor backend parsing results for 100% rule alignment
                 const backendParsed = res.data?.meta?.parsedData;
+                const docMeta: IntakeCardMeta & { rawText?: string } = {
+                    _id: res.data?._id,
+                    status: res.data?.status,
+                    verification_status: res.data?.verification_status,
+                    rawText: pastedText,
+                };
                 if (backendParsed) {
                     setParsedItems(prev => [backendParsed, ...prev]);
+                    setItemMetas(prev => {
+                        const shifted: any = { 0: docMeta };
+                        Object.entries(prev).forEach(([k, v]) => { shifted[Number(k) + 1] = v; });
+                        return shifted;
+                    });
                 } else {
                     // Fallback to local if meta is missing
                     const segments = splitIntakeMessage(pastedText);
@@ -109,6 +181,114 @@ export default function IntakeScreen() {
             setIsProcessing(false);
         }
     }, [pastedText, parserConfig]);
+
+    const handleParseUrl = async () => {
+        if (!urlInput.trim()) {
+            Alert.alert("URL Required", "Paste a property listing URL (e.g. 99acres, Magicbricks) first.");
+            return;
+        }
+        if (typeof parsingService.processURL !== 'function') return;
+        setIsProcessing(true);
+        try {
+            const res = await parsingService.processURL(urlInput.trim());
+            const parsed = res?.data?.meta?.parsedData || (res?.data?.raw_source_data?.text ? parseDealContent(res.data.raw_source_data.text, parserConfig) : null);
+            if (parsed) {
+                setParsedItems(prev => [parsed, ...prev]);
+                setItemMetas(prev => {
+                    const shifted: any = { 0: { _id: res?.data?._id, status: res?.data?.status, verification_status: res?.data?.verification_status, rawText: urlInput.trim() } };
+                    Object.entries(prev).forEach(([k, v]) => { shifted[Number(k) + 1] = v; });
+                    return shifted;
+                });
+                setUrlInput('');
+                setIsModalOpen(false);
+                Alert.alert("URL Extracted", "Property listing parsed and added to Intake queue.");
+            } else {
+                Alert.alert("No Deal Found", res?.message || "Could not extract structured deal data from URL.");
+            }
+        } catch (err: any) {
+            Alert.alert("URL Parse Error", err?.response?.data?.message || err?.message || "Failed to fetch URL.");
+        } finally {
+            setIsProcessing(false);
+        }
+    };
+
+    const handleScanGroups = async () => {
+        if (typeof parsingService.scanGroupsNow !== 'function') return;
+        setIsProcessing(true);
+        try {
+            const res = await parsingService.scanGroupsNow();
+            Alert.alert("Group Scan Triggered", res?.message || "WhatsApp groups queued for fresh scan.");
+            await loadSavedIntakes(true);
+        } catch (err: any) {
+            Alert.alert("Scan Failed", err?.response?.data?.message || "Could not scan WhatsApp groups.");
+        } finally {
+            setIsProcessing(false);
+        }
+    };
+
+    const openInspector = async (idx: number) => {
+        setInspectIdx(idx);
+        const meta = itemMetas[idx];
+        const item = parsedItems[idx];
+        setWaDraft('');
+        setWaTargets(item?.contacts?.map(c => ({ phone: c.mobile, label: c.name || 'Contact', type: 'extracted' })) || []);
+        setSelectedWaPhone(item?.contacts?.[0]?.mobile || '');
+        setWaStatusData(meta?.wa_verification || null);
+
+        if (meta?._id && typeof parsingService.previewWAVerification === 'function') {
+            setWaLoading(true);
+            try {
+                const [prevRes, statRes] = await Promise.all([
+                    parsingService.previewWAVerification(meta._id).catch(() => null),
+                    parsingService.getWAVerificationStatus(meta._id).catch(() => null),
+                ]);
+                if (prevRes?.draftMessage) setWaDraft(prevRes.draftMessage);
+                if (Array.isArray(prevRes?.targetPhones) && prevRes.targetPhones.length > 0) {
+                    setWaTargets(prevRes.targetPhones);
+                    setSelectedWaPhone(prevRes.targetPhones[0]?.phone || prevRes.targetPhones[0] || '');
+                }
+                if (statRes?.wa_verification) setWaStatusData(statRes.wa_verification);
+            } finally {
+                setWaLoading(false);
+            }
+        }
+    };
+
+    const handleSendWAVerification = async () => {
+        if (inspectIdx === null) return;
+        const meta = itemMetas[inspectIdx];
+        if (!meta?._id) {
+            Alert.alert("Sync Required", "Save this intake item on server before triggering WhatsApp Verification.");
+            return;
+        }
+        if (!selectedWaPhone || !waDraft.trim()) {
+            Alert.alert("Missing Details", "Select a target phone and verification message.");
+            return;
+        }
+        setWaLoading(true);
+        try {
+            const res = await parsingService.sendWAVerification(meta._id, {
+                targetPhone: selectedWaPhone,
+                message: waDraft.trim(),
+                provider: waProvider,
+            });
+            Alert.alert("Verification Sent", res?.message || "WhatsApp verification inquiry dispatched.");
+            const statRes = await parsingService.getWAVerificationStatus(meta._id).catch(() => null);
+            if (statRes?.wa_verification) setWaStatusData(statRes.wa_verification);
+        } catch (err: any) {
+            Alert.alert("Send Failed", err?.response?.data?.message || "Could not dispatch verification inquiry.");
+        } finally {
+            setWaLoading(false);
+        }
+    };
+
+    const handleDeleteIntakeItem = async (idx: number) => {
+        const meta = itemMetas[idx];
+        if (meta?._id && typeof parsingService.deleteIntake === 'function') {
+            parsingService.deleteIntake(meta._id).catch(() => {});
+        }
+        setParsedItems(prev => prev.filter((_, i) => i !== idx));
+    };
 
     const handleScanPhoto = async () => {
         try {
@@ -224,9 +404,33 @@ export default function IntakeScreen() {
 
     const handleClear = () => {
         setParsedItems([]);
+        setItemMetas({});
     };
 
-    const processIntake = (item: ParsedDeal) => {
+    const filteredIndexedItems = useMemo(() => {
+        return parsedItems
+            .map((item, idx) => ({ item, idx, meta: itemMetas[idx] }))
+            .filter(({ meta }) => {
+                if (queueFilter === 'all') return true;
+                if (queueFilter === 'new') return !meta?.status || meta.status === 'New' || meta.status === 'Queued';
+                if (queueFilter === 'review') return meta?.verification_status === 'needs_review' || meta?.status === 'Needs Review';
+                if (queueFilter === 'verified') return meta?.verification_status === 'verified' || meta?.status === 'Verified';
+                if (queueFilter === 'duplicates') return (meta?.duplicateCount || 0) > 0;
+                return true;
+            });
+    }, [parsedItems, itemMetas, queueFilter]);
+
+    const processIntake = (item: ParsedDeal, idx?: number) => {
+        const meta = idx !== undefined ? itemMetas[idx] : undefined;
+        if (meta?._id) {
+            if (typeof parsingService.claimIntake === 'function') {
+                parsingService.claimIntake(meta._id).catch(() => {});
+            }
+            if (typeof parsingService.updateIntakeStatus === 'function') {
+                parsingService.updateIntakeStatus(meta._id, 'Processed').catch(() => {});
+            }
+        }
+
         const params = new URLSearchParams();
         params.append('prefill', 'true');
         if (item.location !== 'Unspecified') params.append('location', item.location);
@@ -247,54 +451,145 @@ export default function IntakeScreen() {
     };
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.background }]}>
-            {/* Header Area */}
-            <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-                <View>
-                    <Text style={[styles.headerTitle, { color: theme.text }]}>Deal Intake</Text>
-                    <Text style={[styles.headerSub, { color: theme.textLight }]}>AI-powered automated parsing engine</Text>
-                </View>
-                <View style={styles.headerActions}>
-                    <TouchableOpacity onPress={handleScanPhoto} style={[styles.actionBtn, { borderColor: theme.border }]}>
-                        <Ionicons name="camera-outline" size={22} color={theme.primary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={handleImportFile} style={[styles.actionBtn, { borderColor: theme.border }]}>
-                        <Ionicons name="document-text-outline" size={22} color={theme.primary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => setIsModalOpen(true)} style={[styles.addBtn, { backgroundColor: theme.primary }]}>
-                        <Ionicons name="add" size={24} color="#fff" />
-                    </TouchableOpacity>
-                </View>
+        <View style={[styles.container, { backgroundColor: pageBg }]}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
 
+            {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
+
+                    <View style={styles.header}>
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.headerTitle}>Deal Intake</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={styles.whiteCountBadgeText}>{parsedItems.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.headerSub}>AI-powered automated parsing engine</Text>
+                        </View>
+
+                        <View style={styles.headerActions}>
+                            <TouchableOpacity
+                                onPress={handleScanGroups}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Scan WhatsApp groups"
+                            >
+                                <Ionicons name="logo-whatsapp" size={18} color="#4ADE80" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={handleScanPhoto}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Scan photo"
+                            >
+                                <Ionicons name="camera-outline" size={20} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={handleImportFile}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Import file"
+                            >
+                                <Ionicons name="document-text-outline" size={20} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => setIsModalOpen(true)}
+                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Paste raw deal"
+                            >
+                                <Ionicons name="add" size={22} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </SafeAreaView>
             </View>
+
+            {/* Queue Filter Pills */}
+            {parsedItems.length > 0 && (
+                <View style={{ backgroundColor: cardBg, borderBottomWidth: 1, borderBottomColor: cardBorder, paddingVertical: 8 }}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 8 }}>
+                        {[
+                            { id: 'all', label: 'All' },
+                            { id: 'new', label: 'New' },
+                            { id: 'review', label: 'Needs Review' },
+                            { id: 'verified', label: 'Verified' },
+                            { id: 'duplicates', label: 'Duplicates' },
+                        ].map((f: any) => {
+                            const active = queueFilter === f.id;
+                            return (
+                                <TouchableOpacity
+                                    key={f.id}
+                                    onPress={() => setQueueFilter(f.id)}
+                                    style={{
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 6,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        backgroundColor: active ? '#2563EB' : inputBg,
+                                        borderColor: active ? '#2563EB' : cardBorder,
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : secondaryText }}>{f.label}</Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </ScrollView>
+                </View>
+            )}
 
             {/* List Content */}
             <ScrollView contentContainerStyle={styles.scrollContent}>
                 {isProcessing && (
-                    <View style={styles.processingBar}>
-                        <ActivityIndicator size="small" color={theme.primary} />
-                        <Text style={[styles.processingText, { color: theme.textLight }]}>Analyzing content...</Text>
+                    <View
+                        style={[
+                            styles.processingBar,
+                            {
+                                backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF',
+                                borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE',
+                            },
+                        ]}
+                    >
+                        <ActivityIndicator size="small" color={accentBlue} />
+                        <Text style={[styles.processingText, { color: secondaryText }]}>Analyzing content...</Text>
                     </View>
                 )}
 
                 {parsedItems.length === 0 ? (
-                    <View style={styles.emptyState}>
-                        <View style={[styles.emptyIconBox, { backgroundColor: theme.primary + '10' }]}>
-                            <Ionicons name="scan-outline" size={48} color={theme.primary} />
+                    <View style={[styles.emptyState, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                        <View
+                            style={[
+                                styles.emptyIconBox,
+                                {
+                                    backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF',
+                                    borderColor: isDark ? 'rgba(96, 165, 250, 0.30)' : '#DBEAFE',
+                                },
+                            ]}
+                        >
+                            <Ionicons name="scan-outline" size={44} color={accentBlue} />
                         </View>
-                        <Text style={[styles.emptyTitle, { color: theme.text }]}>No Intakes Yet</Text>
-                        <Text style={[styles.emptySub, { color: theme.textLight }]}>
+                        <Text style={[styles.emptyTitle, { color: primaryText }]}>No Intakes Yet</Text>
+                        <Text style={[styles.emptySub, { color: mutedText }]}>
                             Import WhatsApp exports or paste messages to extract structured deals instantly.
                         </Text>
                         <View style={styles.emptyActionsRow}>
                             <TouchableOpacity
-                                style={[styles.emptyAction, { borderColor: theme.primary }]}
+                                style={[
+                                    styles.emptyAction,
+                                    {
+                                        borderColor: '#2563EB',
+                                        backgroundColor: isDark ? 'rgba(37, 99, 235, 0.14)' : '#EFF6FF',
+                                    },
+                                ]}
                                 onPress={() => setIsModalOpen(true)}
                             >
-                                <Text style={{ color: theme.primary, fontWeight: '700' }}>Paste Content</Text>
+                                <Text style={{ color: accentBlue, fontWeight: '700' }}>Paste Content</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
-                                style={[styles.emptyAction, { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                                style={[styles.emptyAction, { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
                                 onPress={handleImportFile}
                             >
                                 <Text style={{ color: '#fff', fontWeight: '700' }}>Import File</Text>
@@ -304,18 +599,30 @@ export default function IntakeScreen() {
                 ) : (
                     <>
                         <View style={styles.listHeader}>
-                            <Text style={[styles.listTitle, { color: theme.textLight }]}>
+                            <Text style={[styles.listTitle, { color: mutedText }]}>
                                 {parsedItems.length} ITEMS EXTRACTED
                             </Text>
-                            <TouchableOpacity onPress={handleClear}>
-                                <Text style={{ color: '#EF4444', fontSize: 12, fontWeight: '600' }}>Clear All</Text>
+                            <TouchableOpacity
+                                onPress={handleClear}
+                                style={[
+                                    styles.clearBtn,
+                                    {
+                                        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.16)' : '#FEF2F2',
+                                        borderColor: isDark ? 'rgba(248, 113, 113, 0.30)' : '#FECACA',
+                                    },
+                                ]}
+                            >
+                                <Text style={styles.clearBtnText}>Clear All</Text>
                             </TouchableOpacity>
                         </View>
-                        {parsedItems.map((item, idx) => (
+                        {filteredIndexedItems.map(({ item, idx, meta }) => (
                             <IntakeItemCard
-                                key={idx}
+                                key={meta?._id || idx}
                                 item={item}
-                                onProcess={() => processIntake(item)}
+                                meta={meta}
+                                onProcess={() => processIntake(item, idx)}
+                                onInspect={() => openInspector(idx)}
+                                onDelete={() => handleDeleteIntakeItem(idx)}
                             />
                         ))}
                     </>
@@ -328,39 +635,201 @@ export default function IntakeScreen() {
                     behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
                     style={styles.modalBg}
                 >
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>Paste Raw Deal</Text>
-                            <TouchableOpacity onPress={() => setIsModalOpen(false)}>
-                                <Ionicons name="close" size={24} color={theme.textLight} />
-                            </TouchableOpacity>
-                        </View>
-
-                        <TextInput
-                            style={[styles.textInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background }]}
-                            placeholder="Paste your WhatsApp message or deal text here..."
-                            placeholderTextColor={theme.textLight}
-                            multiline
-                            numberOfLines={10}
-                            textAlignVertical="top"
-                            value={pastedText}
-                            onChangeText={setPastedText}
-                            autoFocus
+                    <View
+                        style={[
+                            styles.modalContent,
+                            {
+                                backgroundColor: cardBg,
+                                borderColor: cardBorder,
+                                borderTopWidth: isDark ? 1 : 0,
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Paste Raw Deal"
+                            subtitle="Extract deals, unit details & contacts"
+                            accentColor="#2563EB"
+                            icon="flash"
+                            onClose={() => setIsModalOpen(false)}
+                            accessibilityLabel="Close paste modal"
                         />
 
-                        <TouchableOpacity
-                            style={[styles.parseBtn, { backgroundColor: theme.primary }]}
-                            onPress={handleParse}
-                        >
-                            <Ionicons name="flash" size={18} color="#fff" />
-                            <Text style={styles.parseBtnText}>Detect & Split Deals</Text>
-                        </TouchableOpacity>
+                        <View style={styles.modalBody}>
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                                <TouchableOpacity
+                                    onPress={() => setModalMode('text')}
+                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center', backgroundColor: modalMode === 'text' ? '#2563EB' : inputBg, borderWidth: 1, borderColor: modalMode === 'text' ? '#2563EB' : cardBorder }}
+                                >
+                                    <Text style={{ fontWeight: '800', fontSize: 12, color: modalMode === 'text' ? '#FFFFFF' : secondaryText }}>Paste Text</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    onPress={() => setModalMode('url')}
+                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center', backgroundColor: modalMode === 'url' ? '#2563EB' : inputBg, borderWidth: 1, borderColor: modalMode === 'url' ? '#2563EB' : cardBorder }}
+                                >
+                                    <Text style={{ fontWeight: '800', fontSize: 12, color: modalMode === 'url' ? '#FFFFFF' : secondaryText }}>Listing URL</Text>
+                                </TouchableOpacity>
+                            </View>
 
-                        <Text style={[styles.modalTip, { color: theme.textLight }]}>
-                            Smart Engine will automatically detect intent, location, unit numbers, and contacts.
-                        </Text>
+                            {modalMode === 'text' ? (
+                                <>
+                                    <TextInput
+                                        style={[
+                                            styles.textInput,
+                                            {
+                                                color: primaryText,
+                                                borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : '#CBD5E1',
+                                                backgroundColor: inputBg,
+                                            },
+                                        ]}
+                                        placeholder="Paste your WhatsApp message or deal text here..."
+                                        placeholderTextColor={mutedText}
+                                        multiline
+                                        numberOfLines={10}
+                                        textAlignVertical="top"
+                                        value={pastedText}
+                                        onChangeText={setPastedText}
+                                        autoFocus
+                                    />
+
+                                    <TouchableOpacity
+                                        style={[styles.parseBtn, { backgroundColor: '#2563EB' }]}
+                                        onPress={handleParse}
+                                    >
+                                        <Ionicons name="flash" size={18} color="#fff" />
+                                        <Text style={styles.parseBtnText}>Detect & Split Deals</Text>
+                                    </TouchableOpacity>
+                                </>
+                            ) : (
+                                <>
+                                    <TextInput
+                                        style={[
+                                            styles.textInput,
+                                            {
+                                                height: 54,
+                                                color: primaryText,
+                                                borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : '#CBD5E1',
+                                                backgroundColor: inputBg,
+                                            },
+                                        ]}
+                                        placeholder="https://www.99acres.com/... or Magicbricks URL"
+                                        placeholderTextColor={mutedText}
+                                        value={urlInput}
+                                        onChangeText={setUrlInput}
+                                        autoCapitalize="none"
+                                        keyboardType="url"
+                                    />
+                                    <TouchableOpacity
+                                        style={[styles.parseBtn, { backgroundColor: '#2563EB' }]}
+                                        onPress={handleParseUrl}
+                                    >
+                                        <Ionicons name="globe-outline" size={18} color="#fff" />
+                                        <Text style={styles.parseBtnText}>Fetch & Parse URL</Text>
+                                    </TouchableOpacity>
+                                </>
+                            )}
+
+                            <Text style={[styles.modalTip, { color: mutedText }]}>
+                                Smart Engine will automatically detect intent, location, unit numbers, and contacts.
+                            </Text>
+                        </View>
                     </View>
                 </KeyboardAvoidingView>
+            </Modal>
+
+            {/* Intake Detail & 1-Tap WhatsApp Broker Verification Modal */}
+            <Modal visible={inspectIdx !== null} animationType="slide" transparent onRequestClose={() => setInspectIdx(null)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setInspectIdx(null)}>
+                    <View style={[actionSheetStyles.sheetContainer, { backgroundColor: cardBg, borderColor: cardBorder, maxHeight: '88%' }]}>
+                        <ActionSheetHeader
+                            title="Intake Verification Desk"
+                            subtitle={inspectIdx !== null ? parsedItems[inspectIdx]?.location : ''}
+                            accentColor="#10B981"
+                            icon="logo-whatsapp"
+                            onClose={() => setInspectIdx(null)}
+                        />
+                        {inspectIdx !== null && parsedItems[inspectIdx] && (
+                            <ScrollView style={{ padding: 16 }}>
+                                {itemMetas[inspectIdx]?.rawText ? (
+                                    <View style={{ backgroundColor: inputBg, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: cardBorder, marginBottom: 12 }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '800', color: mutedText, marginBottom: 4 }}>ORIGINAL RAW MESSAGE</Text>
+                                        <Text style={{ fontSize: 13, color: primaryText, lineHeight: 19 }}>{itemMetas[inspectIdx].rawText}</Text>
+                                    </View>
+                                ) : null}
+
+                                <View style={{ backgroundColor: inputBg, borderRadius: 12, padding: 12, borderWidth: 1, borderColor: cardBorder, marginBottom: 12 }}>
+                                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#10B981', marginBottom: 6 }}>WHATSAPP BROKER VERIFICATION</Text>
+                                    {waStatusData?.status ? (
+                                        <Text style={{ fontSize: 12, color: accentBlue, fontWeight: '700', marginBottom: 8 }}>
+                                            Status: {String(waStatusData.status).toUpperCase()}
+                                        </Text>
+                                    ) : null}
+
+                                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                                        {waTargets.map((t: any, i: number) => {
+                                            const ph = t?.phone || t;
+                                            const active = selectedWaPhone === ph;
+                                            return (
+                                                <TouchableOpacity
+                                                    key={`${ph}_${i}`}
+                                                    onPress={() => setSelectedWaPhone(ph)}
+                                                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: active ? '#2563EB' : cardBg, borderWidth: 1, borderColor: active ? '#2563EB' : cardBorder }}
+                                                >
+                                                    <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFFFFF' : primaryText }}>
+                                                        {t?.label || 'Broker'}: {ph}
+                                                    </Text>
+                                                </TouchableOpacity>
+                                            );
+                                        })}
+                                    </View>
+
+                                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                                        {(['BAILEYS', 'META'] as const).map((prov) => (
+                                            <TouchableOpacity
+                                                key={prov}
+                                                onPress={() => setWaProvider(prov)}
+                                                style={{ flex: 1, paddingVertical: 6, borderRadius: 8, alignItems: 'center', backgroundColor: waProvider === prov ? '#10B981' : cardBg, borderWidth: 1, borderColor: waProvider === prov ? '#10B981' : cardBorder }}
+                                            >
+                                                <Text style={{ fontSize: 11, fontWeight: '800', color: waProvider === prov ? '#FFFFFF' : secondaryText }}>
+                                                    {prov === 'BAILEYS' ? 'WhatsApp Web' : 'Meta API'}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        ))}
+                                    </View>
+
+                                    <TextInput
+                                        style={[styles.textInput, { height: 90, color: primaryText, borderColor: cardBorder, backgroundColor: cardBg }]}
+                                        value={waDraft}
+                                        onChangeText={setWaDraft}
+                                        placeholder="AI Hinglish inquiry draft..."
+                                        placeholderTextColor={mutedText}
+                                        multiline
+                                    />
+
+                                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                                        <TouchableOpacity
+                                            onPress={handleSendWAVerification}
+                                            disabled={waLoading}
+                                            style={{ flex: 1, backgroundColor: '#10B981', paddingVertical: 12, borderRadius: 12, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 }}
+                                        >
+                                            {waLoading ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="logo-whatsapp" size={16} color="#FFFFFF" />}
+                                            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>Send WA Inquiry</Text>
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                            onPress={() => {
+                                                const idx = inspectIdx;
+                                                setInspectIdx(null);
+                                                processIntake(parsedItems[idx], idx);
+                                            }}
+                                            style={{ backgroundColor: '#2563EB', paddingVertical: 12, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }}
+                                        >
+                                            <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>Process</Text>
+                                        </TouchableOpacity>
+                                    </View>
+                                </View>
+                            </ScrollView>
+                        )}
+                    </View>
+                </Pressable>
             </Modal>
         </View>
     );
@@ -370,51 +839,75 @@ const styles = StyleSheet.create({
     container: {
         flex: 1,
     },
+    heroWrapper: {
+        zIndex: 10,
+    },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 16,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
     header: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        paddingHorizontal: 20,
-        paddingTop: 60,
-        paddingBottom: 20,
-        borderBottomWidth: 1,
+    },
+    headerTitleLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
     },
     headerTitle: {
-        fontSize: 24,
+        fontSize: 22,
         fontWeight: '800',
-        letterSpacing: -0.5,
+        color: '#FFFFFF',
+        letterSpacing: -0.3,
+    },
+    whiteCountBadge: {
+        backgroundColor: '#FFFFFF',
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 7,
+    },
+    whiteCountBadgeText: {
+        fontSize: 12,
+        fontWeight: '800',
+        color: '#0B1E3D',
     },
     headerSub: {
         fontSize: 12,
+        color: '#94A3B8',
+        fontWeight: '600',
         marginTop: 2,
     },
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
+        gap: 8,
     },
-    actionBtn: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        justifyContent: 'center',
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
         alignItems: 'center',
-        borderWidth: 1,
-    },
-    addBtn: {
-        width: 44,
-        height: 44,
-        borderRadius: 22,
         justifyContent: 'center',
-        alignItems: 'center',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
-        shadowRadius: 8,
-        elevation: 5,
     },
     scrollContent: {
-        padding: 20,
+        paddingHorizontal: 10,
+        paddingTop: 12,
         paddingBottom: 120, // Tab bar clearance
     },
     processingBar: {
@@ -422,8 +915,8 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 10,
-        backgroundColor: '#f3f4f6',
-        paddingVertical: 8,
+        borderWidth: 1,
+        paddingVertical: 10,
         borderRadius: 12,
         marginBottom: 16,
     },
@@ -434,26 +927,32 @@ const styles = StyleSheet.create({
     emptyState: {
         alignItems: 'center',
         justifyContent: 'center',
-        marginTop: 60,
+        marginTop: 24,
+        borderRadius: 16,
+        borderWidth: 1,
+        paddingVertical: 36,
+        paddingHorizontal: 20,
     },
     emptyIconBox: {
-        width: 100,
-        height: 100,
-        borderRadius: 50,
+        width: 92,
+        height: 92,
+        borderRadius: 24,
+        borderWidth: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        marginBottom: 20,
+        marginBottom: 18,
     },
     emptyTitle: {
-        fontSize: 20,
-        fontWeight: '700',
+        fontSize: 19,
+        fontWeight: '800',
         marginBottom: 8,
+        letterSpacing: -0.2,
     },
     emptySub: {
-        fontSize: 14,
+        fontSize: 13,
         textAlign: 'center',
-        lineHeight: 22,
-        paddingHorizontal: 30,
+        lineHeight: 20,
+        paddingHorizontal: 14,
         marginBottom: 24,
     },
     emptyActionsRow: {
@@ -461,66 +960,89 @@ const styles = StyleSheet.create({
         gap: 12,
     },
     emptyAction: {
-        paddingHorizontal: 20,
+        paddingHorizontal: 18,
         paddingVertical: 12,
         borderRadius: 12,
-        borderWidth: 2,
-        minWidth: 140,
+        borderWidth: 1.5,
+        minWidth: 136,
         alignItems: 'center',
     },
     listHeader: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        marginBottom: 16,
+        marginBottom: 12,
     },
     listTitle: {
         fontSize: 11,
         fontWeight: '800',
         letterSpacing: 1,
     },
+    clearBtn: {
+        paddingHorizontal: 10,
+        paddingVertical: 5,
+        borderRadius: 8,
+        borderWidth: 1,
+    },
+    clearBtnText: {
+        color: '#EF4444',
+        fontSize: 12,
+        fontWeight: '700',
+    },
     modalBg: {
         flex: 1,
-        backgroundColor: 'rgba(0,0,0,0.5)',
+        backgroundColor: 'rgba(11, 30, 61, 0.55)',
         justifyContent: 'flex-end',
     },
     modalContent: {
-        borderTopLeftRadius: 30,
-        borderTopRightRadius: 30,
-        padding: 24,
+        borderTopLeftRadius: 24,
+        borderTopRightRadius: 24,
+        overflow: 'hidden',
         minHeight: 450,
     },
     modalHeader: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        marginBottom: 20,
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 20,
+        paddingVertical: 16,
     },
     modalTitle: {
         fontSize: 18,
-        fontWeight: '700',
+        fontWeight: '800',
+        color: '#FFFFFF',
+    },
+    modalSubtitle: {
+        fontSize: 12,
+        fontWeight: '600',
+        color: '#94A3B8',
+        marginTop: 2,
+    },
+    modalBody: {
+        padding: 20,
     },
     textInput: {
         height: 200,
-        borderRadius: 16,
+        borderRadius: 14,
         borderWidth: 1,
         padding: 16,
-        fontSize: 16,
-        marginBottom: 20,
+        fontSize: 15,
+        marginBottom: 16,
     },
     parseBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: 16,
-        borderRadius: 16,
+        paddingVertical: 15,
+        borderRadius: 14,
         gap: 10,
-        marginBottom: 16,
+        marginBottom: 14,
     },
     parseBtnText: {
         color: '#fff',
-        fontSize: 16,
-        fontWeight: '700',
+        fontSize: 15,
+        fontWeight: '800',
     },
     modalTip: {
         fontSize: 12,

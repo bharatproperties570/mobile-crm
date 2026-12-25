@@ -7,11 +7,15 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 export default function AddOffer() {
-    const { theme, isDarkMode: isDark } = useTheme();
+    const ft = useFormTheme();
+    const { theme } = useTheme();
+    const isDark = ft.isDark;
     const router = useRouter();
     const { dealId } = useLocalSearchParams<{ dealId: string }>();
 
@@ -143,8 +147,8 @@ export default function AddOffer() {
 
     if (loading) {
         return (
-            <View style={[styles.loadingContainer, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.loadingContainer, { backgroundColor: ft.pageBg }]}>
+                <ActivityIndicator size="large" color={ft.accentBlueSolid} />
             </View>
         );
     }
@@ -152,54 +156,55 @@ export default function AddOffer() {
     const displayLeads = showAll ? allLeads : matchingLeads;
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Register Offer</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveText, { color: theme.primary }]}>SAVE</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Register Offer"
+                subtitle={deal?.projectName || "Deal Negotiation"}
+                badgeLabel="OFFER"
+                onBack={() => router.back()}
+                rightActionLabel="SAVE"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
                 {/* Visual Header */}
-                <View style={[styles.dealBranding, { backgroundColor: theme.card }]}>
-                    <View style={[styles.iconCircle, { backgroundColor: theme.primary + '15' }]}>
-                        <Ionicons name="briefcase-outline" size={24} color={theme.primary} />
+                <FormCard style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                    <View style={[styles.iconCircle, { backgroundColor: ft.accentSoft }]}>
+                        <Ionicons name="briefcase-outline" size={24} color={ft.accentBlue} />
                     </View>
                     <View style={{ flex: 1 }}>
-                        <Text style={[styles.dealName, { color: theme.text }]}>{deal?.unitNo || "Unit"} • {deal?.projectName || "Direct Deal"}</Text>
-                        <Text style={[styles.dealBudget, { color: theme.textSecondary }]}>Expectation: ₹{Number(deal?.price || 0).toLocaleString('en-IN')}</Text>
+                        <Text style={[styles.dealName, { color: ft.primaryText }]}>{deal?.unitNo || "Unit"} • {deal?.projectName || "Direct Deal"}</Text>
+                        <Text style={[styles.dealBudget, { color: ft.secondaryText }]}>Expectation: ₹{Number(deal?.price || 0).toLocaleString('en-IN')}</Text>
                     </View>
-                </View>
+                </FormCard>
 
                 {/* Lead Selection */}
                 <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>{showAll ? "SEARCH RESULTS" : "BEST MATCHES"}</Text>
+                    <Text style={[styles.sectionTitle, { color: ft.secondaryText }]}>{showAll ? "SEARCH RESULTS" : "BEST MATCHES"}</Text>
                     {!!(!showAll && matchingLeads.length > 0) && <Ionicons name="sparkles" size={14} color="#FBBF24" />}
                 </View>
 
                 {/* Unified Search Bar */}
-                <View style={[styles.searchBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <View style={[styles.searchBox, { backgroundColor: ft.cardBg, borderColor: ft.cardBorder }]}>
                     <TextInput
                         placeholder="Search another prospect..."
-                        placeholderTextColor={theme.textLight}
-                        style={[styles.searchInput, { color: theme.text }]}
+                        placeholderTextColor={ft.mutedText}
+                        style={[styles.searchInput, { color: ft.primaryText }]}
                         value={searchText}
                         onChangeText={setSearchText}
                         onSubmitEditing={handleSearchLeads}
                     />
                     <TouchableOpacity onPress={handleSearchLeads}>
-                        <Ionicons name="search" size={20} color={theme.primary} />
+                        <Ionicons name="search" size={20} color={ft.accentBlue} />
                     </TouchableOpacity>
                 </View>
 
                 <View style={styles.leadsGrid}>
                     {displayLeads.length === 0 && !formData.leadId ? (
-                        <View style={[styles.emptyBox, { borderColor: theme.border, borderStyle: 'dotted' }]}>
-                            <Text style={{ color: theme.textSecondary, textAlign: 'center' }}>
+                        <View style={[styles.emptyBox, { borderColor: ft.cardBorder, borderStyle: 'dotted' }]}>
+                            <Text style={{ color: ft.secondaryText, textAlign: 'center' }}>
                                 {showAll ? "No results found for search." : "No automatic matches found. Use search to find a prospect."}
                             </Text>
                         </View>
@@ -210,8 +215,8 @@ export default function AddOffer() {
                                     key={m._id}
                                     style={[
                                         styles.leadCard,
-                                        { backgroundColor: theme.card, borderColor: theme.border },
-                                        formData.leadId === m._id && { borderColor: theme.primary, backgroundColor: theme.primary + '05' }
+                                        { backgroundColor: ft.cardBg, borderColor: ft.cardBorder },
+                                        formData.leadId === m._id && { borderColor: ft.accentBlueSolid, backgroundColor: ft.accentSoft }
                                     ]}
                                     onPress={() => setFormData({ 
                                         ...formData, 
@@ -219,10 +224,10 @@ export default function AddOffer() {
                                         leadName: m.fullName || m.name || `${m.firstName || m.name} ${m.lastName || ""}` 
                                     })}
                                 >
-                                    <View style={[styles.avatar, { backgroundColor: theme.primary + '20' }]}>
-                                        <Text style={[styles.avatarText, { color: theme.primary }]}>{(m.firstName?.[0] || m.fullName?.[0] || m.name?.[0] || 'U').toUpperCase()}</Text>
+                                    <View style={[styles.avatar, { backgroundColor: ft.accentSoft }]}>
+                                        <Text style={[styles.avatarText, { color: ft.accentBlue }]}>{(m.firstName?.[0] || m.fullName?.[0] || m.name?.[0] || 'U').toUpperCase()}</Text>
                                     </View>
-                                    <Text style={[styles.leadLabel, { color: theme.text }]} numberOfLines={1}>
+                                    <Text style={[styles.leadLabel, { color: ft.primaryText }]} numberOfLines={1}>
                                          {m.fullName || `${m.firstName || ""} ${m.lastName || ""}`.trim() || m.name || "Lead"}
                                     </Text>
                                     <View style={[styles.scoreTag, { backgroundColor: m.score > 80 ? '#def7ec' : '#fef3c7' }]}>
@@ -234,7 +239,7 @@ export default function AddOffer() {
                     )}
                     
                     {!!formData.leadId && (
-                         <View style={[styles.selectedIndicator, { backgroundColor: theme.primary }]}>
+                         <View style={[styles.selectedIndicator, { backgroundColor: ft.accentBlueSolid }]}>
                              <Text style={styles.selectedIndicatorText}>Selected: {formData.leadName}</Text>
                              <TouchableOpacity onPress={() => setFormData({...formData, leadId: "", leadName: ""})}>
                                  <Ionicons name="close-circle" size={18} color="#fff" />
@@ -245,39 +250,39 @@ export default function AddOffer() {
 
                 {/* Financials */}
                 <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>FINANCIAL TERMS</Text>
-                    <Ionicons name="cash-outline" size={14} color={theme.textSecondary} />
+                    <Text style={[styles.sectionTitle, { color: ft.secondaryText }]}>FINANCIAL TERMS</Text>
+                    <Ionicons name="cash-outline" size={14} color={ft.secondaryText} />
                 </View>
 
                 <View style={styles.inputContainer}>
                     <View style={styles.inputBox}>
-                        <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>Buyer Offer (₹)</Text>
+                        <Text style={[styles.inputLabel, { color: ft.secondaryText }]}>Buyer Offer (₹)</Text>
                         <TextInput
-                            style={[styles.premiumInput, { color: theme.text, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F8FAFC' }]}
+                            style={[styles.premiumInput, { color: ft.primaryText, backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]}
                             value={formData.amount}
                             onChangeText={(v) => setFormData({ ...formData, amount: v })}
                             keyboardType="numeric"
                             placeholder="0.00"
-                            placeholderTextColor={theme.textLight}
+                            placeholderTextColor={ft.mutedText}
                         />
                     </View>
 
                     <View style={styles.inputBox}>
-                        <Text style={[styles.inputLabel, { color: theme.textSecondary }]}>Counter Expectation (₹)</Text>
+                        <Text style={[styles.inputLabel, { color: ft.secondaryText }]}>Counter Expectation (₹)</Text>
                         <TextInput
-                            style={[styles.premiumInput, { color: theme.text, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F8FAFC' }]}
+                            style={[styles.premiumInput, { color: ft.primaryText, backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]}
                             value={formData.counterAmount}
                             onChangeText={(v) => setFormData({ ...formData, counterAmount: v })}
                             keyboardType="numeric"
                             placeholder="Optional"
-                            placeholderTextColor={theme.textLight}
+                            placeholderTextColor={ft.mutedText}
                         />
                     </View>
                 </View>
 
                 {/* Status Selection */}
                 <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>OFFER DISPOSITION</Text>
+                    <Text style={[styles.sectionTitle, { color: ft.secondaryText }]}>OFFER DISPOSITION</Text>
                 </View>
                 <View style={styles.chipsRow}>
                     {["Active", "Pending", "Accepted", "Rejected"].map(s => (
@@ -286,39 +291,38 @@ export default function AddOffer() {
                             onPress={() => setFormData({ ...formData, status: s })}
                             style={[
                                 styles.chip, 
-                                { backgroundColor: theme.card, borderColor: theme.border },
-                                formData.status === s && { backgroundColor: theme.primary, borderColor: theme.primary }
+                                { backgroundColor: ft.cardBg, borderColor: ft.cardBorder },
+                                formData.status === s && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid }
                             ]}
                         >
-                            <Text style={[styles.chipText, { color: theme.textSecondary }, formData.status === s && { color: '#fff' }]}>{s}</Text>
+                            <Text style={[styles.chipText, { color: ft.secondaryText }, formData.status === s && { color: '#fff' }]}>{s}</Text>
                         </TouchableOpacity>
                     ))}
                 </View>
 
                 {/* Notes */}
                 <View style={styles.sectionHeader}>
-                    <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>NEGOTIATION NOTES</Text>
+                    <Text style={[styles.sectionTitle, { color: ft.secondaryText }]}>NEGOTIATION NOTES</Text>
                 </View>
                 <TextInput
-                    style={[styles.textArea, { backgroundColor: theme.card, color: theme.text, borderColor: theme.border }]}
+                    style={[styles.textArea, { backgroundColor: ft.cardBg, color: ft.primaryText, borderColor: ft.cardBorder }]}
                     value={formData.conditions}
                     onChangeText={(v) => setFormData({ ...formData, conditions: v })}
                     multiline
                     placeholder="Describe contingencies, payment terms, or reasons for counter..."
-                    placeholderTextColor={theme.textLight}
+                    placeholderTextColor={ft.mutedText}
                 />
 
-                <View style={{ height: 120 }} />
+                <View style={{ height: 40 }} />
             </ScrollView>
 
-            <TouchableOpacity 
-                style={[styles.footerBtn, { backgroundColor: theme.primary }]} 
-                onPress={handleSave}
-                disabled={saving || !formData.leadId}
-            >
-                {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.footerBtnText}>Confirm Negotiated Offer</Text>}
-            </TouchableOpacity>
-        </SafeAreaView>
+            <FormStickyFooter
+                primaryLabel="Confirm Negotiated Offer"
+                onPrimaryPress={handleSave}
+                primaryLoading={saving}
+                primaryDisabled={!formData.leadId}
+            />
+        </View>
     );
 }
 
@@ -329,42 +333,42 @@ const styles = StyleSheet.create({
     backBtn: { width: 40, height: 40, justifyContent: 'center' },
     headerTitle: { fontSize: 18, fontWeight: '900', letterSpacing: -0.5 },
     saveText: { fontSize: 14, fontWeight: '800' },
-    scrollContent: { padding: 20 },
+    scrollContent: { padding: 16 },
     
-    dealBranding: { padding: 16, borderRadius: 24, flexDirection: 'row', alignItems: 'center', gap: 15, marginBottom: 24 },
-    iconCircle: { width: 48, height: 48, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
-    dealName: { fontSize: 16, fontWeight: '800' },
+    dealBranding: { padding: 14, borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0', flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 18 },
+    iconCircle: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
+    dealName: { fontSize: 15, fontWeight: '800' },
     dealBudget: { fontSize: 12, fontWeight: '600', marginTop: 2 },
 
-    sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, marginTop: 15 },
-    sectionTitle: { fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+    sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, marginTop: 12 },
+    sectionTitle: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
 
-    searchBox: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, height: 48, borderRadius: 14, borderWidth: 1, marginBottom: 15 },
+    searchBox: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, height: 48, borderRadius: 12, borderWidth: 1, marginBottom: 14 },
     searchInput: { flex: 1, fontSize: 14, fontWeight: '600' },
 
-    leadsGrid: { marginBottom: 24 },
-    leadCard: { width: 100, padding: 12, borderRadius: 20, borderWidth: 1, alignItems: 'center', gap: 6 },
-    avatar: { width: 40, height: 40, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
-    avatarText: { fontSize: 16, fontWeight: '900' },
+    leadsGrid: { marginBottom: 20 },
+    leadCard: { width: 100, padding: 12, borderRadius: 16, borderWidth: 1, alignItems: 'center', gap: 6 },
+    avatar: { width: 38, height: 38, borderRadius: 19, justifyContent: 'center', alignItems: 'center' },
+    avatarText: { fontSize: 15, fontWeight: '900' },
     leadLabel: { fontSize: 12, fontWeight: '800', textAlign: 'center' },
     scoreTag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
     scoreText: { fontSize: 10, fontWeight: '900' },
-    emptyBox: { padding: 20, borderRadius: 20, borderWidth: 1 },
+    emptyBox: { padding: 18, borderRadius: 16, borderWidth: 1 },
     
     selectedIndicator: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 10, borderRadius: 12, marginTop: 10 },
     selectedIndicatorText: { color: '#fff', fontSize: 12, fontWeight: '700' },
 
-    inputContainer: { gap: 15, marginBottom: 24 },
+    inputContainer: { gap: 14, marginBottom: 20 },
     inputBox: { gap: 6 },
     inputLabel: { fontSize: 12, fontWeight: '700' },
-    premiumInput: { height: 56, borderRadius: 18, paddingHorizontal: 20, fontSize: 18, fontWeight: '800' },
+    premiumInput: { height: 50, borderRadius: 12, paddingHorizontal: 16, fontSize: 16, fontWeight: '800', borderWidth: 1, borderColor: '#E2E8F0' },
 
-    chipsRow: { flexDirection: 'row', gap: 10, marginBottom: 24 },
-    chip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, borderWidth: 1 },
+    chipsRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },
+    chip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12, borderWidth: 1 },
     chipText: { fontSize: 13, fontWeight: '800' },
 
-    textArea: { padding: 18, borderRadius: 20, borderWidth: 1, height: 120, textAlignVertical: 'top', fontSize: 14, fontWeight: '600' },
+    textArea: { padding: 14, borderRadius: 12, borderWidth: 1, height: 110, textAlignVertical: 'top', fontSize: 14, fontWeight: '600' },
 
-    footerBtn: { position: 'absolute', bottom: 30, left: 20, right: 20, height: 60, borderRadius: 20, justifyContent: 'center', alignItems: 'center', elevation: 8, shadowOpacity: 0.3, shadowRadius: 10, shadowOffset: { width: 0, height: 5 } },
-    footerBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' }
+    footerBtn: { position: 'absolute', bottom: 24, left: 16, right: 16, height: 54, borderRadius: 14, justifyContent: 'center', alignItems: 'center', elevation: 6, shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } },
+    footerBtnText: { color: '#fff', fontSize: 15, fontWeight: '800' }
 });

@@ -290,7 +290,7 @@ export default function RentalHandoverScreen() {
                                 key={p}
                                 style={[
                                     styles.phaseBtn,
-                                    phase === p && { backgroundColor: p === 'moveIn' ? '#D97706' : '#0F766E' },
+                                    phase === p && { backgroundColor: p === 'moveIn' ? '#D97706' : '#2563EB' },
                                 ]}
                                 onPress={() => setPhase(p)}
                             >
@@ -346,8 +346,8 @@ export default function RentalHandoverScreen() {
                                         onPress={() => cycleRoomCondition(idx)}
                                     >
                                         <Text style={{ fontSize: 14, fontWeight: '700', color: theme.text }}>{room.roomName}</Text>
-                                        <View style={[styles.condPill, { backgroundColor: '#0F766E18' }]}>
-                                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F766E' }}>{room.wallsCondition}</Text>
+                                        <View style={[styles.condPill, { backgroundColor: '#2563EB18' }]}>
+                                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#2563EB' }}>{room.wallsCondition}</Text>
                                         </View>
                                     </TouchableOpacity>
                                 ))}
@@ -419,11 +419,11 @@ export default function RentalHandoverScreen() {
                                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
                                     {Platform.OS !== 'web' ? (
                                         <TouchableOpacity
-                                            style={[styles.photoBtn, { backgroundColor: '#0F766E18', flex: 1 }]}
+                                            style={[styles.photoBtn, { backgroundColor: '#2563EB18', flex: 1 }]}
                                             onPress={() => pickEvidencePhoto(true)}
                                         >
-                                            <Ionicons name="camera-outline" size={18} color="#0F766E" />
-                                            <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Camera</Text>
+                                            <Ionicons name="camera-outline" size={18} color="#2563EB" />
+                                            <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Camera</Text>
                                         </TouchableOpacity>
                                     ) : null}
                                     <TouchableOpacity
@@ -444,7 +444,7 @@ export default function RentalHandoverScreen() {
                             </View>
 
                             <TouchableOpacity
-                                style={[styles.submitBtn, { backgroundColor: phase === 'moveIn' ? '#D97706' : '#0F766E' }]}
+                                style={[styles.submitBtn, { backgroundColor: phase === 'moveIn' ? '#D97706' : '#2563EB' }]}
                                 onPress={handleSubmit}
                                 disabled={submitting}
                             >
@@ -466,10 +466,10 @@ export default function RentalHandoverScreen() {
                                         <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Tenant Acknowledge</Text>
                                     </TouchableOpacity>
                                     <TouchableOpacity
-                                        style={[styles.ackBtn, { borderColor: '#0F766E' }]}
+                                        style={[styles.ackBtn, { borderColor: '#2563EB' }]}
                                         onPress={() => handleAcknowledge('Owner')}
                                     >
-                                        <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Owner Acknowledge</Text>
+                                        <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Owner Acknowledge</Text>
                                     </TouchableOpacity>
                                 </View>
                             ) : null}

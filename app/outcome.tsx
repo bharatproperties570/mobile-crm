@@ -11,6 +11,7 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Audio } from 'expo-av';
 import api from "@/services/api";
 import {
+    completeActivityWithForm,
     extractCommittedActivity,
     getActivityById,
     isActivityCommittedPartialError,
@@ -22,6 +23,8 @@ import { getAuthorizedFolder, requestFolderPermission, findLatestRecording } fro
 import jarvisService from "@/services/jarvis.service";
 import { createIdempotencyKey, enqueueOfflineMutation, isNetworkOfflineError } from "@/services/offlineQueue.service";
 import { reportError } from "@/services/observability.service";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
 // Standard Outcome Data (Fallback)
 const DEFAULT_OUTCOMES: any = {
@@ -44,6 +47,7 @@ const DEFAULT_OUTCOMES: any = {
 
 export default function OutcomeScreen() {
     const insets = useSafeAreaInsets();
+    const ft = useFormTheme();
     const params = useLocalSearchParams();
     const id = params.id as string;
     const pEntityId = params.entityId as string;
@@ -434,10 +438,20 @@ export default function OutcomeScreen() {
                     });
                     savedActivity = res.data?.data || res.data;
                 } else {
-                    const res = await api.put(`/activities/${id}`, payload, {
-                        headers: { 'X-Idempotency-Key': idempotencyKey },
-                    });
-                    savedActivity = res.data?.data || activity;
+                    try {
+                        const completeRes = await completeActivityWithForm(String(id), {
+                            outcome: outcomeStatus || result || "Completed",
+                            outcomeReason: result || undefined,
+                            completionNotes: feedback || undefined,
+                            stageFormData: payload.details,
+                        });
+                        savedActivity = completeRes?.data || activity;
+                    } catch {
+                        const res = await api.put(`/activities/${id}`, payload, {
+                            headers: { 'X-Idempotency-Key': idempotencyKey },
+                        });
+                        savedActivity = res.data?.data || activity;
+                    }
                 }
                 activeIdempotencyKeyRef.current = null;
             } catch (saveErr: any) {
@@ -515,8 +529,8 @@ export default function OutcomeScreen() {
         }
     };
 
-    if (loading) return <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>;
-    if (!activity) return <View style={styles.center}><Text>Activity not found</Text></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: ft.pageBg }]}><ActivityIndicator size="large" color={ft.accentBlue} /></View>;
+    if (!activity) return <View style={[styles.center, { backgroundColor: ft.pageBg }]}><Text style={{ color: ft.primaryText }}>Activity not found</Text></View>;
 
     const outcomes = getDynamicOutcomes();
     const statusOptions = activity.type === "Call"
@@ -528,95 +542,117 @@ export default function OutcomeScreen() {
                 : ["Completed", "Cancelled"];
 
     return (
-        <SafeAreaView style={styles.container} edges={['top', 'left', 'right', 'bottom']}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color="#0F172A" />
-                </TouchableOpacity>
-                <Text style={styles.headerTitle}>Log Outcome</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    <Text style={[styles.saveBtn, saving && { opacity: 0.5 }]}>Save</Text>
-                </TouchableOpacity>
-            </View>
+        <SafeAreaView style={[styles.container, { backgroundColor: ft.pageBg }]} edges={['left', 'right', 'bottom']}>
+            <FormHeroHeader
+                title="Log Outcome"
+                subtitle={activity?.subject || "Record Activity Result"}
+                badgeLabel={String(activity?.type || "OUTCOME").toUpperCase()}
+                onBack={() => router.back()}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView contentContainerStyle={styles.content}>
-                <View style={styles.card}>
-                    <View style={styles.typeBadge}>
+                <FormCard>
+                    <View style={[styles.typeBadge, { backgroundColor: ft.accentSoft }]}>
                         <Ionicons
                             name={activity.type === "Call" ? "call" : activity.type === "Meeting" ? "people" : "map"}
-                            size={14} color="#2563EB"
+                            size={14} color={ft.accentBlue}
                         />
-                        <Text style={styles.typeText}>{String(activity.type || "ACTIVITY").toUpperCase()}</Text>
+                        <Text style={[styles.typeText, { color: ft.accentBlue }]}>{String(activity.type || "ACTIVITY").toUpperCase()}</Text>
                     </View>
-                    <Text style={styles.subject}>{activity.subject}</Text>
-                    <Text style={styles.subInfo}>{(activity as any).relatedTo?.[0]?.name || "General Client"}</Text>
-                </View>
+                    <Text style={[styles.subject, { color: ft.primaryText }]}>{activity.subject}</Text>
+                    <Text style={[styles.subInfo, { color: ft.secondaryText }]}>{(activity as any).relatedTo?.[0]?.name || "General Client"}</Text>
+                </FormCard>
 
                 {activity.type === "Call" && (
-                    <View style={styles.section}>
-                        <Text style={styles.label}>Call Direction</Text>
+                    <FormCard>
+                        <FormSectionHeader title="Call Direction" icon="call-outline" color={ft.accentBlue} />
                         <View style={styles.chipGrid}>
-                            {["Outgoing Call", "Incoming Call"].map(d => (
-                                <TouchableOpacity
-                                    key={d}
-                                    style={[styles.chip, callDirection === d && styles.chipActive]}
-                                    onPress={() => setCallDirection(d)}
-                                >
-                                    <Text style={[styles.chipText, callDirection === d && styles.chipTextActive]}>{d}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {["Outgoing Call", "Incoming Call"].map(d => {
+                                const active = callDirection === d;
+                                return (
+                                    <TouchableOpacity
+                                        key={d}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setCallDirection(d)}
+                                    >
+                                        <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.chipTextActive]}>{d}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
-                    </View>
+                    </FormCard>
                 )}
 
-                <View style={styles.section}>
-                    <Text style={styles.label}>Outcome Status</Text>
+                <FormCard>
+                    <FormSectionHeader title="Outcome Status" icon="checkmark-circle-outline" color={ft.accentBlue} />
                     <View style={styles.chipGrid}>
-                        {statusOptions.map(s => (
-                            <TouchableOpacity
-                                key={s}
-                                style={[styles.chip, outcomeStatus === s && styles.chipActive]}
-                                onPress={() => {
-                                    setOutcomeStatus(s);
-                                    setResult("");
-                                }}
-                            >
-                                <Text style={[styles.chipText, outcomeStatus === s && styles.chipTextActive]}>{s}</Text>
-                            </TouchableOpacity>
-                        ))}
+                        {statusOptions.map(s => {
+                            const active = outcomeStatus === s;
+                            return (
+                                <TouchableOpacity
+                                    key={s}
+                                    style={[
+                                        styles.chip,
+                                        { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                        active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                    ]}
+                                    onPress={() => {
+                                        setOutcomeStatus(s);
+                                        setResult("");
+                                    }}
+                                >
+                                    <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.chipTextActive]}>{s}</Text>
+                                </TouchableOpacity>
+                            );
+                        })}
                     </View>
-                </View>
+                </FormCard>
 
                 {outcomes.length > 0 && (
-                    <View style={styles.section}>
-                        <Text style={styles.label}>Result / Detail</Text>
+                    <FormCard>
+                        <FormSectionHeader title="Result / Detail" icon="list-outline" color="#7C3AED" />
                         <View style={styles.chipGrid}>
-                            {outcomes.map((o: any) => (
-                                <TouchableOpacity
-                                    key={o.label}
-                                    style={[styles.resultChip, result === o.label && styles.resultChipActive]}
-                                    onPress={() => setResult(o.label)}
-                                >
-                                    <Text style={[styles.chipText, result === o.label && styles.chipTextActive]}>{o.label}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {outcomes.map((o: any) => {
+                                const active = result === o.label;
+                                return (
+                                    <TouchableOpacity
+                                        key={o.label}
+                                        style={[
+                                            styles.resultChip,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setResult(o.label)}
+                                    >
+                                        <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.chipTextActive]}>{o.label}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
-                    </View>
+                    </FormCard>
                 )}
 
-                <View style={styles.section}>
-                    <Text style={styles.label}>Completion Date & Time</Text>
+                <FormCard>
+                    <FormSectionHeader title="Completion Date & Time" icon="calendar-outline" color="#0EA5E9" />
                     <View style={styles.dateTimeRow}>
-                        <TouchableOpacity style={styles.dateTimeBtn} onPress={() => setShowDatePicker(true)}>
-                            <Ionicons name="calendar-outline" size={18} color="#475569" />
-                            <Text style={styles.dateTimeText}>{completionDate.toLocaleDateString()}</Text>
+                        <TouchableOpacity style={[styles.dateTimeBtn, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]} onPress={() => setShowDatePicker(true)}>
+                            <Ionicons name="calendar-outline" size={18} color={ft.accentBlue} />
+                            <Text style={[styles.dateTimeText, { color: ft.primaryText }]}>{completionDate.toLocaleDateString()}</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity style={styles.dateTimeBtn} onPress={() => setShowTimePicker(true)}>
-                            <Ionicons name="time-outline" size={18} color="#475569" />
-                            <Text style={styles.dateTimeText}>{completionTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+                        <TouchableOpacity style={[styles.dateTimeBtn, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]} onPress={() => setShowTimePicker(true)}>
+                            <Ionicons name="time-outline" size={18} color={ft.accentBlue} />
+                            <Text style={[styles.dateTimeText, { color: ft.primaryText }]}>{completionTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
                         </TouchableOpacity>
                     </View>
-                </View>
+                </FormCard>
 
                 {showDatePicker && (
                     <DateTimePicker
@@ -642,18 +678,18 @@ export default function OutcomeScreen() {
                     />
                 )}
 
-                <View style={styles.section}>
-                    <Text style={styles.label}>Feedback / Notes</Text>
+                <FormCard>
+                    <FormSectionHeader title="Feedback / Notes" icon="chatbox-ellipses-outline" color="#F59E0B" />
                     <TextInput
-                        style={styles.input}
+                        style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]}
                         placeholder="Write a brief summary of the outcome..."
-                        placeholderTextColor="#94A3B8"
+                        placeholderTextColor={ft.mutedText}
                         multiline
                         numberOfLines={4}
                         value={feedback}
                         onChangeText={setFeedback}
                     />
-                </View>
+                </FormCard>
 
                 {/* ⚡ JARVIS AI Call Intelligence Card */}
                 <View style={styles.jarvisCard}>
@@ -710,35 +746,35 @@ export default function OutcomeScreen() {
 
                 {/* Voice Memo Section */}
                 {activity.type === "Call" && (
-                    <View style={styles.section}>
+                    <FormCard>
                         <View style={styles.sectionHeaderRow}>
-                            <Text style={styles.label}>Voice Memo / Call Recording</Text>
+                            <Text style={[styles.label, { color: ft.secondaryText, marginBottom: 0 }]}>Voice Memo / Call Recording</Text>
                             {Platform.OS === 'android' && (
                                 <View style={styles.autoSyncRow}>
                                     <TouchableOpacity
                                         onPress={handleEnableAutoSync}
-                                        style={[styles.autoSyncBadge, folderUri && styles.autoSyncBadgeActive]}
+                                        style={[styles.autoSyncBadge, { backgroundColor: ft.subBoxBg }, folderUri && styles.autoSyncBadgeActive]}
                                     >
-                                        <Ionicons name={folderUri ? "sync-circle" : "sync-circle-outline"} size={14} color={folderUri ? "#22C55E" : "#64748B"} />
-                                        <Text style={[styles.autoSyncBadgeText, folderUri && { color: "#22C55E" }]}>
+                                        <Ionicons name={folderUri ? "sync-circle" : "sync-circle-outline"} size={14} color={folderUri ? "#22C55E" : ft.mutedText} />
+                                        <Text style={[styles.autoSyncBadgeText, { color: ft.mutedText }, folderUri && { color: "#22C55E" }]}>
                                             {folderUri ? "AUTO-SYNC ON" : "ENABLE AUTO-SYNC"}
                                         </Text>
                                     </TouchableOpacity>
                                     {folderUri && (
                                         <TouchableOpacity onPress={checkAndScanRecording} style={styles.rescanBtn}>
-                                            <Ionicons name="refresh" size={12} color="#2563EB" />
-                                            <Text style={styles.rescanText}>RE-SCAN</Text>
+                                            <Ionicons name="refresh" size={12} color={ft.accentBlue} />
+                                            <Text style={[styles.rescanText, { color: ft.accentBlue }]}>RE-SCAN</Text>
                                         </TouchableOpacity>
                                     )}
                                 </View>
                             )}
                         </View>
 
-                        <View style={styles.audioCard}>
+                        <View style={[styles.audioCard, { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder }]}>
                             {isScanning ? (
                                 <View style={styles.scanningContainer}>
-                                    <ActivityIndicator size="small" color="#2563EB" />
-                                    <Text style={styles.scanningText}>Scanning for latest call recording...</Text>
+                                    <ActivityIndicator size="small" color={ft.accentBlue} />
+                                    <Text style={[styles.scanningText, { color: ft.secondaryText }]}>Scanning for latest call recording...</Text>
                                 </View>
                             ) : !recordingUri ? (
                                 <View>
@@ -755,7 +791,7 @@ export default function OutcomeScreen() {
                                         </View>
                                     </TouchableOpacity>
                                     {Platform.OS === 'android' && !folderUri && (
-                                        <Text style={styles.hintText}>
+                                        <Text style={[styles.hintText, { color: ft.mutedText }]}>
                                             Tip: Enable Auto-Sync to automatically fetch Samsung call recordings.
                                         </Text>
                                     )}
@@ -770,13 +806,13 @@ export default function OutcomeScreen() {
                                     )}
                                     <View style={styles.playbackContainer}>
                                         <TouchableOpacity style={styles.playBtn} onPress={playRecording}>
-                                            <Ionicons name={isPlaying ? "pause" : "play"} size={24} color="#2563EB" />
+                                            <Ionicons name={isPlaying ? "pause" : "play"} size={24} color={ft.accentBlue} />
                                         </TouchableOpacity>
                                         <View style={styles.waveformPlaceholder}>
                                             <View style={styles.audioProgressBase}>
                                                 <View style={[styles.audioProgressFill, { width: '100%' }]} />
                                             </View>
-                                            <Text style={styles.audioDurationText}>
+                                            <Text style={[styles.audioDurationText, { color: ft.mutedText }]}>
                                                 {autoFetched ? "Attached from Samsung Recordings" : "Recording Saved"}
                                             </Text>
                                         </View>
@@ -787,62 +823,62 @@ export default function OutcomeScreen() {
                                 </View>
                             )}
                         </View>
-                    </View>
+                    </FormCard>
                 )}
 
-                <View style={styles.infoBanner}>
-                    <Ionicons name="information-circle-outline" size={16} color="#64748B" />
-                    <Text style={styles.infoText}>Submitting will mark this activity as completed.</Text>
+                <View style={[styles.infoBanner, { backgroundColor: ft.accentSoft, borderWidth: 1, borderColor: ft.accentBorder }]}>
+                    <Ionicons name="information-circle-outline" size={16} color={ft.accentBlue} />
+                    <Text style={[styles.infoText, { color: ft.accentBlue }]}>Submitting will mark this activity as completed.</Text>
                 </View>
 
-                <TouchableOpacity
-                    style={[styles.submitBtn, saving && { opacity: 0.7 }]}
-                    onPress={handleSave}
-                    disabled={saving}
-                >
-                    {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitText}>Submit Outcome</Text>}
-                </TouchableOpacity>
+                <View style={{ height: 24 }} />
             </ScrollView>
+
+            <FormStickyFooter
+                primaryLabel="Submit Outcome"
+                onPrimaryPress={handleSave}
+                primaryLoading={saving}
+            />
         </SafeAreaView>
     );
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: "#fff" },
+    container: { flex: 1, backgroundColor: "#F8FAFC" },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
     header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 16, borderBottomWidth: 1, borderBottomColor: "#F1F5F9" },
     headerTitle: { fontSize: 18, fontWeight: "900", color: "#0F172A" },
     backBtn: { width: 40, height: 40, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
     saveBtn: { color: '#2563EB', fontWeight: '800', fontSize: 16 },
 
-    content: { padding: 20 },
-    card: { marginBottom: 24, backgroundColor: '#F8FAFC', padding: 20, borderRadius: 24, borderWidth: 1, borderColor: '#F1F5F9' },
-    typeBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: '#DBEAFE', marginBottom: 12 },
+    content: { padding: 16 },
+    card: { marginBottom: 18, backgroundColor: '#FFFFFF', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0' },
+    typeBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, backgroundColor: '#EFF6FF', marginBottom: 10 },
     typeText: { fontSize: 10, fontWeight: "900", color: "#2563EB" },
-    subject: { fontSize: 20, fontWeight: "900", color: "#0F172A", marginBottom: 6 },
-    subInfo: { fontSize: 14, color: "#64748B", fontWeight: "700" },
+    subject: { fontSize: 18, fontWeight: "900", color: "#0F172A", marginBottom: 4 },
+    subInfo: { fontSize: 13, color: "#64748B", fontWeight: "700" },
 
-    section: { marginBottom: 28 },
-    label: { fontSize: 14, fontWeight: "800", color: "#64748B", marginBottom: 16, textTransform: 'uppercase', letterSpacing: 0.5 },
-    chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-    chip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderWidth: 1, borderColor: '#F1F5F9', backgroundColor: '#F8FAFC' },
-    chipActive: { backgroundColor: '#0F172A', borderColor: '#0F172A' },
-    resultChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#fff' },
+    section: { marginBottom: 20, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#E2E8F0' },
+    label: { fontSize: 12, fontWeight: "800", color: "#475569", marginBottom: 12, textTransform: 'uppercase', letterSpacing: 0.6 },
+    chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    chip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' },
+    chipActive: { backgroundColor: '#0B1E3D', borderColor: '#0B1E3D' },
+    resultChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#fff' },
     resultChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
-    chipText: { fontSize: 14, fontWeight: "700", color: "#64748B" },
+    chipText: { fontSize: 13, fontWeight: "700", color: "#64748B" },
     chipTextActive: { color: "#fff" },
 
-    input: { backgroundColor: '#F8FAFC', borderRadius: 20, padding: 20, fontSize: 15, color: '#0F172A', borderWidth: 1, borderColor: '#F1F5F9', textAlignVertical: 'top', height: 120, fontWeight: '600' },
+    input: { backgroundColor: '#F8FAFC', borderRadius: 12, padding: 14, fontSize: 14, color: '#0F172A', borderWidth: 1, borderColor: '#E2E8F0', textAlignVertical: 'top', height: 110, fontWeight: '600' },
 
-    dateTimeRow: { flexDirection: 'row', gap: 12 },
-    dateTimeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#F8FAFC', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: '#F1F5F9' },
+    dateTimeRow: { flexDirection: 'row', gap: 10 },
+    dateTimeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#F8FAFC', padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0' },
     dateTimeText: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
 
     infoBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, padding: 12, backgroundColor: '#F1F5F9', borderRadius: 12 },
     infoText: { fontSize: 12, color: '#64748B', fontWeight: '600' },
 
-    submitBtn: { backgroundColor: '#2563EB', borderRadius: 20, paddingVertical: 20, alignItems: 'center', marginTop: 24, shadowColor: "#2563EB", shadowOpacity: 0.2, shadowRadius: 15, shadowOffset: { width: 0, height: 10 } },
-    submitText: { color: '#fff', fontSize: 16, fontWeight: "900" },
+    submitBtn: { backgroundColor: '#0B1E3D', borderRadius: 14, paddingVertical: 16, alignItems: 'center', marginTop: 16, marginBottom: 24, shadowColor: "#0B1E3D", shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: 6 } },
+    submitText: { color: '#fff', fontSize: 15, fontWeight: "800" },
 
     // Audio Styles
     audioCard: { backgroundColor: '#F8FAFC', borderRadius: 20, padding: 16, borderWidth: 1, borderColor: '#F1F5F9' },

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
-    ActivityIndicator, Alert, SafeAreaView, KeyboardAvoidingView,
+    ActivityIndicator, Alert, KeyboardAvoidingView,
     Platform, Animated, Pressable
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -9,165 +9,21 @@ import { useRouter } from "expo-router";
 import api from "@/services/api";
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import {
+    FormSectionHeader,
+    FormField,
+    FormInput,
+    FormChip,
+    FormSelectButton,
+    FormStickyFooter,
+} from "@/components/form/FormPrimitives";
 
-// ─── Reusable Components ──────────────────────────────────────────────────────
-
-function SectionHeader({ title, icon, subtitle }: { title: string; icon: string; subtitle?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.sectionHeader}>
-            <View style={styles.sectionHeaderRow}>
-                <View style={[styles.sectionIconBox, { backgroundColor: theme.primary + '10' }]}>
-                    <Text style={styles.sectionIconText}>{icon}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                    <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
-                    {subtitle && <Text style={[styles.sectionSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>}
-                </View>
-            </View>
-            <View style={[styles.sectionSeparator, { backgroundColor: theme.border }]} />
-        </View>
-    );
-}
-
-function Field({ label, required, children, helperText }: { label?: string; required?: boolean; children: React.ReactNode; helperText?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.field}>
-            {label && (
-                <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>
-                    {label}
-                    {required && <Text style={{ color: theme.error }}> *</Text>}
-                </Text>
-            )}
-            {children}
-            {helperText && <Text style={[styles.helperText, { color: theme.textMuted }]}>{helperText}</Text>}
-        </View>
-    );
-}
-
-function Input({
-    value, onChangeText, placeholder, keyboardType, multiline, numberOfLines, editable = true, label, icon
-}: {
-    value: string; onChangeText: (t: string) => void; placeholder?: string; keyboardType?: any; multiline?: boolean; numberOfLines?: number; editable?: boolean; label?: string; icon?: string;
-}) {
-    const { theme } = useTheme();
-    const [isFocused, setIsFocused] = useState(false);
-    const labelAnim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-    useEffect(() => {
-        Animated.timing(labelAnim, {
-            toValue: (isFocused || value) ? 1 : 0,
-            duration: 200,
-            useNativeDriver: false,
-        }).start();
-    }, [isFocused, value]);
-
-    const labelStyle = {
-        position: 'absolute' as const,
-        left: 16,
-        top: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [18, -10],
-        }),
-        fontSize: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [15, 12],
-        }),
-        color: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [theme.textMuted, theme.primary],
-        }),
-        backgroundColor: theme.cardBg,
-        paddingHorizontal: 4,
-        zIndex: 1,
-    };
-
-    return (
-        <View style={[
-            styles.inputWrapper,
-            { backgroundColor: theme.inputBg, borderColor: theme.border },
-            isFocused && { borderColor: theme.primary, backgroundColor: theme.cardBg },
-            !editable && { opacity: 0.6, backgroundColor: theme.border },
-            multiline && { height: 'auto', minHeight: 100 }
-        ]}>
-            {label && <Animated.Text style={labelStyle}>{label}</Animated.Text>}
-            <View style={styles.inputInner}>
-                {icon && <Ionicons name={icon as any} size={18} color={isFocused ? theme.primary : theme.textMuted} style={styles.inputIcon} />}
-                <TextInput
-                    style={[
-                        styles.input,
-                        { color: theme.textPrimary },
-                        multiline && { height: 100, textAlignVertical: 'top', paddingTop: 16 }
-                    ]}
-                    value={value}
-                    onChangeText={onChangeText}
-                    placeholder={isFocused ? "" : placeholder}
-                    placeholderTextColor={theme.textMuted}
-                    keyboardType={keyboardType}
-                    multiline={multiline}
-                    numberOfLines={numberOfLines}
-                    editable={editable}
-                    onFocus={() => setIsFocused(true)}
-                    onBlur={() => setIsFocused(false)}
-                />
-            </View>
-        </View>
-    );
-}
-
-function PressableChip({
-    label, isSelected, onSelect, icon
-}: {
-    label: string, isSelected: boolean, onSelect: () => void, icon?: string
-}) {
-    const { theme } = useTheme();
-    const scale = useRef(new Animated.Value(1)).current;
-
-    const onPressIn = () => Animated.spring(scale, { toValue: 0.95, useNativeDriver: true }).start();
-    const onPressOut = () => Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start();
-
-    return (
-        <Pressable
-            onPressIn={onPressIn}
-            onPressOut={onPressOut}
-            onPress={onSelect}
-        >
-            <Animated.View style={[
-                styles.selectableChip,
-                { borderColor: theme.border, backgroundColor: theme.cardBg },
-                isSelected && { backgroundColor: theme.primary + '08', borderColor: theme.primary },
-                { transform: [{ scale }] }
-            ]}>
-                {icon && <Ionicons name={icon as any} size={16} color={isSelected ? theme.primary : theme.textSecondary} style={{ marginRight: 6 }} />}
-                <Text style={[styles.selectableChipText, { color: theme.textSecondary }, isSelected && { color: theme.primary }]}>{label}</Text>
-                {isSelected && <Ionicons name="checkmark-circle" size={16} color={theme.primary} style={{ marginLeft: 6 }} />}
-            </Animated.View>
-        </Pressable>
-    );
-}
-
-function SelectButton({
-    value, options, onSelect,
-}: {
-    value: string; options: { label: string, value: string }[]; onSelect: (v: string) => void;
-}) {
-    const { theme } = useTheme();
-    if (options.length === 0) return <Text style={{ color: theme.textSecondary, fontSize: 13, padding: 8 }}>No options available</Text>;
-
-    return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
-            {options.map((opt, idx) => (
-                <PressableChip
-                    key={`${opt.value || idx}-${idx}`}
-                    label={opt.label}
-                    isSelected={value === opt.value}
-                    onSelect={() => onSelect(opt.value === value ? "" : opt.value)}
-                />
-            ))}
-        </ScrollView>
-    );
-}
+const SectionHeader = FormSectionHeader;
+const Field = FormField;
+const Input = FormInput;
+const PressableChip = FormChip;
+const SelectButton = FormSelectButton;
 
 // ─── Main Form ────────────────────────────────────────────────────────────────
 
@@ -391,20 +247,17 @@ export default function AddCompanyScreen() {
     };
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-                <View style={[styles.header, { backgroundColor: theme.background }]}>
-                    <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/contacts")} style={styles.backBtn} hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}>
-                        <Ionicons name="close" size={28} color={theme.textPrimary} />
-                    </TouchableOpacity>
-                    <View style={styles.headerTitleContainer}>
-                        <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>Create Company</Text>
-                        <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>Corporate Entity</Text>
-                    </View>
-                    <View style={{ width: 28 }} />
-                </View>
+                <FormHeroHeader
+                    title="Create Company"
+                    subtitle="Corporate Entity"
+                    badgeLabel="New"
+                    badgeColor="#2563EB"
+                    onBack={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/contacts"))}
+                />
 
-                <ScrollView style={styles.content} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <ScrollView style={styles.content} contentContainerStyle={[styles.scroll, { paddingBottom: 110 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                     <SectionHeader title="Basic Information" icon="🏢" subtitle="Primary organizational details" />
                     <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
                         <Field required>
@@ -460,7 +313,7 @@ export default function AddCompanyScreen() {
                     <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
                         <Field>
                             <Input label="Search Contacts" value={employeeSearch} onChangeText={setEmployeeSearch} placeholder="Type name or phone..." icon="search-outline" />
-                            {searching && <ActivityIndicator style={{ marginTop: 12 }} size="small" color={theme.primary} />}
+                            {searching && <ActivityIndicator style={{ marginTop: 12 }} size="small" color="#2563EB" />}
                         </Field>
                         {employeeSearch.length >= 2 && searchResults.length > 0 && !selectedContact && (
                             <View style={[styles.searchResultsContainer, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
@@ -484,7 +337,7 @@ export default function AddCompanyScreen() {
                                 <Field label="Category" required><SelectButton value={linkData.category} options={profCategories} onSelect={(val) => setLinkData(p => ({ ...p, category: val }))} /></Field>
                                 <Field label="Sub Category" required><SelectButton value={linkData.subCategory} options={profSubCategories} onSelect={(val) => setLinkData(p => ({ ...p, subCategory: val }))} /></Field>
                                 <Field label="Designation" required><SelectButton value={linkData.designation} options={profDesignations} onSelect={(val) => setLinkData(p => ({ ...p, designation: val }))} /></Field>
-                                <TouchableOpacity style={[styles.linkBtn, { backgroundColor: theme.primary }, (!linkData.category || !linkData.subCategory || !linkData.designation) && styles.saveBtnDisabled]} onPress={handleLinkEmployee}>
+                                <TouchableOpacity style={[styles.linkBtn, { backgroundColor: '#2563EB' }, (!linkData.category || !linkData.subCategory || !linkData.designation) && styles.saveBtnDisabled]} onPress={handleLinkEmployee}>
                                     <Text style={styles.linkBtnText}>+ Link Employee</Text>
                                 </TouchableOpacity>
                             </View>
@@ -542,15 +395,15 @@ export default function AddCompanyScreen() {
                         </Field>
                     </View>
 
-                    <TouchableOpacity style={[styles.bottomSaveBtn, { backgroundColor: theme.primary, shadowColor: theme.primary }, saving && styles.saveBtnDisabled]} onPress={handleSave} disabled={saving}>
-                        {saving ? <ActivityIndicator color="#fff" /> : (
-                            <>
-                                <Ionicons name="business-outline" size={20} color="#fff" style={{ marginRight: 8 }} />
-                                <Text style={styles.bottomSaveBtnText}>Create Company Profile</Text>
-                            </>
-                        )}
-                    </TouchableOpacity>
                 </ScrollView>
+
+                <FormStickyFooter
+                    primaryLabel="Create Company Profile"
+                    onPrimaryPress={handleSave}
+                    primaryLoading={saving}
+                    primaryDisabled={saving}
+                    primaryIcon="business-outline"
+                />
 
                 <MultiSearchableDropdown
                     visible={activeDropdown === 'teams'}
@@ -565,40 +418,35 @@ export default function AddCompanyScreen() {
                     placeholder="Select Assigned Teams"
                 />
             </KeyboardAvoidingView>
-        </SafeAreaView>
+        </View>
     );
 }
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
-    header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingBottom: 16, paddingTop: Platform.OS === 'ios' ? 60 : 20, zIndex: 1000 },
-    backBtn: { padding: 4, zIndex: 10 },
-    headerTitleContainer: { flex: 1, alignItems: 'center' },
-    headerTitle: { fontSize: 18, fontWeight: "800", letterSpacing: -0.5 },
-    headerSubtitle: { fontSize: 11, fontWeight: "600", marginTop: 2 },
-    scroll: { padding: SPACING.outer, paddingBottom: 60 },
+    scroll: { padding: 16, paddingBottom: 60 },
     content: { flex: 1 },
-    sectionHeader: { marginTop: 8, marginBottom: 20 },
-    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 14 },
-    sectionIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-    sectionIconText: { fontSize: 20 },
-    sectionTitle: { fontSize: 17, fontWeight: "800", letterSpacing: -0.3 },
+    sectionHeader: { marginTop: 6, marginBottom: 14 },
+    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+    sectionIconBox: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+    sectionIconText: { fontSize: 17 },
+    sectionTitle: { fontSize: 15.5, fontWeight: "800", letterSpacing: -0.2 },
     sectionSubtitle: { fontSize: 12, marginTop: 2, fontWeight: '500' },
-    sectionSeparator: { height: 1, marginTop: 16, opacity: 0.5 },
-    card: { borderRadius: 24, padding: SPACING.card, marginBottom: 24, borderWidth: 1, shadowColor: "#000", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.04, shadowRadius: 16, elevation: 2 },
-    row: { flexDirection: "row", alignItems: "center", gap: 16 },
+    sectionSeparator: { height: 1, marginTop: 12, opacity: 0.5 },
+    card: { borderRadius: 16, padding: 16, marginBottom: 18, borderWidth: 1 },
+    row: { flexDirection: "row", alignItems: "center", gap: 14 },
     field: { marginBottom: SPACING.field },
-    fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 8, marginLeft: 4 },
+    fieldLabel: { fontSize: 12.5, fontWeight: "700", marginBottom: 7, marginLeft: 2 },
     helperText: { fontSize: 12, marginTop: 6, marginLeft: 4 },
-    inputWrapper: { position: 'relative', height: SPACING.inputHeight, borderRadius: 16, borderWidth: 1.5, justifyContent: 'center' },
-    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 16 },
-    inputIcon: { marginRight: 12 },
-    input: { fontSize: 16, height: '100%', fontWeight: '600', flex: 1 },
+    inputWrapper: { position: 'relative', height: SPACING.inputHeight, borderRadius: 12, borderWidth: 1, justifyContent: 'center' },
+    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 14 },
+    inputIcon: { marginRight: 10 },
+    input: { fontSize: 15, height: '100%', fontWeight: '600', flex: 1 },
     chipRow: { flexDirection: "row", marginTop: 4 },
     chipRowContent: { paddingRight: 20 },
-    selectableChip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14, borderWidth: 1.5, marginRight: 10, flexDirection: 'row', alignItems: 'center' },
-    selectableChipText: { fontSize: 14, fontWeight: "600" },
-    bottomSaveBtn: { borderRadius: 18, padding: 18, alignItems: "center", flexDirection: 'row', justifyContent: 'center', marginTop: 12, marginBottom: 20, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.25, shadowRadius: 16, elevation: 6 },
+    selectableChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, marginRight: 8, flexDirection: 'row', alignItems: 'center' },
+    selectableChipText: { fontSize: 13.5, fontWeight: "600" },
+    bottomSaveBtn: { borderRadius: 14, padding: 16, alignItems: "center", flexDirection: 'row', justifyContent: 'center', marginTop: 8, marginBottom: 24, elevation: 4 },
     bottomSaveBtnText: { color: "#fff", fontSize: 16, fontWeight: "800" },
     saveBtnDisabled: { opacity: 0.6 },
     searchResultsContainer: { borderWidth: 1.5, borderRadius: 16, marginTop: 8, overflow: 'hidden' },

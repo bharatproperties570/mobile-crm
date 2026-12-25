@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
-    ActivityIndicator, Alert, Switch, Modal, FlatList, SafeAreaView, Platform,
+    ActivityIndicator, Alert, Switch, Modal, FlatList, Platform,
     Animated, Pressable, Vibration
 } from "react-native";
 
@@ -21,6 +21,17 @@ import { useTheme, SPACING } from "@/context/ThemeContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
 import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import { DistributionToast } from "@/components/DistributionToast";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import {
+    FormSectionHeader,
+    FormField,
+    FormInput,
+    FormChip,
+    FormSelectButton,
+    FormStepBar,
+    FormStickyFooter,
+    useFormTheme,
+} from "@/components/form/FormPrimitives";
 
 
 
@@ -62,184 +73,14 @@ const FORM_STEPS = ["Requirement", "Location", "Contact", "System"];
 
 // ─── Reusable Components ──────────────────────────────────────────────────────
 
-function SectionHeader({ title, icon, subtitle }: { title: string; icon: string; subtitle?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.sectionHeader}>
-            <View style={styles.sectionHeaderRow}>
-                <View style={[styles.sectionIconBox, { backgroundColor: theme.primary + '10' }]}>
-                    <Text style={styles.sectionIconText}>{icon}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                    <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
-                    {subtitle && <Text style={[styles.sectionSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>}
-                </View>
-            </View>
-            <View style={[styles.sectionSeparator, { backgroundColor: theme.border }]} />
-        </View>
-    );
-}
+const SectionHeader = FormSectionHeader;
+const Field = FormField;
+const Input = FormInput;
+const PressableChip = FormChip;
+const SelectButton = FormSelectButton;
 
-function Field({ label, required, children, helperText, style }: { label?: string; required?: boolean; children: React.ReactNode; helperText?: string; style?: any }) {
-    const { theme } = useTheme();
-    return (
-        <View style={[styles.field, style]}>
-            {label && (
-                <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>
-                    {label}
-                    {required && <Text style={{ color: theme.error }}> *</Text>}
-                </Text>
-            )}
-            {children}
-            {helperText && <Text style={[styles.helperText, { color: theme.textMuted }]}>{helperText}</Text>}
-        </View>
-    );
-}
-
-function Input({
-    value, onChangeText, placeholder, keyboardType, multiline, numberOfLines, editable = true, label, icon, required, autoCapitalize
-}: {
-    value: string; onChangeText: (t: string) => void; placeholder?: string; keyboardType?: any; multiline?: boolean; numberOfLines?: number; editable?: boolean; label?: string; icon?: string; required?: boolean; autoCapitalize?: "none" | "sentences" | "words" | "characters";
-}) {
-    const { theme } = useTheme();
-    const [isFocused, setIsFocused] = useState(false);
-    const labelAnim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-    useEffect(() => {
-        Animated.timing(labelAnim, {
-            toValue: (isFocused || value) ? 1 : 0,
-            duration: 200,
-            useNativeDriver: false,
-        }).start();
-    }, [isFocused, value]);
-
-    const labelStyle = {
-        position: 'absolute' as const,
-        left: 16,
-        top: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [18, -10],
-        }),
-        fontSize: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [15, 12],
-        }),
-        color: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [theme.textMuted, theme.primary],
-        }),
-        backgroundColor: theme.cardBg,
-        paddingHorizontal: 4,
-        zIndex: 1,
-    };
-
-    return (
-        <View style={[
-            styles.inputWrapper,
-            { backgroundColor: theme.inputBg, borderColor: theme.border },
-            isFocused && { borderColor: theme.primary, backgroundColor: theme.cardBg },
-            !editable && { opacity: 0.6, backgroundColor: theme.border },
-            multiline && { height: 'auto', minHeight: 100 }
-        ]}>
-            {label && (
-                <Animated.Text style={labelStyle}>
-                    {label}{required && <Text style={{ color: theme.error }}> *</Text>}
-                </Animated.Text>
-            )}
-            <View style={styles.inputInner}>
-                {icon && <Ionicons name={icon as any} size={18} color={isFocused ? theme.primary : theme.textMuted} style={styles.inputIcon} />}
-                <TextInput
-                    style={[
-                        styles.input,
-                        { color: theme.textPrimary },
-                        multiline && { height: 100, textAlignVertical: 'top', paddingTop: 16 }
-                    ]}
-                    value={value}
-                    onChangeText={onChangeText}
-                    placeholder={isFocused ? "" : placeholder}
-                    placeholderTextColor={theme.textMuted}
-                    keyboardType={keyboardType}
-                    multiline={multiline}
-                    numberOfLines={numberOfLines}
-                    editable={editable}
-                    onFocus={() => setIsFocused(true)}
-                    onBlur={() => setIsFocused(false)}
-                    autoCapitalize={autoCapitalize}
-                />
-            </View>
-        </View>
-    );
-}
-
-function FadeInView({ children, delay = 0 }: { children: React.ReactNode; delay?: number }) {
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const slideAnim = useRef(new Animated.Value(20)).current;
-
-    useEffect(() => {
-        Animated.parallel([
-            Animated.timing(fadeAnim, { toValue: 1, duration: 400, delay, useNativeDriver: true }),
-            Animated.spring(slideAnim, { toValue: 0, tension: 50, friction: 7, delay, useNativeDriver: true }),
-        ]).start();
-    }, [delay]);
-
-    return (
-        <Animated.View style={{ opacity: fadeAnim, transform: [{ translateY: slideAnim }] }}>
-            {children}
-        </Animated.View>
-    );
-}
-
-function PressableChip({
-    label, isSelected, onSelect, icon
-}: {
-    label: string, isSelected: boolean, onSelect: () => void, icon?: string
-}) {
-    const { theme } = useTheme();
-    const scale = useRef(new Animated.Value(1)).current;
-
-    const onPressIn = () => Animated.spring(scale, { toValue: 0.95, useNativeDriver: true }).start();
-    const onPressOut = () => Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start();
-
-    return (
-        <Pressable
-            onPressIn={onPressIn}
-            onPressOut={onPressOut}
-            onPress={onSelect}
-        >
-            <Animated.View style={[
-                styles.selectableChip,
-                { borderColor: theme.border, backgroundColor: theme.cardBg },
-                isSelected && { backgroundColor: theme.primary + '08', borderColor: theme.primary },
-                { transform: [{ scale }] }
-            ]}>
-                {icon && <Ionicons name={icon as any} size={16} color={isSelected ? theme.primary : theme.textSecondary} style={{ marginRight: 6 }} />}
-                <Text style={[styles.selectableChipText, { color: theme.textSecondary }, isSelected && { color: theme.primary }]}>{label}</Text>
-                {isSelected && <Ionicons name="checkmark-circle" size={16} color={theme.primary} style={{ marginLeft: 6 }} />}
-            </Animated.View>
-        </Pressable>
-    );
-}
-
-function SelectButton({
-    value, options, onSelect,
-}: {
-    value: string; options: { label: string, value: string }[]; onSelect: (v: string) => void;
-}) {
-    const { theme } = useTheme();
-    if (options.length === 0) return <Text style={{ color: theme.textSecondary, fontSize: 13, padding: 8 }}>No options available</Text>;
-
-    return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
-            {options.map((opt, idx) => (
-                <PressableChip
-                    key={`${opt.value || idx}-${idx}`}
-                    label={opt.label}
-                    isSelected={value === opt.value}
-                    onSelect={() => onSelect(opt.value === value ? "" : opt.value)}
-                />
-            ))}
-        </ScrollView>
-    );
+function FadeInView({ children }: { children: React.ReactNode; delay?: number }) {
+    return <View>{children}</View>;
 }
 
 function MultiSelectButton({
@@ -247,8 +88,8 @@ function MultiSelectButton({
 }: {
     values: string[]; options: { label: string, value: string }[]; onToggle: (v: string) => void;
 }) {
-    const { theme } = useTheme();
-    if (options.length === 0) return <Text style={{ color: theme.textSecondary, fontSize: 13, padding: 8 }}>No options available</Text>;
+    const ft = useFormTheme();
+    if (options.length === 0) return <Text style={{ color: ft.mutedText, fontSize: 13, padding: 8 }}>No options available</Text>;
 
     return (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
@@ -957,17 +798,17 @@ function SearchableDropdown({
 
                             {formData.transactionType === "Flexible" && (
                                 <FadeInView delay={50}>
-                                    <View style={[styles.sliderBox, { backgroundColor: theme.primary + '05', borderColor: theme.border, padding: 16, borderRadius: 16, marginTop: -8, marginBottom: 12 }]}>
+                                    <View style={[styles.sliderBox, { backgroundColor: '#2563EB08', borderColor: theme.border, borderWidth: 1, padding: 16, borderRadius: 16, marginTop: -8, marginBottom: 12 }]}>
                                         <View style={[styles.rowAlign, { marginBottom: 12 }]}>
                                             <Text style={{ fontSize: 13, fontWeight: '600', color: theme.textSecondary }}>White Component</Text>
-                                            <View style={{ backgroundColor: theme.primary, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
+                                            <View style={{ backgroundColor: '#2563EB', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
                                                 <Text style={{ fontSize: 14, fontWeight: '800', color: '#fff' }}>{formData.flexiblePercentage || 50}%</Text>
                                             </View>
                                         </View>
                                         
                                         {/* Visual Progress Bar to simulate Slider */}
                                         <View style={{ height: 10, backgroundColor: theme.border, borderRadius: 5, overflow: 'hidden', marginBottom: 12 }}>
-                                            <View style={{ width: `${formData.flexiblePercentage || 50}%`, height: '100%', backgroundColor: theme.primary }} />
+                                            <View style={{ width: `${formData.flexiblePercentage || 50}%`, height: '100%', backgroundColor: '#2563EB' }} />
                                         </View>
 
                                         <View style={styles.chipGroup}>
@@ -976,8 +817,8 @@ function SearchableDropdown({
                                                     key={pct} 
                                                     onPress={() => setFormData({ ...formData, flexiblePercentage: pct })}
                                                     style={{ 
-                                                        backgroundColor: formData.flexiblePercentage === pct ? theme.primary : theme.inputBg,
-                                                        borderColor: formData.flexiblePercentage === pct ? theme.primary : theme.border,
+                                                        backgroundColor: formData.flexiblePercentage === pct ? '#2563EB' : theme.inputBg,
+                                                        borderColor: formData.flexiblePercentage === pct ? '#2563EB' : theme.border,
                                                         borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10
                                                     }}
                                                 >
@@ -1000,7 +841,7 @@ function SearchableDropdown({
                             <Field label="Purpose"><SelectButton value={formData.purpose} options={["End Use", "Investment"].map(v => ({ label: v, value: v }))} onSelect={(v) => setFormData({ ...formData, purpose: v })} /></Field>
                             <View style={[styles.rowAlign, { paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.border, marginTop: 10 }]}>
                                 <Text style={[styles.fieldLabel, { color: theme.textSecondary, marginBottom: 0 }]}>NRI Status</Text>
-                                <Switch value={formData.nri} onValueChange={v => setFormData({ ...formData, nri: v })} trackColor={{ true: theme.primary + '40', false: theme.border }} thumbColor={formData.nri ? theme.primary : theme.textMuted} />
+                                <Switch value={formData.nri} onValueChange={v => setFormData({ ...formData, nri: v })} trackColor={{ true: '#2563EB50', false: theme.border }} thumbColor={formData.nri ? '#2563EB' : theme.textMuted} />
                             </View>
                         </View>
                     </FadeInView>
@@ -1068,11 +909,11 @@ function SearchableDropdown({
                                     {Array.isArray(projects) && projects.map((p) => {
                                         const active = formData.projectName.includes(p.name) || formData.project === p._id;
                                         return (
-                                            <TouchableOpacity key={p._id} style={[styles.projectCard, { borderColor: theme.border, backgroundColor: theme.cardBg }, active && { borderColor: theme.primary, backgroundColor: theme.primary + '08' }]} onPress={() => {
+                                            <TouchableOpacity key={p._id} style={[styles.projectCard, { borderColor: theme.border, backgroundColor: theme.cardBg }, active && { borderColor: '#2563EB', backgroundColor: isDark ? 'rgba(37,99,235,0.16)' : '#EFF6FF' }]} onPress={() => {
                                                 const newList = active ? formData.projectName.filter((n: string) => n !== p.name) : [...formData.projectName, p.name];
                                                 setFormData({ ...formData, projectName: newList, project: newList.length > 0 ? p._id : "" });
                                             }}>
-                                                <Text style={[styles.projectText, { color: theme.textPrimary }, active && { color: theme.primary }]}>{p.name}</Text>
+                                                <Text style={[styles.projectText, { color: theme.textPrimary }, active && { color: isDark ? '#60A5FA' : '#2563EB' }]}>{p.name}</Text>
                                                 <Text style={[styles.projectSub, { color: theme.textSecondary }]}>{p.address?.city || "Unknown City"}</Text>
                                             </TouchableOpacity>
                                         );
@@ -1125,15 +966,15 @@ function SearchableDropdown({
 
                                     {formData.sizeLabel ? (
                                         <FadeInView delay={100}>
-                                            <View style={[styles.tagBox, { backgroundColor: theme.primary + '08', borderColor: theme.primary + '30', borderStyle: 'dashed' }]}>
+                                            <View style={[styles.tagBox, { backgroundColor: isDark ? 'rgba(37,99,235,0.12)' : '#EFF6FF', borderColor: '#2563EB40', borderStyle: 'dashed' }]}>
                                                 <View style={styles.rowAlign}>
                                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                                        <View style={[styles.smallIcon, { backgroundColor: theme.primary }]}>
+                                                        <View style={[styles.smallIcon, { backgroundColor: '#2563EB' }]}>
                                                             <Ionicons name="expand" size={14} color="#fff" />
                                                         </View>
                                                         <View>
                                                             <Text style={[styles.tagLabel, { color: theme.textSecondary }]}>Inventory Size</Text>
-                                                            <Text style={[styles.tagValue, { color: theme.primary }]}>{formData.sizeLabel}</Text>
+                                                            <Text style={[styles.tagValue, { color: isDark ? '#60A5FA' : '#2563EB' }]}>{formData.sizeLabel}</Text>
                                                         </View>
                                                     </View>
                                                     {formData.unitSelectionMode === "Single" && (
@@ -1176,13 +1017,13 @@ function SearchableDropdown({
                         <SectionHeader title="Contact Info" icon="👤" subtitle="Lead identity and communication" />
                         <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
                             {Array.isArray(duplicates) && duplicates.length > 0 && (
-                                <View style={[styles.warningBox, { backgroundColor: theme.primary + '08', borderLeftColor: theme.primary }, isBlocked && { backgroundColor: theme.error + '08', borderLeftColor: theme.error }]}>
-                                    <Text style={[styles.warningTitle, { color: isBlocked ? theme.error : theme.primary }]}>⚠️ {duplicates.length} Similar record(s) found</Text>
+                                <View style={[styles.warningBox, { backgroundColor: isDark ? 'rgba(37,99,235,0.12)' : '#EFF6FF', borderLeftColor: '#2563EB' }, isBlocked && { backgroundColor: theme.error + '14', borderLeftColor: theme.error }]}>
+                                    <Text style={[styles.warningTitle, { color: isBlocked ? theme.error : (isDark ? '#60A5FA' : '#2563EB') }]}>⚠️ {duplicates.length} Similar record(s) found</Text>
                                     {duplicates.map((d, i) => (
                                         <View key={i} style={styles.dupItemRow}>
                                             <Text style={[styles.dupItem, { color: theme.textPrimary, flex: 1 }]}>{d.firstName} {d.lastName} ({d.mobile || (Array.isArray(d.phones) && d.phones[0]?.number) || "No Mobile"})</Text>
                                             <TouchableOpacity 
-                                                style={[styles.importBtn, { backgroundColor: theme.primary }]}
+                                                style={[styles.importBtn, { backgroundColor: '#2563EB' }]}
                                                 onPress={() => {
                                                     setFormData({
                                                         ...formData,
@@ -1271,8 +1112,8 @@ function SearchableDropdown({
 
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 8 }}>
                                     {formData.teams.map((tid: string) => (
-                                        <View key={tid} style={{ backgroundColor: theme.primary + '15', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginRight: 6, marginBottom: 6 }}>
-                                            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.primary }}>{teams.find(t => t._id === tid)?.name || tid}</Text>
+                                        <View key={tid} style={{ backgroundColor: '#2563EB18', borderWidth: 1, borderColor: '#2563EB35', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginRight: 6, marginBottom: 6 }}>
+                                            <Text style={{ fontSize: 10, fontWeight: '700', color: isDark ? '#60A5FA' : '#2563EB' }}>{(teams || []).find(t => t._id === tid)?.name || tid}</Text>
                                         </View>
                                     ))}
                                 </View>
@@ -1301,28 +1142,20 @@ function SearchableDropdown({
     // Remove blocking spinner for "Instant Open" experience
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { backgroundColor: theme.background, borderBottomColor: theme.border, paddingTop: Platform.OS === 'ios' ? 10 : 40, paddingBottom: 16 }]}>
-                <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/leads")} style={[styles.closeBtn, { backgroundColor: theme.inputBg }]} hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}>
-                    <Ionicons name="close" size={24} color={theme.textPrimary} />
-                </TouchableOpacity>
-                <View style={styles.headerTitleContainer}>
-                    <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>{id ? "Edit Lead" : "Add Lead"}</Text>
-                    <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>{FORM_STEPS[step]}</Text>
-                </View>
-                <View style={{ width: 44 }} />
-            </View>
+        <View style={[styles.container, { backgroundColor: isDark ? "#121212" : "#F8FAFC" }]}>
+            <FormHeroHeader
+                title={id ? "Edit Lead" : "Add Lead"}
+                subtitle={`Step ${step + 1} of ${FORM_STEPS.length} • ${FORM_STEPS[step]}`}
+                badgeLabel={id ? "Edit" : "New"}
+                badgeColor={id ? "#D97706" : "#2563EB"}
+                onBack={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/leads"))}
+            />
 
-            <View style={[styles.stepperContainer, { backgroundColor: theme.cardBg, borderBottomColor: theme.border }]}>
-                {FORM_STEPS.map((s, i) => (
-                    <View key={s} style={styles.stepWrapper}>
-                        <View style={[styles.stepDot, { backgroundColor: theme.inputBg }, step >= i && { backgroundColor: theme.primary }]}>
-                            {step > i ? <Ionicons name="checkmark" size={14} color="#fff" /> : <Text style={[styles.stepNumber, { color: theme.textSecondary }, step >= i && { color: "#fff" }]}>{i + 1}</Text>}
-                        </View>
-                        <Text style={[styles.stepLabel, { color: theme.textMuted }, step >= i && { color: theme.primary }]} numberOfLines={1}>{s}</Text>
-                    </View>
-                ))}
-            </View>
+            <FormStepBar
+                steps={FORM_STEPS}
+                currentStep={step}
+                onStepPress={(i) => setStep(i)}
+            />
 
             <ScrollView style={styles.mainScroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
                 <Animated.View style={{ transform: [{ translateX: shakeAnim }] }}>
@@ -1333,7 +1166,7 @@ function SearchableDropdown({
             <MultiSearchableDropdown
                 visible={activeDropdown === 'teams'}
                 onClose={() => setActiveDropdown(null)}
-                options={teams.map(t => ({ label: t.name, value: t._id }))}
+                options={(teams || []).map(t => ({ label: t.name, value: t._id }))}
                 selectedValues={formData.teams}
                 onToggle={(tid) => {
                     const current = formData.teams || [];
@@ -1343,16 +1176,25 @@ function SearchableDropdown({
                 placeholder="Select Assigned Teams"
             />
 
-            <View style={[styles.footer, { backgroundColor: theme.cardBg, borderTopColor: theme.border }]}>
-                {step > 0 && <TouchableOpacity style={[styles.prevBtn, { backgroundColor: theme.inputBg }]} onPress={() => setStep(s => s - 1)}><Text style={[styles.prevBtnText, { color: theme.textSecondary }]}>Back</Text></TouchableOpacity>}
-                {step < FORM_STEPS.length - 1 ? (
-                    <TouchableOpacity style={[styles.nextBtn, { backgroundColor: theme.primary }]} onPress={handleNext}><Text style={styles.nextBtnText}>Continue</Text><Ionicons name="arrow-forward" size={18} color="#fff" style={{ marginLeft: 8 }} /></TouchableOpacity>
-                ) : (
-                    <TouchableOpacity style={[styles.saveBtn, { backgroundColor: theme.success }, (isSaving || (isBlocked && !id)) && styles.disabledBtn]} onPress={handleSave} disabled={isSaving || (isBlocked && !id)}>
-                        {isSaving ? <ActivityIndicator color="#fff" size="small" /> : <><Text style={styles.saveBtnText}>{id ? "Update Lead" : "Create Lead"}</Text><Ionicons name="cloud-upload" size={18} color="#fff" style={{ marginLeft: 8 }} /></>}
-                    </TouchableOpacity>
-                )}
-            </View>
+            {step < FORM_STEPS.length - 1 ? (
+                <FormStickyFooter
+                    primaryLabel="Continue"
+                    onPrimaryPress={handleNext}
+                    primaryIcon="arrow-forward"
+                    secondaryLabel={step > 0 ? "Back" : undefined}
+                    onSecondaryPress={step > 0 ? () => setStep(s => s - 1) : undefined}
+                />
+            ) : (
+                <FormStickyFooter
+                    primaryLabel={id ? "Update Lead" : "Create Lead"}
+                    onPrimaryPress={handleSave}
+                    primaryLoading={isSaving}
+                    primaryDisabled={isSaving || (isBlocked && !id)}
+                    primaryIcon="checkmark-circle"
+                    secondaryLabel="Back"
+                    onSecondaryPress={() => setStep(s => s - 1)}
+                />
+            )}
 
             {/* ── Distribution Engine Feedback Toast ─────────────────────────── */}
             <DistributionToast
@@ -1366,7 +1208,7 @@ function SearchableDropdown({
                 }}
                 duration={4500}
             />
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -1378,31 +1220,31 @@ const styles = StyleSheet.create({
     headerTitleContainer: { alignItems: "center" },
     headerTitle: { fontSize: 18, fontWeight: "800" },
     headerSubtitle: { fontSize: 11, fontWeight: "700", marginTop: 2, textTransform: 'uppercase', letterSpacing: 0.5 },
-    stepperContainer: { flexDirection: "row", justifyContent: "space-between", padding: 20, borderBottomWidth: 1 },
+    stepperContainer: { flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1 },
     stepWrapper: { alignItems: "center", flex: 1 },
-    stepDot: { width: 30, height: 30, borderRadius: 15, justifyContent: "center", alignItems: "center", marginBottom: 6 },
-    stepNumber: { fontSize: 13, fontWeight: "800" },
-    stepLabel: { fontSize: 10, fontWeight: "700" },
+    stepDot: { width: 28, height: 28, borderRadius: 14, justifyContent: "center", alignItems: "center", marginBottom: 5 },
+    stepNumber: { fontSize: 12, fontWeight: "800" },
+    stepLabel: { fontSize: 10.5, fontWeight: "700" },
     mainScroll: { flex: 1 },
-    scrollContent: { padding: SPACING.outer, paddingBottom: 120 },
-    card: { borderRadius: 24, padding: SPACING.card, borderWidth: 1, shadowColor: "#000", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.04, shadowRadius: 16, elevation: 2 },
-    sectionHeader: { marginBottom: 20, marginTop: 10 },
-    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 14 },
-    sectionIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-    sectionIconText: { fontSize: 20 },
-    sectionTitle: { fontSize: 17, fontWeight: "800", letterSpacing: -0.3 },
+    scrollContent: { padding: 16, paddingBottom: 120 },
+    card: { borderRadius: 16, padding: 16, borderWidth: 1 },
+    sectionHeader: { marginBottom: 16, marginTop: 6 },
+    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+    sectionIconBox: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+    sectionIconText: { fontSize: 17 },
+    sectionTitle: { fontSize: 15.5, fontWeight: "800", letterSpacing: -0.2 },
     sectionSubtitle: { fontSize: 12, marginTop: 2, fontWeight: '500' },
-    sectionSeparator: { height: 1, marginTop: 16, opacity: 0.5 },
+    sectionSeparator: { height: 1, marginTop: 12, opacity: 0.5 },
     field: { marginBottom: SPACING.field },
-    fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 8, marginLeft: 4 },
-    inputWrapper: { position: 'relative', height: SPACING.inputHeight, borderRadius: 16, borderWidth: 1.5, justifyContent: 'center' },
-    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 16 },
-    inputIcon: { marginRight: 12 },
-    input: { fontSize: 16, height: '100%', fontWeight: '600', flex: 1 },
-    chipRow: { marginBottom: 12 },
+    fieldLabel: { fontSize: 12.5, fontWeight: "700", marginBottom: 7, marginLeft: 2 },
+    inputWrapper: { position: 'relative', height: SPACING.inputHeight, borderRadius: 12, borderWidth: 1, justifyContent: 'center' },
+    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 14 },
+    inputIcon: { marginRight: 10 },
+    input: { fontSize: 15, height: '100%', fontWeight: '600', flex: 1 },
+    chipRow: { marginBottom: 10 },
     chipRowContent: { paddingRight: 20 },
-    selectableChip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14, borderWidth: 1.5, marginRight: 10, flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
-    selectableChipText: { fontSize: 14, fontWeight: "600" },
+    selectableChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1, marginRight: 8, flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+    selectableChipText: { fontSize: 13.5, fontWeight: "600" },
     chipGroup: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
     subLabel: { fontSize: 12, fontWeight: "700", marginLeft: 4 },
     row: { flexDirection: "row", alignItems: "center", gap: 16 },

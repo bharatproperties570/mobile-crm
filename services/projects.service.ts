@@ -99,3 +99,18 @@ export const deleteProject = async (id: string) => {
     const res = await api.delete(`/projects/${id}`);
     return res.data;
 };
+
+export const getProjectAnalytics = async (id: string) => {
+    const res = await api.get(`/projects/${encodeURIComponent(id)}/analytics`);
+    return res.data;
+};
+
+export const getProjectLeads = async (id: string) => {
+    const res = await api.get(`/projects/${encodeURIComponent(id)}/leads`);
+    return res.data;
+};
+
+export const getProjectActivities = async (id: string) => {
+    const res = await api.get(`/projects/${encodeURIComponent(id)}/activities`);
+    return res.data;
+};

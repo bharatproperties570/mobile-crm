@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useMemo, memo, useRef } from "react";
 import {
     View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView,
-    TextInput, RefreshControl, ActivityIndicator, Dimensions, SafeAreaView, Alert, Linking, Animated, Modal, Pressable, Vibration
+    TextInput, RefreshControl, ActivityIndicator, Dimensions, Alert, Linking, Animated, Modal, Pressable, Vibration, StatusBar
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable } from 'react-native-gesture-handler';
@@ -13,11 +14,14 @@ import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
+import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import FilterModal, { FilterField } from "@/components/FilterModal";
 import { formatSize, getSizeLabel } from "@/utils/format.utils";
+import { shareContent } from "@/utils/share";
+import { useAppWidth } from "@/utils/responsive";
 
 // The list of filter fields is now generated inside the component to allow for dynamic project options.
 
@@ -55,12 +59,44 @@ function lv(field: unknown, getLookupValue?: (type: string, val: any) => string,
 }
 
 function resolveNameFromObject(obj: any, fallback?: any, getLookupValue?: (type: string, val: any) => string, findUser?: (id: string) => any): string {
-    if (obj) {
-        if (obj.fullName) return obj.fullName;
-        if (obj.name) return obj.name;
-        if (obj.firstName) return [obj.firstName, obj.lastName].filter(Boolean).join(" ");
+    if (obj && typeof obj === 'object') {
+        const contact = obj.contact && typeof obj.contact === 'object' ? obj.contact : obj;
+        if (contact.fullName) return contact.fullName;
+        if (contact.name && contact.surname) return `${contact.name} ${contact.surname}`.trim();
+        if (contact.name) return contact.name;
+        if (contact.firstName) return [contact.firstName, contact.lastName].filter(Boolean).join(" ");
     }
     return lv(fallback, getLookupValue, findUser);
+}
+
+function getInventoryDealCardTheme(item: Inventory, isDark: boolean, defaultBg: string) {
+    const intent = String(item.primaryDealIntent || item.dealIntents?.[0] || "").trim().toLowerCase();
+    if (intent === "sell") {
+        return {
+            intent,
+            backgroundColor: isDark ? "rgba(244, 63, 94, 0.12)" : "#ffe4e6",
+            borderLeftColor: "#ec4899",
+        };
+    }
+    if (intent === "rent") {
+        return {
+            intent,
+            backgroundColor: isDark ? "rgba(234, 179, 8, 0.12)" : "#fef9c3",
+            borderLeftColor: "#f59e0b",
+        };
+    }
+    if (intent === "lease") {
+        return {
+            intent,
+            backgroundColor: isDark ? "rgba(59, 130, 246, 0.12)" : "#dbeafe",
+            borderLeftColor: "#3b82f6",
+        };
+    }
+    return {
+        intent: "",
+        backgroundColor: defaultBg,
+        borderLeftColor: undefined as string | undefined,
+    };
 }
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -105,9 +141,11 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
     onSwipeWillOpen?: (ref: any) => void;
 }) => {
     const { theme, isDarkMode } = useTheme();
+    const appWidth = useAppWidth();
+    const gridColumnWidth = (appWidth - 30) / 2;
     const { getLookupValue } = useLookup();
     const { findUser } = useUsers();
-    const isDark = isDarkMode;
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const swipeableRef = useRef<any>(null);
 
     const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -155,6 +193,11 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
     const statusLabel = statusInfo.label;
     const iconName = displayInfo.icon;
     const displayType = displayInfo.typeLabel;
+    const dealCardTheme = getInventoryDealCardTheme(
+        item,
+        isDark,
+        isDark ? (theme.card || "#181818") : "#FFFFFF"
+    );
 
     const renderRightActions = () => (
         <View style={styles.rightActions}>
@@ -191,7 +234,15 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
             >
                 <Animated.View style={[
                     styles.gridCard, 
-                    { backgroundColor: theme.card, borderColor: theme.border, transform: [{ scale: scaleAnim }] }
+                    {
+                        width: gridColumnWidth,
+                        backgroundColor: dealCardTheme.intent ? dealCardTheme.backgroundColor : theme.card,
+                        borderColor: theme.border,
+                        ...(dealCardTheme.borderLeftColor
+                            ? { borderLeftColor: dealCardTheme.borderLeftColor, borderLeftWidth: 4 }
+                            : {}),
+                        transform: [{ scale: scaleAnim }],
+                    }
                 ]}>
                 <View style={[styles.gridMediaSlot, { backgroundColor: statusColor + (isDark ? '20' : '10') }]}>
                     <Ionicons name={iconName as any} size={32} color={statusColor} />
@@ -210,103 +261,179 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
     }
 
     return (
-        <Swipeable 
-            ref={swipeableRef} 
-            renderRightActions={renderRightActions} 
-            renderLeftActions={renderLeftActions} 
+        <Swipeable
+            ref={swipeableRef}
+            renderRightActions={renderRightActions}
+            renderLeftActions={renderLeftActions}
             friction={2}
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
-            <Pressable 
-                onPressIn={() => animatePress(0.97)}
+            <Pressable
+                onPressIn={() => animatePress(0.985)}
                 onPressOut={() => animatePress(1)}
                 onPress={onPress}
             >
-                <Animated.View style={[
-                    styles.listCard, 
-                    { backgroundColor: theme.card, borderColor: theme.border, transform: [{ scale: scaleAnim }] }
-                ]}>
-                <View style={[styles.cardAccent, { backgroundColor: statusColor }]} />
-                <View style={styles.listMain}>
-                    <View style={styles.listHeader}>
-                        <View style={{ flex: 1 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 2 }}>
-                                <Text style={[styles.listUnitNumber, { color: theme.text }]}>{item.unitNumber || item.unitNo || "N/A"}</Text>
+                <Animated.View
+                    testID={`inventory-card-${item._id}`}
+                    style={[
+                        styles.listCard,
+                        {
+                            backgroundColor: dealCardTheme.backgroundColor,
+                            borderColor: theme.border,
+                            ...(dealCardTheme.borderLeftColor
+                                ? { borderLeftColor: dealCardTheme.borderLeftColor, borderLeftWidth: 4 }
+                                : {}),
+                            transform: [{ scale: scaleAnim }],
+                        },
+                    ]}
+                >
+                    <View style={styles.listMain}>
+                        <View style={styles.listHeader}>
+                            <View style={styles.headerLeftWrap}>
+                                <View
+                                    style={[
+                                        styles.unitBadgeBox,
+                                        {
+                                            backgroundColor: statusColor + (isDark ? '24' : '15'),
+                                            borderColor: statusColor + (isDark ? '50' : '35'),
+                                        },
+                                    ]}
+                                >
+                                    <Text style={[styles.unitBadgeText, { color: theme.text }]} numberOfLines={1}>
+                                        {item.unitNumber || item.unitNo || "N/A"}
+                                    </Text>
+                                    <View style={[styles.unitBadgeDot, { backgroundColor: statusColor, borderColor: isDark ? (theme.card || '#181818') : '#FFFFFF' }]} />
+                                </View>
                                 {displayType ? (
-                                    <View style={[styles.typePill, { backgroundColor: statusColor + '10' }]}>
-                                        <Text style={[styles.typePillText, { color: statusColor }]}>{displayType}</Text>
+                                    <View style={[styles.typePill, { backgroundColor: statusColor + '15', flexShrink: 1 }]}>
+                                        <Text style={[styles.typePillText, { color: statusColor }]} numberOfLines={1}>{displayType}</Text>
                                     </View>
                                 ) : null}
                             </View>
-                            <Text numberOfLines={1} style={styles.listProjectContainer}>
-                                <Text style={[styles.listProjectName, { color: theme.textSecondary }]}>{item.projectName || "N/A"}</Text>
-                                <Text style={[styles.listBlockName, { color: theme.textSecondary }]}> • {item.block || "No Block"}</Text>
-                            </Text>
+
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <View style={[styles.statusPill, { backgroundColor: statusColor + "16" }]}>
+                                    <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
+                                    <Text style={[styles.statusPillText, { color: statusColor }]}>{statusLabel}</Text>
+                                </View>
+                                <TouchableOpacity
+                                    style={styles.menuTrigger}
+                                    onPress={(e) => {
+                                        e?.stopPropagation?.();
+                                        onMenuPress();
+                                    }}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Actions for ${item.unitNumber || item.unitNo || 'unit'}`}
+                                >
+                                    <Ionicons name="ellipsis-vertical" size={18} color={theme.textSecondary} />
+                                </TouchableOpacity>
+                            </View>
+                        </View>
+
+                        <View style={styles.listIdentityFull}>
+                            <View style={[styles.listProjectContainer, { flexDirection: 'row', alignItems: 'center' }]}>
+                                <Text style={[styles.listProjectName, { color: theme.text, flexShrink: 1 }]} numberOfLines={1}>
+                                    {item.projectName || "N/A"}
+                                </Text>
+                                <Text style={[styles.listBlockName, { color: theme.textSecondary, flexShrink: 0 }]} numberOfLines={1}>
+                                    {" • "}{item.block || "No Block"}
+                                </Text>
+                            </View>
                             {/* Size shown below project name */}
                             {(item.size || item.sizeUnit || item.sizeConfig || item.sizeLabel) ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 }}>
-                                    <Ionicons name="expand-outline" size={11} color={theme.textSecondary} />
-                                    <Text style={{ fontSize: 12, color: theme.textSecondary, fontWeight: '700' }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2.5 }}>
+                                    <Ionicons name="expand-outline" size={11.5} color="#2563EB" />
+                                    <Text style={{ fontSize: 11.5, color: isDark ? '#93C5FD' : '#2563EB', fontWeight: '700' }}>
                                         {displayInfo.sizeLabel}
                                     </Text>
                                 </View>
                             ) : null}
                         </View>
-                        <View style={{ alignItems: 'flex-end' }}>
-                            <View style={[styles.statusPill, { backgroundColor: statusColor + "15", flexDirection: 'column', alignItems: 'flex-end', gap: 2, paddingVertical: 6 }]}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                    <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
-                                    <Text style={[styles.statusPillText, { color: statusColor }]}>{statusLabel}</Text>
-                                </View>
-                            </View>
-                            <TouchableOpacity style={styles.menuTrigger} onPress={onMenuPress}>
-                                <Ionicons name="ellipsis-vertical" size={18} color={theme.textSecondary} />
-                            </TouchableOpacity>
-                        </View>
-                    </View>
 
-                    {/* Footer: Owner + Associate with phone */}
-                    <View style={[styles.listFooter, { flexDirection: 'column', gap: 6 }]}>
-                        {/* Owner */}
-                        {(item.owners?.[0]?.name || item.ownerName) ? (
-                            <View style={styles.listMeta}>
-                                <Ionicons name="home-outline" size={13} color={theme.success} />
-                                <Text style={[styles.listMetaText, { color: theme.text }]} numberOfLines={1}>
-                                    {resolveNameFromObject(item.owners?.[0], item.ownerName, getLookupValue, findUser)}
-                                </Text>
-                                {(item.owners?.[0]?.phones?.[0]?.number || item.owners?.[0]?.phone || item.ownerPhone) ? (
-                                    <Text style={[styles.listMetaText, { color: theme.textSecondary }]}>
-                                        • {item.owners?.[0]?.phones?.[0]?.number || item.owners?.[0]?.phone || item.ownerPhone}
-                                    </Text>
-                                ) : null}
-                            </View>
-                        ) : null}
-                        {/* Associate */}
-                        {(item.associates?.[0]?.name || item.associatedContact) ? (
-                            <View style={styles.listMeta}>
-                                <Ionicons name="people-outline" size={13} color={isDark ? '#818CF8' : theme.primary} />
-                                <Text style={[styles.listMetaText, { color: theme.text }]} numberOfLines={1}>
-                                    {resolveNameFromObject(item.associates?.[0], item.associatedContact, getLookupValue, findUser)}
-                                </Text>
-                                {(item.associates?.[0]?.phones?.[0]?.number || item.associates?.[0]?.phone || item.associatedPhone) ? (
-                                    <Text style={[styles.listMetaText, { color: theme.textSecondary }]}>
-                                        • {item.associates?.[0]?.phones?.[0]?.number || item.associates?.[0]?.phone || item.associatedPhone}
-                                    </Text>
-                                ) : null}
-                            </View>
-                        ) : null}
-                        {/* If neither owner nor associate, show a subtle placeholder */}
-                        {(!item.owners?.[0]?.name && !item.ownerName && !item.associates?.[0]?.name && !item.associatedContact) ? (
-                            <View style={styles.listMeta}>
-                                <Ionicons name="person-outline" size={13} color={theme.textMuted} />
-                                <Text style={[styles.listMetaText, { color: theme.textMuted }]}>No contact info</Text>
-                            </View>
-                        ) : null}
-                    </View>
+                        {/* Footer: Owner + Associate with phone */}
+                        <View
+                            style={[
+                                styles.listFooter,
+                                {
+                                    backgroundColor: dealCardTheme.intent
+                                        ? (isDark ? 'rgba(255,255,255,0.05)' : 'rgba(255,255,255,0.72)')
+                                        : (isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC'),
+                                    borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0',
+                                    flexDirection: 'column',
+                                    gap: 2.5,
+                                },
+                            ]}
+                        >
+                            {(() => {
+                                const primaryOwner = Array.isArray(item.owners) && item.owners.length > 0 ? item.owners[0] : null;
+                                const ownerDisplay = resolveNameFromObject(primaryOwner, item.ownerName, getLookupValue, findUser);
+                                const hasOwner = Boolean(ownerDisplay && ownerDisplay !== "—");
+                                const ownerPhone =
+                                    primaryOwner?.phones?.[0]?.number ||
+                                    primaryOwner?.phone ||
+                                    primaryOwner?.mobile ||
+                                    item.ownerPhone ||
+                                    "";
+
+                                const primaryAssocEntry = Array.isArray(item.associates) && item.associates.length > 0 ? item.associates[0] : null;
+                                const assocContact =
+                                    primaryAssocEntry?.contact && typeof primaryAssocEntry.contact === 'object'
+                                        ? primaryAssocEntry.contact
+                                        : primaryAssocEntry;
+                                const assocDisplay = resolveNameFromObject(assocContact, item.associatedContact, getLookupValue, findUser);
+                                const hasAssoc = Boolean(assocDisplay && assocDisplay !== "—");
+                                const assocPhone =
+                                    assocContact?.phones?.[0]?.number ||
+                                    assocContact?.phone ||
+                                    assocContact?.mobile ||
+                                    primaryAssocEntry?.phones?.[0]?.number ||
+                                    primaryAssocEntry?.phone ||
+                                    item.associatedPhone ||
+                                    "";
+                                const rawAssocRel = primaryAssocEntry?.relationship;
+                                const assocRel =
+                                    rawAssocRel && typeof rawAssocRel === 'object'
+                                        ? (rawAssocRel.lookup_value || rawAssocRel.name || "")
+                                        : (typeof rawAssocRel === 'string' && !/^[a-f0-9]{24}$/i.test(rawAssocRel)
+                                            ? rawAssocRel
+                                            : (rawAssocRel ? getLookupValue("Relation", rawAssocRel) : ""));
+
+                                return (
+                                    <>
+                                        <View style={styles.listMeta}>
+                                            <Ionicons name="home-outline" size={12.5} color={theme.success || '#10B981'} />
+                                            <Text style={[styles.listMetaText, { color: theme.textSecondary }]}>Owner:</Text>
+                                            <Text style={[styles.listMetaText, { color: hasOwner ? theme.text : theme.textSecondary, flexShrink: 1 }]} numberOfLines={1}>
+                                                {hasOwner ? ownerDisplay : "No Owner"}
+                                            </Text>
+                                            {Boolean(hasOwner && ownerPhone) && (
+                                                <Text style={[styles.listMetaText, { color: theme.textSecondary }]}>
+                                                    • {ownerPhone}
+                                                </Text>
+                                            )}
+                                        </View>
+                                        <View style={styles.listMeta}>
+                                            <Ionicons name="people-outline" size={12.5} color={isDark ? '#818CF8' : '#2563EB'} />
+                                            <Text style={[styles.listMetaText, { color: theme.textSecondary }]}>Associate:</Text>
+                                            <Text style={[styles.listMetaText, { color: hasAssoc ? theme.text : theme.textSecondary, flexShrink: 1 }]} numberOfLines={1}>
+                                                {hasAssoc
+                                                    ? `${assocDisplay}${assocRel && assocRel !== "—" ? ` (${assocRel})` : ""}`
+                                                    : "No Associate"}
+                                            </Text>
+                                            {Boolean(hasAssoc && assocPhone) && (
+                                                <Text style={[styles.listMetaText, { color: theme.textSecondary }]}>
+                                                    • {assocPhone}
+                                                </Text>
+                                            )}
+                                        </View>
+                                    </>
+                                );
+                            })()}
+                        </View>
                     </View>
                 </Animated.View>
             </Pressable>
-        </Swipeable >
+        </Swipeable>
     );
 });
 
@@ -320,8 +447,10 @@ const MemoizedInventoryCard = memo(InventoryCard, (prev, next) => {
 
 export default function InventoryScreen() {
     const { theme, isDarkMode } = useTheme();
+    const appWidth = useAppWidth();
+    const gridColumnWidth = (appWidth - 30) / 2;
     const insets = useSafeAreaInsets();
-    const isDark = isDarkMode;
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const { trackCall } = useCallTracking();
     const router = useRouter();
     const [inventory, setInventory] = useState<Inventory[]>([]);
@@ -670,103 +799,128 @@ export default function InventoryScreen() {
     const handleSMS = (item: Inventory) => handleCommunicationAction(item, 'SMS');
     const handleEmail = (item: Inventory) => handleCommunicationAction(item, 'EMAIL');
 
-    const renderHeader = () => {
-        const total = activeCount + inactiveCount;
-        const activePct = total > 0 ? Math.round((activeCount / total) * 100) : 0;
-        const inactivePct = total > 0 ? Math.round((inactiveCount / total) * 100) : 0;
-        const filtersCount = Object.keys(filters).filter(k => filters[k]?.length > 0).length;
-
-        return (
-            <View style={[styles.headerContainer, { backgroundColor: theme.background, paddingTop: Math.max((insets?.top ?? 0) + 20, 55), paddingBottom: 16 }]}>
-                <View style={[styles.header, { backgroundColor: theme.background, paddingTop: 10 }]}>
-                    <View>
-                        <Text style={[styles.headerTitle, { color: theme.text }]}>Inventory</Text>
-                    </View>
-                    <View style={styles.headerActions}>
-                        <TouchableOpacity style={[styles.mainAddBtn, { backgroundColor: theme.primary }]} onPress={() => router.push("/add-inventory")}>
-                            <Ionicons name="add" size={24} color="#fff" />
-                        </TouchableOpacity>
-                    </View>
-                </View>
-
-                <View style={styles.metricsFlowContainer}>
-                    {/* Inactive Segment (Left) */}
-                    <TouchableOpacity 
-                        style={[
-                            styles.flowSegment, 
-                            { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9' },
-                            styles.inactiveSegment,
-                            activeQuickFilter === 'inactive' && { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.15)' : '#FEF3C7', borderColor: '#F59E0B' }
-                        ]}
-                        onPress={() => handleQuickFilter('inactive')}
-                        activeOpacity={0.7}
-                    >
-                        <View style={styles.segmentContent}>
-                            <Text style={[styles.segmentLabel, { color: activeQuickFilter === 'inactive' ? '#D97706' : theme.textMuted }]}>INACTIVE</Text>
-                            <View style={styles.segmentStats}>
-                                <Text style={[styles.segmentCount, { color: activeQuickFilter === 'inactive' ? '#D97706' : theme.text }]}>{inactiveCount}</Text>
-                                <Text style={[styles.segmentPercent, { color: theme.textMuted }]}>{inactivePct}%</Text>
-                            </View>
-                        </View>
-                    </TouchableOpacity>
-
-                    {/* Active Segment (Right) - Arrow Pointing Right */}
-                    <TouchableOpacity 
-                        style={[
-                            styles.flowSegment, 
-                            { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9' },
-                            styles.activeSegment,
-                            activeQuickFilter === 'active' && { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.15)' : '#ECFDF5', borderColor: '#10B981' }
-                        ]}
-                        onPress={() => handleQuickFilter('active')}
-                        activeOpacity={0.7}
-                    >
-                        <View style={styles.activeContent}>
-                            <Text style={[styles.segmentLabel, { color: activeQuickFilter === 'active' ? '#059669' : theme.textMuted }]}>ACTIVE</Text>
-                            <View style={styles.segmentStats}>
-                                <Text style={[styles.segmentCount, { color: activeQuickFilter === 'active' ? '#059669' : theme.text }]}>{activeCount}</Text>
-                                <Text style={[styles.segmentPercent, { color: theme.textMuted }]}>{activePct}%</Text>
-                            </View>
-                        </View>
-                        {/* The pointing overlap arrow */}
-                        <View style={[styles.flowArrow, { borderLeftColor: activeQuickFilter === 'inactive' ? (isDark ? 'rgba(245, 158, 11, 0.15)' : '#FEF3C7') : (isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9') }]} />
-                    </TouchableOpacity>
-                </View>
-
-                <View style={[styles.commandBar, { backgroundColor: theme.border }]}>
-                    <Ionicons name="search" size={20} color={theme.textMuted} />
-                    <TextInput
-                        style={[styles.commandInput, { color: theme.text }]}
-                        placeholder="Search project or unit..."
-                        placeholderTextColor={theme.textMuted}
-                        value={search}
-                        onChangeText={setSearch}
-                    />
-                    <View style={styles.searchRight}>
-                        <TouchableOpacity 
-                            onPress={() => setSortVisible(true)} 
-                            style={[styles.filterBtn, { backgroundColor: theme.card, marginRight: 8 }]}
-                        >
-                            <Ionicons name="swap-vertical" size={20} color={theme.primary} />
-                        </TouchableOpacity>
-
-                        <TouchableOpacity 
-                            style={[styles.filterBtn, { backgroundColor: theme.card }, filtersCount > 0 && { backgroundColor: theme.primary + '15' }]} 
-                            onPress={() => setShowFilterModal(true)}
-                        >
-                            <Ionicons name="filter" size={20} color={filtersCount > 0 ? theme.primary : theme.text} />
-                            {filtersCount > 0 && <View style={[styles.filterBadge, { backgroundColor: theme.primary }]}><Text style={styles.filterBadgeText}>{filtersCount}</Text></View>}
-                        </TouchableOpacity>
-                    </View>
-                </View>
-            </View>
-        );
-    };
+    const totalMetrics = activeCount + inactiveCount;
+    const activePct = totalMetrics > 0 ? Math.round((activeCount / totalMetrics) * 100) : 0;
+    const inactivePct = totalMetrics > 0 ? Math.round((inactiveCount / totalMetrics) * 100) : 0;
+    const filtersCount = Object.keys(filters).filter(k => filters[k]?.length > 0).length;
 
     return (
-        <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]}>
+        <View style={[styles.safeArea, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+
+            {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
+
+                    <View style={styles.header}>
+                        <View style={styles.headerTitleCol}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.headerTitle}>Inventory</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={styles.whiteCountBadgeText}>{filtered.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.headerSubtitle}>{totalMetrics || inventory.length} Property Units</Text>
+                        </View>
+
+                        <View style={styles.headerActions}>
+                            <TouchableOpacity
+                                onPress={() => setSortVisible(true)}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Sort inventory"
+                            >
+                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.heroIconBtn,
+                                    filtersCount > 0 && { backgroundColor: '#2563EB' },
+                                ]}
+                                onPress={() => setShowFilterModal(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Filter inventory"
+                            >
+                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                                {filtersCount > 0 && (
+                                    <View style={styles.filterBadge}>
+                                        <Text style={styles.filterBadgeText}>{filtersCount}</Text>
+                                    </View>
+                                )}
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                onPress={() => router.push("/add-inventory")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add inventory"
+                            >
+                                <Ionicons name="add" size={20} color="#fff" />
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+
+                    {/* Navy Glass Search Bar */}
+                    <View style={styles.commandBar}>
+                        <Ionicons name="search" size={17} color="#94A3B8" />
+                        <TextInput
+                            style={styles.commandInput}
+                            placeholder="Search project or unit..."
+                            placeholderTextColor="#94A3B8"
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+
+                    {/* Active / Inactive Arrow Flow Metrics inside Navy Hero */}
+                    <View style={styles.metricsFlowContainer}>
+                        <TouchableOpacity
+                            style={[
+                                styles.flowSegment,
+                                styles.inactiveSegment,
+                                activeQuickFilter === 'inactive' && styles.inactiveSegmentActive,
+                            ]}
+                            onPress={() => handleQuickFilter('inactive')}
+                            activeOpacity={0.75}
+                        >
+                            <View style={styles.segmentContent}>
+                                <Text style={[styles.segmentLabel, activeQuickFilter === 'inactive' && { color: '#FBBF24' }]}>INACTIVE</Text>
+                                <View style={styles.segmentStats}>
+                                    <Text style={[styles.segmentCount, activeQuickFilter === 'inactive' && { color: '#FDE68A' }]}>{inactiveCount}</Text>
+                                    <Text style={[styles.segmentPercent, activeQuickFilter === 'inactive' && { color: '#FCD34D' }]}>{inactivePct}%</Text>
+                                </View>
+                            </View>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                            style={[
+                                styles.flowSegment,
+                                styles.activeSegment,
+                                activeQuickFilter === 'active' && styles.activeSegmentActive,
+                            ]}
+                            onPress={() => handleQuickFilter('active')}
+                            activeOpacity={0.75}
+                        >
+                            <View style={styles.activeContent}>
+                                <Text style={[styles.segmentLabel, activeQuickFilter === 'active' && { color: '#34D399' }]}>ACTIVE</Text>
+                                <View style={styles.segmentStats}>
+                                    <Text style={[styles.segmentCount, activeQuickFilter === 'active' && { color: '#A7F3D0' }]}>{activeCount}</Text>
+                                    <Text style={[styles.segmentPercent, activeQuickFilter === 'active' && { color: '#6EE7B7' }]}>{activePct}%</Text>
+                                </View>
+                            </View>
+                            <View style={[styles.flowArrow, { borderLeftColor: activeQuickFilter === 'inactive' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(255, 255, 255, 0.12)' }]} />
+                        </TouchableOpacity>
+                    </View>
+                </SafeAreaView>
+            </View>
+
             {loading ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+                <View style={styles.center}><ActivityIndicator size="large" color="#2563EB" /></View>
             ) : (
                 <FlatList
                     data={filtered}
@@ -809,7 +963,6 @@ export default function InventoryScreen() {
                         />
                     )}
                     contentContainerStyle={styles.list}
-                    ListHeaderComponent={renderHeader()}
                     initialNumToRender={10}
                     maxToRenderPerBatch={10}
                     windowSize={5}
@@ -828,36 +981,56 @@ export default function InventoryScreen() {
             )}
 
             {/* Sort Modal */}
-            <Modal visible={sortVisible} transparent animationType="fade">
-                <Pressable style={styles.modalOverlay} onPress={() => setSortVisible(false)}>
-                    <View style={[styles.sheetContainer, { backgroundColor: theme.card }]}>
-                        <View style={styles.sheetHandle} />
-                        <View style={styles.sheetHeader}>
-                            <Text style={[styles.sheetTitle, { color: theme.text, textAlign: 'center', flex: 1 }]}>SORT INVENTORY</Text>
-                        </View>
-                        <View style={{ padding: 20, gap: 10 }}>
+            <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Sort Inventory"
+                            subtitle="Order units by date, project, or unit number"
+                            accentColor="#2563EB"
+                            icon="swap-vertical"
+                            onClose={() => setSortVisible(false)}
+                            accessibilityLabel="Close sort modal"
+                        />
+                        <View style={{ padding: 18, gap: 10 }}>
                             {[
                                 { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
                                 { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
                                 { label: 'Project Name (A-Z)', by: 'projectName', order: 1, icon: 'business-outline' },
                                 { label: 'Unit Number (1-99)', by: 'unitNo', order: 1, icon: 'grid-outline' },
-                            ].map((opt: any) => (
-                                <TouchableOpacity 
-                                    key={opt.label}
-                                    onPress={() => {
-                                        setSortConfig(opt);
-                                        setSortVisible(false);
-                                    }}
-                                    style={[
-                                        styles.sortItem, 
-                                        sortConfig.label === opt.label && { backgroundColor: theme.primary + '15', borderColor: theme.primary }
-                                    ]}
-                                >
-                                    <Ionicons name={opt.icon as any} size={20} color={sortConfig.label === opt.label ? theme.primary : theme.textMuted} />
-                                    <Text style={{ flex: 1, color: sortConfig.label === opt.label ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
-                                    {sortConfig.label === opt.label && <Ionicons name="checkmark-circle" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            ))}
+                            ].map((opt: any) => {
+                                const selected = sortConfig.label === opt.label;
+                                const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.label}
+                                        onPress={() => {
+                                            setSortConfig(opt);
+                                            setSortVisible(false);
+                                        }}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                borderColor: selected ? activeColor : theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons name={opt.icon as any} size={20} color={selected ? activeColor : theme.textMuted} />
+                                        <Text style={{ flex: 1, color: selected ? activeColor : theme.text, fontWeight: selected ? '800' : '600' }}>{opt.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color={activeColor} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
@@ -865,28 +1038,43 @@ export default function InventoryScreen() {
 
             {/* Contact Picker Modal */}
             <Modal transparent visible={contactPickerVisible} animationType="fade" onRequestClose={() => setContactPickerVisible(false)}>
-                <Pressable style={styles.modalOverlay} onPress={() => setContactPickerVisible(false)}>
-                    <View style={[styles.contactPickerSheet, { backgroundColor: theme.card }]}>
-                        <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
-                        <Text style={[styles.sheetTitle, { color: theme.text }]}>Select Contact</Text>
-                        <Text style={[styles.sheetSub, { color: theme.textLight }]}>Choose who to {pendingAction?.type.toLowerCase()}</Text>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setContactPickerVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                                width: '100%',
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Select Contact"
+                            subtitle={`Choose who to ${pendingAction?.type.toLowerCase() || 'contact'}`}
+                            accentColor="#2563EB"
+                            icon="people"
+                            onClose={() => setContactPickerVisible(false)}
+                            accessibilityLabel="Close contact picker"
+                        />
 
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ padding: 18 }}>
                             {availableContacts.map((contact, idx) => (
                                 <TouchableOpacity
                                     key={idx}
-                                    style={styles.contactItem}
+                                    style={[styles.contactItem, { borderBottomColor: theme.border }]}
                                     onPress={() => {
                                         executeAction(contact, pendingAction!.type, pendingAction!.item);
                                         setContactPickerVisible(false);
                                     }}
                                 >
                                     <View style={styles.contactInfo}>
-                                        <View style={[styles.contactAvatar, { backgroundColor: contact.type === 'Owner' ? theme.danger + '20' : theme.primary + '20' }]}>
+                                        <View style={[styles.contactAvatar, { backgroundColor: contact.type === 'Owner' ? '#EF444420' : '#2563EB20' }]}>
                                             <Ionicons
                                                 name={contact.type === 'Owner' ? "person" : "people"}
                                                 size={18}
-                                                color={contact.type === 'Owner' ? theme.danger : theme.primary}
+                                                color={contact.type === 'Owner' ? '#EF4444' : '#2563EB'}
                                             />
                                         </View>
                                         <View>
@@ -894,7 +1082,7 @@ export default function InventoryScreen() {
                                             <Text style={[styles.contactRole, { color: theme.textLight }]}>{contact.type} • {contact.phone || contact.email}</Text>
                                         </View>
                                     </View>
-                                    <Ionicons name="chevron-forward" size={18} color="#CBD5E1" />
+                                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
                                 </TouchableOpacity>
                             ))}
                         </View>
@@ -904,133 +1092,157 @@ export default function InventoryScreen() {
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={styles.modalOverlay} onPress={closeHub}>
-                    <Animated.View style={[styles.sheetContainer, { backgroundColor: isDark ? '#000000' : '#FFFFFF', transform: [{ translateY: slideAnim }] }]}>
-                        <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
-                        <ScrollView 
-                            showsVerticalScrollIndicator={false}
-                            contentContainerStyle={{ paddingBottom: 60 }}
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={closeHub}>
+                    {(() => {
+                        const invStatus = selectedInv ? getLookupValue("Status", selectedInv.status) : "Available";
+                        const invIsActive = !INACTIVE_STATUSES.some(s => s.toLowerCase() === invStatus.toLowerCase());
+                        const invColorMap = isDark ? STATUS_COLORS_DARK : STATUS_COLORS_LIGHT;
+                        const selectedInvColor = invColorMap[invStatus] || (invIsActive ? '#10B981' : '#F59E0B');
+                        const invCat = selectedInv ? getLookupValue("Category", selectedInv.category) : "";
+                        const invIcon = TYPE_ICONS[invCat] || 'cube';
+
+                        return (
+                        <Animated.View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                    borderColor: theme.border,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                    transform: [{ translateY: slideAnim }],
+                                },
+                            ]}
                         >
-                            <View style={styles.sheetHeader}>
-                                <Text style={[styles.sheetTitle, { color: theme.text }]}>{selectedInv?.projectName || "Inventory Actions"}</Text>
-                                <Text style={[styles.sheetSub, { color: theme.textSecondary }]}>{selectedInv?.unitNumber || selectedInv?.unitNo || "Details"}</Text>
-                            </View>
-
-                            <View style={styles.actionGrid}>
+                        <ActionSheetHeader
+                            title={selectedInv?.projectName || "Inventory Actions"}
+                            subtitle={selectedInv?.unitNumber || selectedInv?.unitNo || "Unit Details"}
+                            accentColor={selectedInvColor}
+                            icon={invIcon}
+                            onClose={closeHub}
+                            accessibilityLabel="Close inventory actions"
+                        />
+                        <ScrollView
+                            showsVerticalScrollIndicator={false}
+                            contentContainerStyle={[actionSheetStyles.sheetBody, { paddingBottom: 32 }]}
+                        >
+                            <View style={actionSheetStyles.actionGrid}>
                                 {selectedInv?.owners?.[0]?.mobile && (
-                                    <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                        const phone = selectedInv?.owners?.[0]?.mobile?.replace(/\D/g, "");
-                                        Linking.openURL(`tel:${phone}`);
-                                        closeHub();
-                                    }}>
-                                        <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.1)' : "#DCFCE7" }]}>
-                                            <Ionicons name="call" size={24} color="#10B981" />
-                                        </View>
-                                        <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Call Owner</Text>
-                                    </TouchableOpacity>
+                                    <ActionGridTile
+                                        icon="call"
+                                        label="Call Owner"
+                                        color="#10B981"
+                                        onPress={() => {
+                                            const phone = selectedInv?.owners?.[0]?.mobile?.replace(/\D/g, "");
+                                            Linking.openURL(`tel:${phone}`);
+                                            closeHub();
+                                        }}
+                                    />
                                 )}
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    router.push(`/add-inventory?id=${selectedInv?._id}`); closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(100, 116, 139, 0.1)' : "#F1F5F9" }]}>
-                                        <Ionicons name="create" size={24} color={isDark ? theme.textSecondary : "#64748B"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Edit</Text>
-                                </TouchableOpacity >
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) router.push(`/add-builtup-details?id=${selectedInv._id}&type=Inventory`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.1)' : "#FEF3C7" }]}>
-                                        <Ionicons name="business" size={24} color="#F59E0B" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Builtup</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) {
-                                        const params = new URLSearchParams();
-                                        params.append('inventoryId', selectedInv._id);
-                                        params.append('projectName', selectedInv.projectName || "");
-                                        params.append('block', selectedInv.block || "");
-                                        params.append('unitNo', selectedInv.unitNumber || selectedInv.unitNo || "");
-                                        params.append('prefill', 'true');
-                                        router.push(`/add-deal?${params.toString()}`);
-                                    }
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(34, 197, 94, 0.1)' : "#DCFCE7" }]}>
-                                        <Ionicons name="briefcase" size={24} color="#22C55E" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Create Deal</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) router.push(`/manage-owners?id=${selectedInv._id}`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(234, 179, 8, 0.1)' : "#FEF9C3" }]}>
-                                        <Ionicons name="person-add" size={24} color="#EAB308" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Owners</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) router.push(`/manage-tags?id=${selectedInv._id}`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(147, 51, 234, 0.1)' : "#F3E8FF" }]}>
-                                        <Ionicons name="pricetag" size={24} color="#9333EA" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Tags</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) router.push(`/add-document?inventoryId=${selectedInv._id}`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(14, 165, 233, 0.1)' : "#F0F9FF" }]}>
-                                        <Ionicons name="document" size={24} color="#0EA5E9" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Add Doc</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) router.push(`/upload-media?inventoryId=${selectedInv._id}`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(236, 72, 153, 0.1)' : "#FDF2F8" }]}>
-                                        <Ionicons name="images" size={24} color="#EC4899" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Upload</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => setShowReassign(!showReassign)}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.1)' : "#F5F3FF" }]}>
-                                        <Ionicons name="person-add" size={24} color="#7C3AED" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Assign</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { Alert.alert("Share", "Sharing unit details..."); closeHub(); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(100, 116, 139, 0.1)' : "#F1F5F9" }]}>
-                                        <Ionicons name="share-social" size={24} color={isDark ? theme.textSecondary : "#64748B"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Share</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedInv) router.push(`/inventory-feedback?id=${selectedInv._id}`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.1)' : "#EEF2FF" }]}>
-                                        <Ionicons name="chatbubble-ellipses" size={24} color={isDark ? '#818CF8' : "#4F46E5"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Feedback</Text>
-                                </TouchableOpacity>
-                            </View >
+                                <ActionGridTile
+                                    icon="create"
+                                    label="Edit"
+                                    color="#2563EB"
+                                    onPress={() => { router.push(`/add-inventory?id=${selectedInv?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="business"
+                                    label="Builtup"
+                                    color="#F59E0B"
+                                    onPress={() => {
+                                        if (selectedInv) router.push(`/add-builtup-details?id=${selectedInv._id}&type=Inventory`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="briefcase"
+                                    label="Create Deal"
+                                    color="#22C55E"
+                                    onPress={() => {
+                                        if (selectedInv) {
+                                            const params = new URLSearchParams();
+                                            params.append('inventoryId', selectedInv._id);
+                                            params.append('projectName', selectedInv.projectName || "");
+                                            params.append('block', selectedInv.block || "");
+                                            params.append('unitNo', selectedInv.unitNumber || selectedInv.unitNo || "");
+                                            params.append('prefill', 'true');
+                                            router.push(`/add-deal?${params.toString()}`);
+                                        }
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="person-add"
+                                    label="Owners"
+                                    color="#EAB308"
+                                    onPress={() => {
+                                        if (selectedInv) router.push(`/manage-owners?id=${selectedInv._id}`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="pricetag"
+                                    label="Tags"
+                                    color="#9333EA"
+                                    onPress={() => {
+                                        if (selectedInv) router.push(`/manage-tags?id=${selectedInv._id}`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="document"
+                                    label="Add Doc"
+                                    color="#0EA5E9"
+                                    onPress={() => {
+                                        if (selectedInv) router.push(`/add-document?inventoryId=${selectedInv._id}`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="images"
+                                    label="Upload"
+                                    color="#EC4899"
+                                    onPress={() => {
+                                        if (selectedInv) router.push(`/upload-media?inventoryId=${selectedInv._id}`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="people"
+                                    label="Assign"
+                                    color="#7C3AED"
+                                    active={showReassign}
+                                    onPress={() => setShowReassign(!showReassign)}
+                                />
+                                <ActionGridTile
+                                    icon="share-social"
+                                    label="Share"
+                                    color="#64748B"
+                                    onPress={() => {
+                                        const inv = selectedInv;
+                                        closeHub();
+                                        if (!inv) return;
+                                        shareContent({
+                                            title: "Inventory Details",
+                                            message: [
+                                                `Unit: ${inv.unitNo || inv.unitNumber || "N/A"}`,
+                                                inv.projectName ? `Project: ${lv(inv.projectName, getLookupValue)}` : null,
+                                                inv.block ? `Block: ${lv(inv.block, getLookupValue)}` : null,
+                                                inv.sizeLabel ? `Size: ${inv.sizeLabel}` : null,
+                                                inv.price ? `Price: ₹${Number(inv.price).toLocaleString("en-IN")}` : null,
+                                            ].filter(Boolean).join("\n"),
+                                        });
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="chatbubble-ellipses"
+                                    label="Feedback"
+                                    color="#4F46E5"
+                                    onPress={() => {
+                                        if (selectedInv) router.push(`/inventory-feedback?id=${selectedInv._id}`);
+                                        closeHub();
+                                    }}
+                                />
+                            </View>
 
                             {showReassign && (
                                 <View style={{ backgroundColor: isDark ? 'rgba(124, 58, 237, 0.05)' : '#F5F3FF', padding: 20, marginTop: 10 }}>
@@ -1081,6 +1293,8 @@ export default function InventoryScreen() {
                             )}
                         </ScrollView>
                     </Animated.View >
+                        );
+                    })()}
                 </Pressable >
             </Modal >
 
@@ -1092,7 +1306,7 @@ export default function InventoryScreen() {
                 initialFilters={filters}
                 fields={inventoryFilterFields}
             />
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -1100,67 +1314,111 @@ const styles = StyleSheet.create({
 
     container: { flex: 1 },
     safeArea: { flex: 1 },
-    headerContainer: { paddingBottom: 16 },
-    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, paddingTop: 12, paddingBottom: 16 },
-    headerTitle: { fontSize: 28, fontWeight: "900", letterSpacing: -0.5 },
-    headerActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    mainAddBtn: { width: 44, height: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
+    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
+    headerTitleCol: { flex: 1 },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    headerTitle: { fontSize: 22, fontWeight: "800", color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    headerSubtitle: { fontSize: 12, color: '#94A3B8', fontWeight: '600', marginTop: 2 },
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        position: 'relative',
+    },
 
-    metricsFlowContainer: { flexDirection: 'row', height: 64, marginHorizontal: 20, marginBottom: 16, borderRadius: 14, overflow: 'hidden' },
-    flowSegment: { flex: 1, justifyContent: 'center', paddingHorizontal: 16, borderLeftWidth: 1, borderColor: 'transparent' },
-    inactiveSegment: { paddingRight: 32 },
+    commandBar: {
+        flexDirection: "row", alignItems: "center",
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.15)',
+        paddingHorizontal: 12, height: 42, borderRadius: 12, marginBottom: 10
+    },
+    commandInput: { flex: 1, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
+
+    metricsFlowContainer: { flexDirection: 'row', height: 50, borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+    flowSegment: { flex: 1, justifyContent: 'center', paddingHorizontal: 14, backgroundColor: 'rgba(255,255,255,0.06)' },
+    inactiveSegment: { paddingRight: 26 },
+    inactiveSegmentActive: { backgroundColor: 'rgba(245, 158, 11, 0.20)' },
     activeSegment: { position: 'relative' },
-    segmentContent: { zIndex: 1 },
-    activeContent: { zIndex: 1, paddingLeft: 20 },
-    segmentLabel: { fontSize: 10, fontWeight: "900", letterSpacing: 1, marginBottom: 4 },
-    segmentStats: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
-    segmentCount: { fontSize: 22, fontWeight: "900" },
-    segmentPercent: { fontSize: 11, fontWeight: "700" },
+    activeSegmentActive: { backgroundColor: 'rgba(16, 185, 129, 0.20)' },
+    segmentContent: { zIndex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    activeContent: { zIndex: 1, paddingLeft: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    segmentLabel: { fontSize: 10, fontWeight: "800", letterSpacing: 0.8, color: '#CBD5E1' },
+    segmentStats: { flexDirection: 'row', alignItems: 'baseline', gap: 5 },
+    segmentCount: { fontSize: 16, fontWeight: "900", color: '#FFFFFF' },
+    segmentPercent: { fontSize: 10.5, fontWeight: "700", color: '#94A3B8' },
     flowArrow: {
-        position: 'absolute', left: -12, top: 0,
+        position: 'absolute', left: -10, top: 0,
         width: 0, height: 0,
-        borderTopWidth: 32, borderBottomWidth: 32,
-        borderLeftWidth: 16, borderTopColor: 'transparent',
+        borderTopWidth: 25, borderBottomWidth: 25,
+        borderLeftWidth: 14, borderTopColor: 'transparent',
         borderBottomColor: 'transparent', zIndex: 0
     },
 
-    commandBar: { 
-        flexDirection: "row", alignItems: "center", marginHorizontal: 20, 
-        paddingHorizontal: 16, height: 50, borderRadius: 12, borderWidth: 1
-    },
-    commandInput: { flex: 1, marginLeft: 12, fontSize: 15, fontWeight: "600" },
-    searchRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    viewModeBtn: { width: 34, height: 34, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
-    filterBtn: { width: 34, height: 34, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
-    filterBadge: { position: 'absolute', top: -4, right: -4, width: 14, height: 14, borderRadius: 7, justifyContent: 'center', alignItems: 'center' },
-    filterBadgeText: { color: '#fff', fontSize: 8, fontWeight: '900' },
-
-    list: { paddingBottom: 100 },
+    list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110 },
     listCard: {
-        flexDirection: "row", marginHorizontal: 10, marginBottom: 8, borderRadius: 18,
-        overflow: "hidden", borderWidth: 1, elevation: 1, shadowOpacity: 0.02, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }
+        marginBottom: 6, borderRadius: 14,
+        overflow: "hidden", borderWidth: 1,
     },
-    cardAccent: { width: 5 },
-    listMain: { flex: 1, padding: 8 },
-    listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 },
-    listUnitNumber: { fontSize: 17, fontWeight: "900" },
-    listProjectContainer: { marginTop: 1 },
-    listProjectName: { fontSize: 14, fontWeight: "800" },
-    listBlockName: { fontSize: 10, fontWeight: "500" },
-    listUnit: { fontSize: 13, fontWeight: "600", marginBottom: 8 },
+    listMain: { flex: 1, paddingHorizontal: 11, paddingVertical: 9 },
+    listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 0 },
+    headerLeftWrap: {
+        flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, paddingRight: 6,
+    },
+    unitBadgeBox: {
+        minWidth: 60, maxWidth: 136, minHeight: 26,
+        paddingHorizontal: 8, paddingVertical: 3,
+        borderRadius: 8, borderWidth: 1,
+        justifyContent: 'center', alignItems: 'center', position: 'relative',
+    },
+    unitBadgeText: { fontSize: 12.5, fontWeight: "800", letterSpacing: -0.2 },
+    unitBadgeDot: {
+        position: 'absolute', bottom: -3, right: -3, width: 9, height: 9,
+        borderRadius: 4.5, borderWidth: 2, borderColor: '#FFFFFF'
+    },
+    listIdentityFull: { marginTop: 4 },
+    listProjectContainer: { marginTop: 0 },
+    listProjectName: { fontSize: 13.5, fontWeight: "800" },
+    listBlockName: { fontSize: 12, fontWeight: "600" },
+    listUnit: { fontSize: 13, fontWeight: "600", marginBottom: 6 },
 
-    statusPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
-    statusDot: { width: 6, height: 6, borderRadius: 3 },
-    statusPillText: { fontSize: 11, fontWeight: "800", textTransform: 'uppercase' },
-    typePill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-    typePillText: { fontSize: 9, fontWeight: "900", textTransform: 'uppercase' },
+    statusPill: { paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 7, flexDirection: 'row', alignItems: 'center', gap: 4 },
+    statusDot: { width: 5.5, height: 5.5, borderRadius: 3 },
+    statusPillText: { fontSize: 10, fontWeight: "800", textTransform: 'uppercase' },
+    typePill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
+    typePillText: { fontSize: 9, fontWeight: "800", textTransform: 'uppercase' },
 
-    listFooter: { marginTop: 6, paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(0,0,0,0.05)' },
-    listMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    listMetaText: { fontSize: 12, fontWeight: "600" },
+    listFooter: { marginTop: 6, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 10, borderWidth: 1 },
+    listMeta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+    listMetaText: { fontSize: 11.5, fontWeight: "600" },
     listMetaContainer: { flex: 1 },
 
-    gridRow: { justifyContent: 'space-between', paddingHorizontal: 16 },
+    gridRow: { justifyContent: 'space-between', paddingHorizontal: 10 },
     gridCard: {
         width: COLUMN_WIDTH, marginBottom: 16,
         borderRadius: 20, overflow: "hidden", borderWidth: 1,

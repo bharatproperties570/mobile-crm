@@ -14,6 +14,8 @@ import {
     type Sequence, type SequenceEnrollment
 } from "@/services/sequences.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { useFormTheme } from "@/components/form/FormPrimitives";
 
 // ── Type Icons ──────────────────────────────────────────────────────────────
 const STEP_ICONS: Record<string, { icon: string; color: string }> = {
@@ -44,6 +46,7 @@ const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }>
 export default function SequencesScreen() {
     const router = useRouter();
     const { id } = useLocalSearchParams<{ id: string }>();
+    const ft = useFormTheme();
 
     const [lead, setLead] = useState<Lead | null>(null);
     const [sequences, setSequences] = useState<Sequence[]>([]);
@@ -190,24 +193,24 @@ export default function SequencesScreen() {
         const sourceInfo = enrollment ? SOURCE_LABELS[enrollment.enrolledBy] ?? SOURCE_LABELS.system : null;
 
         return (
-            <View style={styles.card}>
+            <View style={[styles.card, { backgroundColor: ft.cardBg, borderColor: ft.cardBorder }]}>
                 {/* Card Header */}
                 <TouchableOpacity
                     style={styles.cardHeader}
                     onPress={() => setExpandedSeq(isExpanded ? null : seq.id)}
                     activeOpacity={0.7}
                 >
-                    <View style={[styles.seqIconWrap, { backgroundColor: isEnrolled ? "#DCFCE7" : "#EFF6FF" }]}>
+                    <View style={[styles.seqIconWrap, { backgroundColor: isEnrolled ? "#DCFCE7" : ft.accentSoft }]}>
                         <Ionicons
                             name={isEnrolled ? "checkmark-circle" : "list"}
                             size={22}
-                            color={isEnrolled ? "#16A34A" : "#3B82F6"}
+                            color={isEnrolled ? "#16A34A" : ft.accentBlue}
                         />
                     </View>
 
                     <View style={styles.cardInfo}>
-                        <Text style={styles.seqName}>{seq.name}</Text>
-                        <Text style={styles.seqDesc} numberOfLines={1}>
+                        <Text style={[styles.seqName, { color: ft.primaryText }]}>{seq.name}</Text>
+                        <Text style={[styles.seqDesc, { color: ft.secondaryText }]} numberOfLines={1}>
                             {seq.steps.length} steps · {seq.purpose ?? seq.module}
                         </Text>
                         {isEnrolled && statusStyle && (
@@ -300,34 +303,25 @@ export default function SequencesScreen() {
 
     if (loading) {
         return (
-            <SafeAreaView style={styles.container}>
+            <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
                 <View style={styles.center}>
-                    <ActivityIndicator color="#1E3A8A" size="large" />
-                    <Text style={styles.loadingText}>Loading Sequences…</Text>
+                    <ActivityIndicator color={ft.accentBlue} size="large" />
+                    <Text style={[styles.loadingText, { color: ft.mutedText }]}>Loading Sequences…</Text>
                 </View>
-            </SafeAreaView>
+            </View>
         );
     }
 
     return (
-        <SafeAreaView style={styles.container}>
-            {/* Header */}
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="arrow-back" size={22} color="#1E3A8A" />
-                </TouchableOpacity>
-                <View style={styles.headerTitleWrap}>
-                    <Text style={styles.headerTitle}>Sequences</Text>
-                    {lead && (
-                        <Text style={styles.headerSub} numberOfLines={1}>
-                            {leadName(lead)}
-                        </Text>
-                    )}
-                </View>
-                <TouchableOpacity onPress={onRefresh} style={styles.backBtn}>
-                    <Ionicons name="refresh" size={20} color="#1E3A8A" />
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Sequences"
+                subtitle={lead ? leadName(lead) : "Automated Nurture Engine"}
+                badgeLabel="FLOW"
+                onBack={() => router.back()}
+                rightActionLabel="Refresh"
+                onRightAction={onRefresh}
+            />
 
             {/* Active Enrollments Banner */}
             {activeEnrollments.length > 0 && (
@@ -366,7 +360,7 @@ export default function SequencesScreen() {
                     }
                 />
             </Animated.View>
-        </SafeAreaView>
+        </View>
     );
 }
 

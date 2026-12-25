@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
 import {
     View, Text, StyleSheet, FlatList, TouchableOpacity,
-    ActivityIndicator, RefreshControl, TextInput, Alert, Vibration, Linking, Modal, Pressable, Animated
+    ActivityIndicator, RefreshControl, TextInput, Alert, Vibration, Linking, Modal, Pressable, Animated, StatusBar, ScrollView
 } from "react-native";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -12,40 +12,45 @@ import { Swipeable } from "react-native-gesture-handler";
 import { useUsers } from "@/context/UserContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
-    "Call": { color: "#3B82F6", icon: "call", emoji: "📞" },
-    "Meeting": { color: "#8B5CF6", icon: "people", emoji: "🤝" },
-    "Site Visit": { color: "#10B981", icon: "map", emoji: "🏠" },
-    "Task": { color: "#F59E0B", icon: "checkbox", emoji: "✅" },
+    "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
+    "Email": { color: "#0EA5E9", icon: "mail-outline", emoji: "✉️" },
+    "Meeting": { color: "#7C3AED", icon: "people-outline", emoji: "🤝" },
+    "Site Visit": { color: "#059669", icon: "map-outline", emoji: "🏠" },
+    "Task": { color: "#D97706", icon: "checkbox-outline", emoji: "✅" },
 };
 
 const TYPE_META_DARK: Record<string, { color: string; icon: string; emoji: string }> = {
-    "Call": { color: "#60A5FA", icon: "call", emoji: "📞" },
-    "Meeting": { color: "#A78BFA", icon: "people", emoji: "🤝" },
-    "Site Visit": { color: "#34D399", icon: "map", emoji: "🏠" },
-    "Task": { color: "#FBBF24", icon: "checkbox", emoji: "✅" },
+    "Call": { color: "#60A5FA", icon: "call-outline", emoji: "📞" },
+    "Email": { color: "#38BDF8", icon: "mail-outline", emoji: "✉️" },
+    "Meeting": { color: "#A78BFA", icon: "people-outline", emoji: "🤝" },
+    "Site Visit": { color: "#34D399", icon: "map-outline", emoji: "🏠" },
+    "Task": { color: "#FBBF24", icon: "checkbox-outline", emoji: "✅" },
 };
 
-const STATUS_COLORS_LIGHT: Record<string, { bg: string; text: string }> = {
-    "Pending": { bg: "#FEF3C7", text: "#92400E" },
-    "In Progress": { bg: "#DBEAFE", text: "#1E40AF" },
-    "Completed": { bg: "#D1FAE5", text: "#065F46" },
-    "Deferred": { bg: "#F1F5F9", text: "#64748B" },
-    "Overdue": { bg: "#FEE2E2", text: "#991B1B" },
+const STATUS_COLORS_LIGHT: Record<string, { bg: string; text: string; border: string }> = {
+    "Pending": { bg: "#FEF3C7", text: "#92400E", border: "#FDE68A" },
+    "In Progress": { bg: "#DBEAFE", text: "#1E40AF", border: "#BFDBFE" },
+    "Completed": { bg: "#D1FAE5", text: "#065F46", border: "#A7F3D0" },
+    "Deferred": { bg: "#F1F5F9", text: "#475569", border: "#E2E8F0" },
+    "Overdue": { bg: "#FEE2E2", text: "#991B1B", border: "#FECACA" },
 };
 
-const STATUS_COLORS_DARK: Record<string, { bg: string; text: string }> = {
-    "Pending": { bg: "#92400E30", text: "#FBBF24" },
-    "In Progress": { bg: "#1E40AF30", text: "#60A5FA" },
-    "Completed": { bg: "#065F4630", text: "#34D399" },
-    "Deferred": { bg: "#47556930", text: "#94A3B8" },
-    "Overdue": { bg: "#991B1B30", text: "#F87171" },
+const STATUS_COLORS_DARK: Record<string, { bg: string; text: string; border: string }> = {
+    "Pending": { bg: "rgba(245, 158, 11, 0.16)", text: "#FBBF24", border: "rgba(251, 191, 36, 0.30)" },
+    "In Progress": { bg: "rgba(59, 130, 246, 0.18)", text: "#60A5FA", border: "rgba(96, 165, 250, 0.30)" },
+    "Completed": { bg: "rgba(16, 185, 129, 0.16)", text: "#34D399", border: "rgba(52, 211, 153, 0.30)" },
+    "Deferred": { bg: "rgba(148, 163, 184, 0.14)", text: "#94A3B8", border: "rgba(148, 163, 184, 0.25)" },
+    "Overdue": { bg: "rgba(239, 68, 68, 0.18)", text: "#F87171", border: "rgba(248, 113, 113, 0.35)" },
 };
 
-const PRIORITY_ICONS: Record<string, string> = {
-    "High": "🔴", "Normal": "🟡", "Low": "🟢"
+const PRIORITY_META: Record<string, { color: string; emoji: string }> = {
+    "High": { color: "#EF4444", emoji: "🔴" },
+    "Normal": { color: "#F59E0B", emoji: "🟡" },
+    "Low": { color: "#10B981", emoji: "🟢" },
 };
 
 const TYPE_TABS = ["All", "Call", "Email", "Meeting", "Site Visit", "Task"];
@@ -53,8 +58,15 @@ const STATUS_TABS = ["Pending", "Today", "Overdue", "Completed", "All"];
 
 export default function ActivitiesScreen() {
     const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
-    const insets = useSafeAreaInsets();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const pageBg = isDark ? (theme.background || '#121212') : '#F8FAFC';
+    const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
+    const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+    const subBoxBg = isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC';
+    const primaryText = isDark ? (theme.text || '#FFFFFF') : '#0F172A';
+    const secondaryText = isDark ? (theme.textSecondary || '#CBD5E1') : (theme.textSecondary || '#475569');
+    const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textMuted || theme.textLight || '#64748B');
+    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
     const router = useRouter();
     const { trackCall } = useCallTracking();
     const [activities, setActivities] = useState<Activity[]>([]);
@@ -196,6 +208,7 @@ export default function ActivitiesScreen() {
         if (!a.dueDate || a.status === "Completed") return false;
         return new Date(a.dueDate) < new Date();
     }).length;
+    const completedCount = activities.filter(a => a.status === "Completed").length;
 
     const filteredActivities = useMemo(() => {
         return activities.filter(a => {
@@ -206,6 +219,17 @@ export default function ActivitiesScreen() {
             const isManual = !a.details?.sid && !a.details?.callSid && !a.details?.isAutomated;
             if ((a.type === "Call" || a.type === "Email") && !isManual) return false;
 
+            if (typeFilter !== "All" && a.type !== typeFilter) return false;
+
+            if (search.trim()) {
+                const q = search.toLowerCase();
+                const related = (a as any).relatedTo?.[0];
+                const clientName = related?.name || (a as any).entityName || "";
+                const subj = a.subject || "";
+                if (!subj.toLowerCase().includes(q) && !clientName.toLowerCase().includes(q)) {
+                    return false;
+                }
+            }
 
             if (statusFilter === "Pending") return ["Pending", "In Progress", "Overdue"].includes(a.status);
             if (statusFilter === "Completed") return a.status === "Completed";
@@ -219,7 +243,7 @@ export default function ActivitiesScreen() {
             }
             return true;
         });
-    }, [activities, statusFilter, typeFilter]);
+    }, [activities, statusFilter, typeFilter, search]);
 
     const handlePlayAudio = async (id: string, url: string) => {
         if (!url) {
@@ -289,8 +313,15 @@ export default function ActivitiesScreen() {
         findUser: (id: string) => any;
         onSwipeWillOpen?: (ref: any) => void;
     }) => {
-        const { theme, isDarkMode } = useTheme();
-        const isDark = isDarkMode;
+        const { theme: cardTheme, isDarkMode: cardIsDark } = useTheme();
+        const darkModeActive = Boolean(cardIsDark) || cardTheme.background === '#121212' || cardTheme.background === '#0F172A';
+        const cBg = darkModeActive ? (cardTheme.card || '#181818') : '#FFFFFF';
+        const cBorder = darkModeActive ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+        const cSubBg = darkModeActive ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC';
+        const cText = darkModeActive ? (cardTheme.text || '#FFFFFF') : '#0F172A';
+        const cSecondary = darkModeActive ? (cardTheme.textSecondary || '#CBD5E1') : (cardTheme.textSecondary || '#475569');
+        const cMuted = darkModeActive ? (cardTheme.textMuted || cardTheme.textLight || '#94A3B8') : (cardTheme.textMuted || cardTheme.textLight || '#64748B');
+        const cAccent = darkModeActive ? '#60A5FA' : '#2563EB';
         const swipeableRef = useRef<any>(null);
 
         const scaleAnim = useRef(new Animated.Value(1)).current;
@@ -304,11 +335,15 @@ export default function ActivitiesScreen() {
             }).start();
         };
         const metaMap = isDark ? TYPE_META_DARK : TYPE_META_LIGHT;
-        const meta = metaMap[item.type] || { color: isDark ? "#94A3B8" : "#64748B", icon: "list", emoji: "📌" };
-        const statusStyle = isDark ? (STATUS_COLORS_DARK[item.status] || { bg: "#1E293B", text: "#94A3B8" }) : (STATUS_COLORS_LIGHT[item.status] || { bg: "#F1F5F9", text: "#64748B" });
+        const meta = metaMap[item.type] || { color: isDark ? "#94A3B8" : "#64748B", icon: "list-outline", emoji: "📌" };
+        const statusStyle = isDark
+            ? (STATUS_COLORS_DARK[item.status] || { bg: "rgba(148, 163, 184, 0.14)", text: "#94A3B8", border: "rgba(148, 163, 184, 0.25)" })
+            : (STATUS_COLORS_LIGHT[item.status] || { bg: "#F1F5F9", text: "#475569", border: "#E2E8F0" });
+        const priorityMeta = PRIORITY_META[item.priority] || PRIORITY_META["Normal"];
         const dueDate = item.dueDate ? new Date(item.dueDate) : null;
-        const isToday = dueDate?.toDateString() === new Date().toDateString();
-        const isOverdue = dueDate && dueDate < new Date() && item.status !== "Completed";
+        const isValidDueDate = dueDate && !isNaN(dueDate.getTime());
+        const isToday = isValidDueDate ? dueDate!.toDateString() === new Date().toDateString() : false;
+        const isOverdue = isValidDueDate ? (dueDate! < new Date() && item.status !== "Completed") : false;
         const related = (item as any).relatedTo?.[0];
         const relatedName = related?.name || (item as any).entityName || "";
         const relatedMobile = related?.mobile || "";
@@ -383,61 +418,87 @@ export default function ActivitiesScreen() {
                 onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
             >
                 <Pressable 
-                    onPressIn={() => animatePress(0.97)}
+                    onPressIn={() => animatePress(0.98)}
                     onPressOut={() => animatePress(1)}
                     onPress={onPress}
                 >
                     <Animated.View style={[
                         styles.card, 
-                        { backgroundColor: theme.card, borderColor: theme.border, transform: [{ scale: scaleAnim }] },
-                        isOverdue && styles.cardOverdue, 
-                        isOverdue && isDark && { borderColor: '#EF444430', backgroundColor: '#EF444410' }
+                        { backgroundColor: cBg, borderColor: cBorder, transform: [{ scale: scaleAnim }] },
+                        isOverdue && {
+                            borderColor: darkModeActive ? 'rgba(248, 113, 113, 0.45)' : '#FCA5A5',
+                            backgroundColor: darkModeActive ? 'rgba(239, 68, 68, 0.08)' : '#FFFBFB',
+                        }
                     ]}>
-                    <View style={[styles.cardAccent, { backgroundColor: meta.color }]} />
-                    <View style={styles.cardMain}>
-                        <View style={styles.cardHeader}>
-                            <View style={[styles.typeBadge, { backgroundColor: meta.color + "15" }]}>
-                                <Text style={styles.typeEmoji}>{meta.emoji}</Text>
-                                <Text style={[styles.typeText, { color: meta.color }]}>{item.type.toUpperCase()}</Text>
+                        <View style={styles.cardTopRow}>
+                            <View style={[styles.cardIconBox, { backgroundColor: meta.color + (darkModeActive ? '24' : '15'), borderColor: meta.color + '40' }]}>
+                                <Ionicons name={meta.icon as any} size={18} color={meta.color} />
                             </View>
-                            <View style={[styles.statusBadge, { backgroundColor: statusStyle.bg }]}>
-                                <Text style={[styles.statusBadgeText, { color: statusStyle.text }]}>{item.status}</Text>
+
+                            <View style={{ flex: 1 }}>
+                                <View style={styles.cardHeader}>
+                                    <View style={[styles.typeBadge, { backgroundColor: meta.color + (darkModeActive ? '20' : '14'), borderColor: meta.color + '35' }]}>
+                                        <Text style={styles.typeEmoji}>{meta.emoji}</Text>
+                                        <Text style={[styles.typeText, { color: meta.color }]}>{item.type.toUpperCase()}</Text>
+                                    </View>
+                                    <View style={[styles.statusBadge, { backgroundColor: statusStyle.bg, borderColor: statusStyle.border }]}>
+                                        <Text style={[styles.statusBadgeText, { color: statusStyle.text }]}>{item.status}</Text>
+                                    </View>
+                                </View>
+                                <Text style={[styles.subject, { color: cText }]} numberOfLines={2}>{item.subject}</Text>
                             </View>
                         </View>
 
-                        <Text style={[styles.subject, { color: theme.text }]} numberOfLines={2}>{item.subject}</Text>
-
-                        {relatedName ? (
-                            <View style={styles.clientRow}>
-                                <View style={{ flex: 1 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 }}>
-                                        <Ionicons name="person-circle-outline" size={14} color={theme.textLight} />
-                                        <Text style={[styles.clientName, { color: theme.textSecondary }]}>{relatedName}</Text>
-                                    </View>
+                        {relatedName || relatedMobile || item.details?.audioUrl ? (
+                            <View style={[styles.clientRow, { backgroundColor: cSubBg, borderColor: cBorder }]}>
+                                <View style={styles.clientInfoInline}>
+                                    {relatedName ? (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
+                                            <Ionicons name="person-circle-outline" size={14} color={cMuted} />
+                                            <Text style={[styles.clientName, { color: cSecondary }]} numberOfLines={1}>{relatedName}</Text>
+                                        </View>
+                                    ) : null}
+                                    {relatedName && relatedMobile ? (
+                                        <Text style={[styles.clientDot, { color: cMuted }]}>•</Text>
+                                    ) : null}
                                     {relatedMobile ? (
-                                        <Text style={[styles.clientMobile, { color: theme.textLight }]}>{relatedMobile}</Text>
+                                        <Text style={[styles.clientMobile, { color: cMuted }]} numberOfLines={1}>{relatedMobile}</Text>
                                     ) : null}
                                 </View>
 
                                 <View style={styles.actionGroup}>
                                     {relatedMobile ? (
                                         <>
-                                            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: theme.primary + '15' }]} onPress={() => onCall(relatedMobile, item)}>
-                                                <Ionicons name="call" size={16} color={theme.primary} />
+                                            <TouchableOpacity
+                                                style={[styles.actionBtn, { backgroundColor: '#2563EB' + (darkModeActive ? '24' : '15'), borderColor: '#2563EB35' }]}
+                                                onPress={() => onCall(relatedMobile, item)}
+                                                accessibilityLabel="Call contact"
+                                            >
+                                                <Ionicons name="call" size={13} color={cAccent} />
                                             </TouchableOpacity>
-                                            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: isDark ? '#065F4630' : '#DCFCE7' }]} onPress={() => onWhatsApp(relatedMobile)}>
-                                                <Ionicons name="logo-whatsapp" size={16} color={isDark ? '#34D399' : '#166534'} />
+                                            <TouchableOpacity
+                                                style={[styles.actionBtn, { backgroundColor: darkModeActive ? 'rgba(34, 197, 94, 0.20)' : '#DCFCE7', borderColor: darkModeActive ? 'rgba(74, 222, 128, 0.30)' : '#BBF7D0' }]}
+                                                onPress={() => onWhatsApp(relatedMobile)}
+                                                accessibilityLabel="WhatsApp contact"
+                                            >
+                                                <Ionicons name="logo-whatsapp" size={13} color={darkModeActive ? '#4ADE80' : '#16A34A'} />
                                             </TouchableOpacity>
                                         </>
                                     ) : null}
 
                                     {item.details?.audioUrl ? (
                                         <TouchableOpacity
-                                            style={[styles.playBadge, { backgroundColor: isPlaying ? theme.primary : theme.primary + '15' }]}
+                                            style={[
+                                                styles.playBadge,
+                                                {
+                                                    backgroundColor: isPlaying ? '#2563EB' : ('#2563EB' + (darkModeActive ? '24' : '15')),
+                                                    borderColor: '#2563EB35',
+                                                },
+                                            ]}
                                             onPress={() => onPlayAudio(item._id!, item.details.audioUrl)}
                                         >
-                                            <Ionicons name={isPlaying ? "pause" : "play"} size={12} color={isPlaying ? "#fff" : theme.primary} />
-                                            <Text style={[styles.playBadgeText, { color: isPlaying ? "#fff" : theme.primary }]}>
+                                            <Ionicons name={isPlaying ? "pause" : "play"} size={11} color={isPlaying ? "#fff" : cAccent} />
+                                            <Text style={[styles.playBadgeText, { color: isPlaying ? "#fff" : cAccent }]}>
                                                 {isPlaying ? "PLAYING" : "VOICE"}
                                             </Text>
                                         </TouchableOpacity>
@@ -446,115 +507,198 @@ export default function ActivitiesScreen() {
                             </View>
                         ) : null}
 
-                        <View style={styles.cardFooter}>
+                        <View style={[styles.cardFooter, { borderTopColor: cBorder }]}>
                             <View style={styles.metaGroup}>
-                                <Ionicons name={isOverdue ? "alert-circle" : "calendar-outline"} size={13} color={isOverdue ? "#EF4444" : theme.textMuted} />
-                                <Text style={[styles.metaText, { color: theme.textMuted }, isOverdue && { color: "#EF4444", fontWeight: "800" }]}>
-                                    {isToday ? "Today" : dueDate?.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                                <Ionicons name={isOverdue ? "alert-circle" : "calendar-outline"} size={13} color={isOverdue ? "#EF4444" : cMuted} />
+                                <Text style={[styles.metaText, { color: cMuted }, isOverdue && { color: "#EF4444", fontWeight: "800" }]}>
+                                    {isToday ? "Today" : (isValidDueDate ? dueDate!.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : "No Due Date")}
                                     {item.dueTime ? ` @ ${item.dueTime}` : ""}
                                 </Text>
                             </View>
-                            <View style={styles.metaGroup}>
-                                <Text style={styles.priorityEmoji}>{PRIORITY_ICONS[item.priority] || "🟡"}</Text>
-                                <Text style={[styles.metaText, { color: theme.textMuted }]}>{item.priority}</Text>
+                            <View style={[styles.priorityPill, { backgroundColor: priorityMeta.color + (darkModeActive ? '20' : '14'), borderColor: priorityMeta.color + '35' }]}>
+                                <Text style={styles.priorityEmoji}>{priorityMeta.emoji}</Text>
+                                <Text style={[styles.priorityText, { color: priorityMeta.color }]}>{item.priority || "Normal"}</Text>
                             </View>
                             <View style={styles.assigneeContainer}>
-                                <View style={[styles.assigneeTextContent, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F8FAFC', borderColor: theme.border }]}>
-                                    <Text style={[styles.assigneeName, { color: theme.textSecondary }]} numberOfLines={1}>{assignedName}</Text>
+                                <View style={[styles.assigneeTextContent, { backgroundColor: cSubBg, borderColor: cBorder }]}>
+                                    <Text style={[styles.assigneeName, { color: cSecondary }]} numberOfLines={1}>{assignedName}</Text>
                                     {item.assignedTo?.team && (
-                                        <View style={[styles.teamBadge, { backgroundColor: theme.primary + '15', borderColor: theme.primary + '25' }]}>
-                                            <Text style={[styles.teamBadgeText, { color: theme.primary }]}>{item.assignedTo.team.substring(0, 3).toUpperCase()}</Text>
+                                        <View style={[styles.teamBadge, { backgroundColor: '#2563EB18', borderColor: '#2563EB35' }]}>
+                                            <Text style={[styles.teamBadgeText, { color: cAccent }]}>{item.assignedTo.team.substring(0, 3).toUpperCase()}</Text>
                                         </View>
                                     )}
                                 </View>
                             </View>
                         </View>
-                    </View>
-                </Animated.View>
-            </Pressable>
+                    </Animated.View>
+                </Pressable>
         </Swipeable>
         );
     });
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { paddingTop: Math.max((insets?.top ?? 0) + 20, 55), paddingBottom: 16 }]}>
-                <View>
-                    <Text style={[styles.headerTitle, { color: theme.text }]}>Activities</Text>
-                    <Text style={[styles.headerSubtitle, { color: theme.textLight }]}>{activities.length} scheduled interactions</Text>
-                </View>
-                <TouchableOpacity style={[styles.addBtn, { backgroundColor: theme.primary }]} onPress={() => router.push("/add-activity" as any)}>
-                    <Ionicons name="add" size={26} color="#fff" />
-                </TouchableOpacity>
+        <View style={[styles.container, { backgroundColor: pageBg }]}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+
+            {/* Deep Navy Hero Header matching Lead Details UI */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
+
+                    <View style={styles.topRow}>
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.title}>Activities</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={styles.whiteCountBadgeText}>{activities.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.subtitle}>
+                                {filteredActivities.length} of {activities.length} scheduled interactions
+                            </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <TouchableOpacity
+                                onPress={() => setSortVisible(true)}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Sort activities"
+                            >
+                                <Ionicons name="swap-vertical" size={18} color="#FFFFFF" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => router.push("/add-activity" as any)}
+                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add activity"
+                            >
+                                <Ionicons name="add" size={22} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+
+                    {/* Integrated KPI Strip */}
+                    <View style={styles.kpiRow}>
+                        <TouchableOpacity
+                            style={[styles.kpiItem, statusFilter === 'Pending' && { borderColor: '#FB923C', backgroundColor: 'rgba(251, 146, 60, 0.16)' }]}
+                            onPress={() => setStatusFilter('Pending')}
+                        >
+                            <View style={[styles.kpiIcon, { backgroundColor: 'rgba(251, 146, 60, 0.22)' }]}>
+                                <Ionicons name="time" size={13} color="#FB923C" />
+                            </View>
+                            <View>
+                                <Text style={styles.kpiValue}>{pendingCount}</Text>
+                                <Text style={styles.kpiLabel}>PENDING</Text>
+                            </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.kpiItem, statusFilter === 'Today' && { borderColor: '#60A5FA', backgroundColor: 'rgba(96, 165, 250, 0.16)' }]}
+                            onPress={() => setStatusFilter('Today')}
+                        >
+                            <View style={[styles.kpiIcon, { backgroundColor: 'rgba(96, 165, 250, 0.22)' }]}>
+                                <Ionicons name="today" size={13} color="#60A5FA" />
+                            </View>
+                            <View>
+                                <Text style={styles.kpiValue}>{todayCount}</Text>
+                                <Text style={styles.kpiLabel}>TODAY</Text>
+                            </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.kpiItem, statusFilter === 'Overdue' && { borderColor: '#F87171', backgroundColor: 'rgba(248, 113, 113, 0.16)' }]}
+                            onPress={() => setStatusFilter('Overdue')}
+                        >
+                            <View style={[styles.kpiIcon, { backgroundColor: 'rgba(248, 113, 113, 0.22)' }]}>
+                                <Ionicons name="alert-circle" size={13} color="#F87171" />
+                            </View>
+                            <View>
+                                <Text style={styles.kpiValue}>{overdueCount}</Text>
+                                <Text style={styles.kpiLabel}>OVERDUE</Text>
+                            </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={[styles.kpiItem, statusFilter === 'Completed' && { borderColor: '#34D399', backgroundColor: 'rgba(52, 211, 153, 0.16)' }]}
+                            onPress={() => setStatusFilter('Completed')}
+                        >
+                            <View style={[styles.kpiIcon, { backgroundColor: 'rgba(52, 211, 153, 0.22)' }]}>
+                                <Ionicons name="checkmark-circle" size={13} color="#34D399" />
+                            </View>
+                            <View>
+                                <Text style={styles.kpiValue}>{completedCount}</Text>
+                                <Text style={styles.kpiLabel}>DONE</Text>
+                            </View>
+                        </TouchableOpacity>
+                    </View>
+
+                    {/* Frosted Search Bar */}
+                    <View style={styles.heroSearchBar}>
+                        <Ionicons name="search" size={15} color="#94A3B8" />
+                        <TextInput
+                            style={styles.searchInput}
+                            placeholder="Search Client or Subject..."
+                            placeholderTextColor="#94A3B8"
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear search">
+                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </SafeAreaView>
             </View>
 
-            <View style={styles.statsGrid}>
-                <View style={[styles.statTile, { backgroundColor: isDark ? '#9A341230' : "#FFF7ED" }]}>
-                    <Text style={[styles.statValue, { color: isDark ? '#FB923C' : "#EA580C" }]}>{pendingCount}</Text>
-                    <Text style={[styles.statLabel, { color: isDark ? '#FB923C' : "#64748B" }]}>PENDING</Text>
-                </View>
-                <View style={[styles.statTile, { backgroundColor: isDark ? '#1E40AF30' : "#EFF6FF" }]}>
-                    <Text style={[styles.statValue, { color: isDark ? '#60A5FA' : "#2563EB" }]}>{todayCount}</Text>
-                    <Text style={[styles.statLabel, { color: isDark ? '#60A5FA' : "#64748B" }]}>TODAY</Text>
-                </View>
-                <View style={[styles.statTile, { backgroundColor: isDark ? '#991B1B30' : "#FEF2F2" }]}>
-                    <Text style={[styles.statValue, { color: isDark ? '#F87171' : "#DC2626" }]}>{overdueCount}</Text>
-                    <Text style={[styles.statLabel, { color: isDark ? '#F87171' : "#64748B" }]}>OVERDUE</Text>
-                </View>
-            </View>
-
-            <View style={[styles.commandBar, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                <Ionicons name="search" size={20} color={theme.textMuted} />
-                <TextInput
-                    style={[styles.commandInput, { color: theme.text }]}
-                    placeholder="Search Client or Subject..."
-                    placeholderTextColor={theme.textMuted}
-                    value={search}
-                    onChangeText={setSearch}
-                />
-                <TouchableOpacity onPress={() => setSortVisible(true)} style={styles.sortBtn}>
-                    <Ionicons name="swap-vertical" size={20} color={theme.primary} />
-                </TouchableOpacity>
-            </View>
-
-            <View style={styles.filterTray}>
-                <FlatList
-                    horizontal
-                    data={TYPE_TABS}
-                    keyExtractor={t => t}
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.filterScroll}
-                    renderItem={({ item: t }) => {
+            {/* Type Chips & Status Dock matching Lead Details / Inbox */}
+            <View style={[styles.filterBar, { backgroundColor: cardBg, borderBottomColor: cardBorder }]}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
+                    {TYPE_TABS.map((t) => {
                         const active = typeFilter === t;
                         const metaMap = isDark ? TYPE_META_DARK : TYPE_META_LIGHT;
                         const meta = metaMap[t];
+                        const chipColor = meta ? meta.color : '#2563EB';
                         return (
                             <TouchableOpacity
-                                style={[styles.filterChip, { backgroundColor: theme.card, borderColor: theme.border }, active && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                                key={t}
+                                style={[
+                                    styles.filterChip,
+                                    active
+                                        ? { backgroundColor: chipColor, borderColor: chipColor }
+                                        : { backgroundColor: subBoxBg, borderColor: cardBorder },
+                                ]}
                                 onPress={() => setTypeFilter(t)}
                             >
-                                {meta && <Text style={styles.chipEmoji}>{meta.emoji}</Text>}
-                                <Text style={[styles.chipText, { color: theme.textLight }, active && { color: "#fff" }]}>{t}</Text>
+                                <Ionicons
+                                    name={(meta ? meta.icon : 'apps-outline') as any}
+                                    size={14}
+                                    color={active ? '#FFFFFF' : mutedText}
+                                />
+                                <Text style={[styles.chipText, { color: active ? '#FFFFFF' : secondaryText }]}>{t}</Text>
                             </TouchableOpacity>
                         );
-                    }}
-                />
-            </View>
+                    })}
+                </ScrollView>
 
-            <View style={[styles.statusDock, { borderBottomColor: theme.border }]}>
-                {STATUS_TABS.map(s => (
-                    <TouchableOpacity
-                        key={s}
-                        style={[styles.dockItem, statusFilter === s && { borderBottomColor: theme.primary }]}
-                        onPress={() => setStatusFilter(s)}
-                    >
-                        <Text style={[styles.dockText, { color: theme.textLight }, statusFilter === s && { color: theme.primary }]}>{s}</Text>
-                    </TouchableOpacity>
-                ))}
+                <View style={styles.statusDock}>
+                    {STATUS_TABS.map((s) => {
+                        const active = statusFilter === s;
+                        return (
+                            <TouchableOpacity
+                                key={s}
+                                style={[styles.dockItem, active && { borderBottomColor: accentBlue }]}
+                                onPress={() => setStatusFilter(s)}
+                            >
+                                <Text style={[styles.dockText, { color: active ? accentBlue : mutedText }]}>{s}</Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </View>
             </View>
 
             {loading ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+                <View style={styles.center}>
+                    <ActivityIndicator size="large" color={accentBlue} />
+                    <Text style={[styles.loadingText, { color: secondaryText }]}>Syncing Activities...</Text>
+                </View>
             ) : (
                 <FlatList
                     data={filteredActivities}
@@ -633,55 +777,72 @@ export default function ActivitiesScreen() {
                     maxToRenderPerBatch={10}
                     windowSize={5}
                     removeClippedSubviews={true}
-                    getItemLayout={(data, index) => ({
-                        length: 129,
-                        offset: 129 * index,
-                        index,
-                    })}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchActivities(1, false); }} tintColor={theme.primary} />}
-                    ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchActivities(1, false); }} tintColor={accentBlue} />}
+                    ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 20 }} /> : null}
                     ListEmptyComponent={
-                        <View style={styles.empty}>
-                            <Ionicons name="calendar-outline" size={64} color={theme.border} />
-                            <Text style={[styles.emptyText, { color: theme.textLight }]}>No activities scheduled</Text>
+                        <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                            <View style={[styles.emptyIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF', borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE' }]}>
+                                <Ionicons name="calendar-outline" size={40} color={accentBlue} />
+                            </View>
+                            <Text style={[styles.emptyText, { color: primaryText }]}>No activities scheduled</Text>
+                            <Text style={[styles.emptySub, { color: mutedText }]}>Scheduled calls, meetings, site visits & tasks will appear here.</Text>
                         </View>
                     }
                 />
             )}
 
             {/* Sort Modal */}
-            <Modal visible={sortVisible} transparent animationType="fade">
-                <Pressable style={styles.modalOverlay} onPress={() => setSortVisible(false)}>
-                    <View style={[styles.sheetContainer, { backgroundColor: theme.card }]}>
-                        <View style={styles.sheetHandle} />
-                        <View style={styles.sheetHeader}>
-                            <Text style={[styles.sheetTitle, { color: theme.text, textAlign: 'center', flex: 1 }]}>SORT ACTIVITIES</Text>
-                        </View>
-                        <View style={{ padding: 20, gap: 10 }}>
+            <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: cardBg,
+                                borderColor: cardBorder,
+                                borderTopWidth: isDark ? 1 : 0,
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Sort Activities"
+                            subtitle="Order interactions by recency, due date, or priority"
+                            accentColor="#2563EB"
+                            icon="swap-vertical"
+                            onClose={() => setSortVisible(false)}
+                            accessibilityLabel="Close sort activities"
+                        />
+                        <View style={{ padding: 18, gap: 10 }}>
                             {[
                                 { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
                                 { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
                                 { label: 'Due Date', by: 'dueDate', order: 1, icon: 'calendar-outline' },
                                 { label: 'Priority', by: 'priority', order: 1, icon: 'alert-circle-outline' },
-                            ].map((opt: any) => (
-                                <TouchableOpacity 
-                                    key={opt.label}
-                                    onPress={() => {
-                                        setSortConfig(opt);
-                                        setSortVisible(false);
-                                    }}
-                                    style={[
-                                        styles.sortItem, 
-                                        sortConfig.label === opt.label && { backgroundColor: theme.primary + '15', borderColor: theme.primary }
-                                    ]}
-                                >
-                                    <Ionicons name={opt.icon as any} size={20} color={sortConfig.label === opt.label ? theme.primary : theme.textMuted} />
-                                    <Text style={{ flex: 1, color: sortConfig.label === opt.label ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
-                                    {sortConfig.label === opt.label && <Ionicons name="checkmark-circle" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            ))}
+                            ].map((opt: any) => {
+                                const selected = sortConfig.label === opt.label;
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.label}
+                                        onPress={() => {
+                                            setSortConfig(opt);
+                                            setSortVisible(false);
+                                        }}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: selected ? '#2563EB18' : subBoxBg,
+                                                borderColor: selected ? '#2563EB' : cardBorder,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons name={opt.icon as any} size={20} color={selected ? '#2563EB' : mutedText} />
+                                        <Text style={{ flex: 1, color: selected ? '#2563EB' : primaryText, fontWeight: selected ? '800' : '600' }}>{opt.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color="#2563EB" />}
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
@@ -693,91 +854,179 @@ export default function ActivitiesScreen() {
 const styles = StyleSheet.create({
     container: { flex: 1 },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
+    loadingText: { marginTop: 12, fontSize: 13, fontWeight: "700" },
 
-    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, paddingBottom: 16 },
-    headerTitle: { fontSize: 32, fontWeight: "900", letterSpacing: -1 },
-    headerSubtitle: { fontSize: 13, fontWeight: "600", marginTop: 2 },
-    addBtn: { width: 44, height: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
-
-    statsGrid: { flexDirection: 'row', paddingHorizontal: 20, gap: 12, marginBottom: 16 },
-    statTile: { flex: 1, padding: 16, borderRadius: 20, justifyContent: 'center' },
-    statValue: { fontSize: 24, fontWeight: "900" },
-    statLabel: { fontSize: 10, fontWeight: "800", marginTop: 2 },
-
-    commandBar: {
-        flexDirection: "row", alignItems: "center", marginHorizontal: 20, marginBottom: 16,
-        paddingHorizontal: 16, paddingVertical: 12,
-        borderRadius: 16, borderWidth: 1
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
     },
-    commandInput: { flex: 1, marginLeft: 12, fontSize: 15, fontWeight: "600" },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
+    topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    title: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    subtitle: { fontSize: 12, color: '#94A3B8', fontWeight: '600', marginTop: 2 },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
 
-    filterTray: { marginBottom: 16 },
-    filterScroll: { paddingHorizontal: 20, gap: 10 },
+    kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+    kpiItem: {
+        flex: 1,
+        paddingHorizontal: 8,
+        paddingVertical: 7,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.12)',
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    kpiIcon: { width: 24, height: 24, borderRadius: 7, justifyContent: 'center', alignItems: 'center' },
+    kpiValue: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' },
+    kpiLabel: { fontSize: 9, fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' },
+
+    heroSearchBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderRadius: 12,
+        paddingHorizontal: 12,
+        height: 40,
+        gap: 8,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+    },
+    searchInput: { flex: 1, fontSize: 13, fontWeight: '600', color: '#FFFFFF', padding: 0 },
+
+    filterBar: { borderBottomWidth: 1, paddingTop: 10 },
+    filterScroll: { paddingHorizontal: 14, gap: 8, paddingBottom: 10 },
     filterChip: {
-        flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10,
-        borderRadius: 20, borderWidth: 1.5
+        flexDirection: 'row', alignItems: 'center', paddingHorizontal: 11, paddingVertical: 6,
+        borderRadius: 10, borderWidth: 1, gap: 6
     },
-    chipEmoji: { fontSize: 14, marginRight: 6 },
-    chipText: { fontSize: 13, fontWeight: "700" },
+    chipText: { fontSize: 12, fontWeight: "700" },
 
-    statusDock: { flexDirection: 'row', paddingHorizontal: 20, borderBottomWidth: 1, marginBottom: 12 },
-    dockItem: { paddingVertical: 12, marginRight: 24, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-    dockText: { fontSize: 14, fontWeight: "700" },
+    statusDock: { flexDirection: 'row', paddingHorizontal: 16, gap: 20 },
+    dockItem: { paddingVertical: 9, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+    dockText: { fontSize: 13, fontWeight: "800" },
 
-    list: { paddingHorizontal: 0, paddingBottom: 100 },
+    list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110, gap: 6 },
     card: {
-        flexDirection: "row", marginBottom: 6, marginHorizontal: 10,
-        borderRadius: 20, overflow: "hidden", borderWidth: 1,
-        elevation: 2, shadowColor: "#000", shadowOpacity: 0.03, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }
+        borderRadius: 14,
+        borderWidth: 1,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        shadowColor: "#0B1E3D",
+        shadowOpacity: 0.04,
+        shadowRadius: 6,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 2,
     },
-    cardOverdue: { borderColor: "#EF4444" },
-    cardAccent: { width: 5 },
-    cardMain: { flex: 1, padding: 12 },
-    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+    cardTopRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+    cardIconBox: {
+        width: 38,
+        height: 38,
+        borderRadius: 11,
+        borderWidth: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3, gap: 8 },
 
-    typeBadge: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20, gap: 4 },
-    typeEmoji: { fontSize: 11 },
-    typeText: { fontSize: 9, fontWeight: "900" },
+    typeBadge: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1, gap: 3 },
+    typeEmoji: { fontSize: 9 },
+    typeText: { fontSize: 9, fontWeight: "800" },
 
-    statusBadge: { paddingHorizontal: 6, paddingVertical: 3, borderRadius: 6 },
+    statusBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
     statusBadgeText: { fontSize: 9, fontWeight: "800" },
 
-    subject: { fontSize: 15, fontWeight: "800", lineHeight: 20, marginBottom: 4 },
-    clientRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
-    clientName: { fontSize: 12, fontWeight: "600" },
+    subject: { fontSize: 14, fontWeight: "800", lineHeight: 18 },
+    clientRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        marginTop: 7,
+        paddingHorizontal: 8,
+        paddingVertical: 5,
+        borderRadius: 10,
+        borderWidth: 1,
+    },
+    clientInfoInline: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 5,
+    },
+    clientName: { fontSize: 12, fontWeight: "700", flexShrink: 1 },
+    clientDot: { fontSize: 11, fontWeight: "700" },
+    clientMobile: { fontSize: 11, fontWeight: "600" },
 
-    cardFooter: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    cardFooter: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 7,
+        paddingTop: 7,
+        borderTopWidth: 1,
+    },
     metaGroup: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-    metaText: { fontSize: 12, fontWeight: "600" },
-    priorityEmoji: { fontSize: 12 },
+    metaText: { fontSize: 11, fontWeight: "700" },
+    priorityPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 3,
+        paddingHorizontal: 6,
+        paddingVertical: 1.5,
+        borderRadius: 6,
+        borderWidth: 1,
+    },
+    priorityEmoji: { fontSize: 9 },
+    priorityText: { fontSize: 10, fontWeight: "800" },
 
-    actionGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    actionBtn: { width: 32, height: 32, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
-    clientMobile: { fontSize: 11, fontWeight: "600", marginLeft: 20 },
+    actionGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    actionBtn: { width: 28, height: 28, borderRadius: 8, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
 
-    empty: { alignItems: "center", marginTop: 80, paddingHorizontal: 40 },
-    emptyText: { marginTop: 16, fontSize: 16, fontWeight: "700", textAlign: 'center' },
+    empty: { alignItems: "center", marginTop: 24, borderRadius: 16, borderWidth: 1, paddingVertical: 36, paddingHorizontal: 24 },
+    emptyIconWrap: { width: 80, height: 80, borderRadius: 22, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
+    emptyText: { marginTop: 16, fontSize: 18, fontWeight: "800", textAlign: 'center' },
+    emptySub: { marginTop: 6, fontSize: 13, fontWeight: "500", textAlign: 'center' },
 
-    leftActions: { flexDirection: 'row', marginBottom: 16 },
-    rightActions: { flexDirection: 'row', marginBottom: 16 },
-    swipeAction: { width: 80, height: '100%', justifyContent: 'center', alignItems: 'center' },
-    swipeLabel: { color: '#fff', fontSize: 10, fontWeight: '800', marginTop: 4 },
+    leftActions: { flexDirection: 'row', marginBottom: 8, borderRadius: 14, overflow: 'hidden' },
+    rightActions: { flexDirection: 'row', marginBottom: 8, borderRadius: 14, overflow: 'hidden' },
+    swipeAction: { width: 76, height: '100%', justifyContent: 'center', alignItems: 'center' },
+    swipeLabel: { color: '#fff', fontSize: 10, fontWeight: '800', marginTop: 3 },
 
     assigneeContainer: { flex: 1, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center' },
-    assigneeTextContent: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, borderWidth: 1, gap: 6 },
-    assigneeName: { fontSize: 11, fontWeight: '700', maxWidth: 80 },
-    teamBadge: { paddingHorizontal: 4, paddingVertical: 2, borderRadius: 4, borderWidth: 1 },
+    assigneeTextContent: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8, borderWidth: 1, gap: 5 },
+    assigneeName: { fontSize: 10, fontWeight: '700', maxWidth: 85 },
+    teamBadge: { paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, borderWidth: 1 },
     teamBadgeText: { fontSize: 8, fontWeight: '800' },
 
-    playBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-    playBadgeActive: { backgroundColor: '#2563EB' },
-    playBadgeText: { fontSize: 9, fontWeight: '900', color: '#2563EB' },
+    playBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 8, borderWidth: 1 },
+    playBadgeText: { fontSize: 9, fontWeight: '800' },
 
-    sortBtn: { marginLeft: 8 },
-    modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
-    sheetContainer: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: 40 },
-    sheetHandle: { width: 40, height: 4, backgroundColor: '#cbd5e1', borderRadius: 2, alignSelf: 'center', marginVertical: 12 },
-    sheetHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, marginBottom: 10 },
-    sheetTitle: { fontSize: 18, fontWeight: '900', letterSpacing: -0.5 },
-    sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+    sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, borderWidth: 1 },
 });

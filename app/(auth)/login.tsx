@@ -277,12 +277,12 @@ const styles = StyleSheet.create({
         fontWeight: "700"
     },
     primaryButton: {
-        backgroundColor: "#1DB954",
-        borderRadius: 24,
+        backgroundColor: "#2563EB",
+        borderRadius: 16,
         paddingVertical: 18,
         alignItems: "center",
         justifyContent: "center",
-        shadowColor: "#1DB954",
+        shadowColor: "#2563EB",
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.3,
         shadowRadius: 8,

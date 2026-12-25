@@ -1,14 +1,23 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
-    View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    ActivityIndicator, RefreshControl, Linking, Alert, Animated, SafeAreaView, Dimensions
+    View,
+    Text,
+    StyleSheet,
+    ScrollView,
+    TouchableOpacity,
+    ActivityIndicator,
+    RefreshControl,
+    Linking,
+    Alert,
+    Animated,
+    Dimensions,
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
-import { getProjectById, deleteProject, type Project } from "@/services/projects.service";
+import { getProjectById, deleteProject, getProjectAnalytics, getProjectLeads, type Project } from "@/services/projects.service";
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
 import {
@@ -17,17 +26,29 @@ import {
     partitionInventoryDocuments,
     tagLegacyInventoryMedia,
 } from "@/utils/inventoryDocuments";
+import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
+import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
+import {
+    DetailCard,
+    DetailEmptyBox,
+    DetailInfoRow,
+    DetailSectionHeader,
+} from "@/components/detail/DetailPrimitives";
+import { useAppWidth } from "@/utils/responsive";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
-const TABS = ["Overview", "Activities", "Resources"];
+const TABS = ["Activities", "Overview", "Resources", "Prospects", "Analytics"];
 
 function lv(field: unknown): any {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") return "—";
-    
-    // Handle array of objects/strings (Multi-team support)
+    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") {
+        return "—";
+    }
+
     if (Array.isArray(field)) {
         if (field.length === 0) return "—";
-        return field.map(item => lv(item)).filter(v => v !== "—");
+        const resolved = field.map((item) => lv(item)).filter((v) => v !== "—");
+        return resolved.length > 0 ? resolved.join(", ") : "—";
     }
 
     if (typeof field === "object" && field !== null) {
@@ -39,42 +60,32 @@ function lv(field: unknown): any {
     return str || "—";
 }
 
-function InfoRow({ label, value, accent, icon }: { label: string; value: string | undefined | null; accent?: boolean; icon?: any }) {
-    const { theme } = useTheme();
-    if (!value || value === "—") return null;
-    return (
-        <View style={[styles.infoRow, { borderBottomColor: theme.border }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                {icon && <Ionicons name={icon} size={14} color={theme.textLight} />}
-                <Text style={[styles.infoLabel, { color: theme.textLight }]}>{label}</Text>
-            </View>
-            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: theme.primary }]}>{value}</Text>
-        </View>
-    );
-}
-
 export default function ProjectDetailScreen() {
     const params = useLocalSearchParams<{ id: string }>();
     const id = params.id;
     const router = useRouter();
-    const { theme } = useTheme();
+    const { theme, isDarkMode } = useTheme();
+    const appWidth = useAppWidth();
+    const isDark = Boolean(isDarkMode) || theme.background === "#0F172A";
     const { getLookupValue } = useLookup();
-    
+
     const [project, setProject] = useState<Project | null>(null);
     const [activities, setActivities] = useState<any[]>([]);
+    const [projectLeads, setProjectLeads] = useState<any[]>([]);
+    const [projectAnalytics, setProjectAnalytics] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const hasFocusedOnceRef = useRef<boolean>(false);
 
     const legacyProjectResources = (() => {
         const tagged = [
-            ...tagLegacyInventoryMedia(project?.projectDocuments, 'doc'),
-            ...tagLegacyInventoryMedia(project?.projectImages, 'image'),
-            ...tagLegacyInventoryMedia(project?.projectVideos, 'video'),
+            ...tagLegacyInventoryMedia(project?.projectDocuments, "doc"),
+            ...tagLegacyInventoryMedia(project?.projectImages, "image"),
+            ...tagLegacyInventoryMedia(project?.projectVideos, "video"),
         ];
         const seen = new Set<string>();
         return tagged.filter((item: any) => {
-            const urlKey = item?.url || item?.documentPicture || '';
-            const dedupKey = `${item?._mediaLegacyType || 'doc'}:${urlKey || item?._id || JSON.stringify(item)}`;
+            const urlKey = item?.url || item?.documentPicture || "";
+            const dedupKey = `${item?._mediaLegacyType || "doc"}:${urlKey || item?._id || JSON.stringify(item)}`;
             if (seen.has(dedupKey)) return false;
             seen.add(dedupKey);
             return true;
@@ -89,6 +100,7 @@ export default function ProjectDetailScreen() {
     const { displayDocs, displayMedia } = partitionInventoryDocuments(allDocs, getLookupValue);
     const [refreshing, setRefreshing] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
+    const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const tabScrollViewRef = useRef<ScrollView>(null);
@@ -100,14 +112,27 @@ export default function ProjectDetailScreen() {
         try {
             const [projRes, actRes] = await Promise.all([
                 getProjectById(id as string),
-                getActivities({ entityId: id as string, limit: 100 })
+                getActivities({ entityId: id as string, limit: 100 }),
             ]);
 
             const found = projRes.data || projRes.record || projRes;
             setProject(found || null);
-            setActivities(Array.isArray(actRes?.data) ? actRes.data : (Array.isArray(actRes) ? actRes : []));
+            setActivities(Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : []);
 
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+            Promise.allSettled([
+                typeof getProjectLeads === "function" ? getProjectLeads(id as string).catch(() => null) : Promise.resolve(null),
+                typeof getProjectAnalytics === "function" ? getProjectAnalytics(id as string).catch(() => null) : Promise.resolve(null),
+            ]).then(([leadsR, analyticsR]) => {
+                if (leadsR.status === "fulfilled" && leadsR.value) {
+                    const list = Array.isArray(leadsR.value?.data) ? leadsR.value.data : (Array.isArray(leadsR.value) ? leadsR.value : []);
+                    setProjectLeads(list);
+                }
+                if (analyticsR.status === "fulfilled" && analyticsR.value) {
+                    setProjectAnalytics(analyticsR.value?.data || analyticsR.value);
+                }
+            });
+
+            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
         } catch (err) {
             console.error("[ProjectDetail] Fetch error:", err);
             Alert.alert("Error", "Could not load project info. Please try again.");
@@ -115,7 +140,7 @@ export default function ProjectDetailScreen() {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [id]);
+    }, [id, fadeAnim]);
 
     useFocusEffect(
         useCallback(() => {
@@ -135,13 +160,13 @@ export default function ProjectDetailScreen() {
 
     const onTabPress = (index: number) => {
         setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * SCREEN_WIDTH, animated: true });
+        contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
     };
 
     const onScroll = (event: any) => {
         const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / SCREEN_WIDTH);
-        if (index !== activeTab) {
+        const index = Math.round(offsetX / appWidth);
+        if (index !== activeTab && index >= 0 && index < TABS.length) {
             setActiveTab(index);
         }
     };
@@ -161,69 +186,106 @@ export default function ProjectDetailScreen() {
                             router.replace("/(tabs)/projects");
                         }
                     }
-                }
-            }
+                },
+            },
         ]);
     };
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
-    if (!project) return <View style={[styles.center, { backgroundColor: theme.background }]}><Text style={[styles.noData, { color: theme.textLight }]}>Project not found</Text></View>;
+    if (loading) {
+        return (
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <ActivityIndicator size="large" color={theme.primary} />
+            </View>
+        );
+    }
+    if (!project) {
+        return (
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <Text style={[styles.noData, { color: theme.textLight }]}>Project not found</Text>
+            </View>
+        );
+    }
 
-    const isDark = theme.background === '#0F172A';
     const statusLabel = lookupVal(project.status);
-    const location = project.locationSearch || project.address?.location || project.address?.city || "No Location Specified";
+    const categoryLabel = lookupVal(project.category);
+    const location =
+        project.locationSearch ||
+        project.address?.location ||
+        project.address?.city ||
+        "No Location Specified";
+    const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
+
+    const handleCompleteActivity = (act: any) => {
+        router.push({
+            pathname: "/outcome",
+            params: {
+                id: act._id,
+                entityId: id,
+                entityType: "Project",
+                entityName: project.name,
+                actType: act.type,
+            },
+        });
+    };
+
+    const heroActions: HeroActionItem[] = [
+        {
+            key: "maps",
+            label: "Maps",
+            icon: "map-outline",
+            color: "#22C55E",
+            onPress: () =>
+                Linking.openURL(
+                    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`
+                ),
+        },
+        {
+            key: "doc",
+            label: "Add Doc",
+            icon: "document-text-outline",
+            color: "#38BDF8",
+            onPress: () => router.push(`/add-document?id=${id}&type=Project&mode=document`),
+        },
+        {
+            key: "media",
+            label: "Media",
+            icon: "cloud-upload-outline",
+            color: "#A78BFA",
+            onPress: () => router.push(`/add-document?id=${id}&type=Project&mode=upload`),
+        },
+        {
+            key: "task",
+            label: "Log Task",
+            icon: "calendar-outline",
+            color: "#FBBF24",
+            onPress: () => router.push(`/add-activity?id=${id}&type=Project`),
+        },
+    ];
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <SafeAreaView style={[styles.headerCard, { backgroundColor: theme.card }]}>
-                <View style={styles.navBar}>
-                    <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/projects")} style={[styles.navBtn, { backgroundColor: theme.background }]}>
-                        <Ionicons name="chevron-back" size={24} color={theme.text} />
-                    </TouchableOpacity>
-                    <Text style={[styles.navTitle, { color: theme.text }]}>Project Command</Text>
-                    <View style={{ flexDirection: 'row', gap: 10 }}>
-                        <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.background }]} onPress={() => router.push(`/add-project?id=${id}`)}>
-                            <Ionicons name="create-outline" size={22} color={theme.primary} />
-                        </TouchableOpacity>
-                        <TouchableOpacity style={[styles.navBtn, { backgroundColor: theme.background }]} onPress={handleDelete}>
-                            <Ionicons name="trash-outline" size={22} color={isDark ? '#F87171' : "#EF4444"} />
-                        </TouchableOpacity>
-                    </View>
-                </View>
-
-                {/* Hero Summary */}
-                <View style={styles.heroSummary}>
-                    <View style={[styles.avatarBox, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.15)' : theme.primary + '15' }]}>
-                        <Ionicons name="business" size={28} color={isDark ? '#818CF8' : theme.primary} />
-                    </View>
-                    <View style={styles.heroText}>
-                        <Text style={[styles.heroName, { color: theme.text }]} numberOfLines={1}>{project.name}</Text>
-                        <View style={[styles.statusCapsule, { backgroundColor: isDark ? 'rgba(52, 211, 153, 0.15)' : theme.primary + '15' }]}>
-                            <Text style={[styles.statusCapsuleText, { color: isDark ? '#34D399' : theme.primary }]}>{statusLabel.toUpperCase()}</Text>
-                        </View>
-                    </View>
-                </View>
-
-                {/* Tab Navigation */}
-                <View>
-                    <ScrollView
-                        ref={tabScrollViewRef}
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.tabsScroll}
-                    >
-                        {TABS.map((tab, i) => (
-                            <TouchableOpacity
-                                key={tab}
-                                onPress={() => onTabPress(i)}
-                                style={[styles.tabItem, activeTab === i && { borderBottomColor: theme.primary }]}
-                            >
-                                <Text style={[styles.tabLabel, { color: activeTab === i ? theme.primary : theme.textLight }]}>{tab}</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </ScrollView>
-                </View>
-            </SafeAreaView>
+            <DetailHeroHeader
+                title="Project Details"
+                onBack={() =>
+                    router.canGoBack() ? router.back() : router.replace("/(tabs)/projects")
+                }
+                onEdit={() => router.push(`/add-project?id=${id}`)}
+                onDelete={handleDelete}
+                name={project.name}
+                code={project.reraNumber ? `RERA: ${project.reraNumber}` : undefined}
+                badgeLabel={statusLabel && statusLabel !== "—" ? statusLabel : undefined}
+                badgeColor="#10B981"
+                stageLabel={categoryLabel && categoryLabel !== "—" ? categoryLabel : undefined}
+                stageDotColor="#10B981"
+                onStagePress={() => onTabPress(TABS.indexOf("Overview"))}
+                addressText={location !== "No Location Specified" ? location : undefined}
+                actions={heroActions}
+                lastActivityText={formatHeroDateTime(lastActTime)}
+                tabs={TABS}
+                activeTab={activeTab}
+                onTabPress={onTabPress}
+                tabScrollViewRef={tabScrollViewRef}
+            />
 
             <ScrollView
                 ref={contentScrollViewRef}
@@ -233,206 +295,453 @@ export default function ProjectDetailScreen() {
                 onMomentumScrollEnd={onScroll}
                 style={{ flex: 1 }}
             >
+                {/* 0. Activities */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <ActivityTimelineTab
+                        activities={activities}
+                        onCompleteActivity={handleCompleteActivity}
+                        onAddActivity={() => router.push(`/add-activity?id=${id}&type=Project`)}
+                    />
+                </View>
+
                 {/* 1. Overview */}
-                <View style={styles.tabContent}>
+                <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView
                         contentContainerStyle={styles.innerScroll}
                         showsVerticalScrollIndicator={false}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchData(); }} tintColor={theme.primary} />}
+                        refreshControl={
+                            <RefreshControl
+                                refreshing={refreshing}
+                                onRefresh={() => {
+                                    setRefreshing(true);
+                                    fetchData();
+                                }}
+                                tintColor={theme.primary}
+                            />
+                        }
                     >
                         <Animated.View style={{ opacity: fadeAnim }}>
-                            <View style={styles.quickActions}>
-                                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: theme.primary }]} onPress={() => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`)}>
-                                    <Ionicons name="map" size={20} color="#fff" />
-                                    <Text style={styles.actionBtnText}>Open Maps</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={[styles.actionBtn, styles.actionBtnSoft, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => router.push(`/add-document?id=${id}&type=Project&mode=document`)}>
-                                    <Ionicons name="document-text-outline" size={20} color={theme.primary} />
-                                    <Text style={[styles.actionBtnText, { color: theme.text }]}>Add Doc</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={[styles.actionBtn, styles.actionBtnSoft, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => router.push(`/add-document?id=${id}&type=Project&mode=upload`)}>
-                                    <Ionicons name="cloud-upload-outline" size={20} color={theme.primary} />
-                                    <Text style={[styles.actionBtnText, { color: theme.text }]}>Media</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity style={[styles.actionBtn, styles.actionBtnSoft, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => router.push(`/add-activity?id=${id}&type=Project`)}>
-                                    <Ionicons name="calendar-outline" size={20} color={theme.textLight} />
-                                    <Text style={[styles.actionBtnText, { color: theme.text }]}>Log Task</Text>
-                                </TouchableOpacity>
-                            </View>
-
-                            <View style={[styles.snapshotBar, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <View style={styles.snapItem}>
-                                    <Text style={[styles.snapLabel, { color: theme.textLight }]}>CATEGORY</Text>
-                                    <Text style={[styles.snapValue, { color: theme.text }]}>{lookupVal(project.category)}</Text>
+                            {/* Navy Snapshot Banner matching Lead Details UI */}
+                            <View style={styles.navySnapshotBanner}>
+                                <View style={styles.navySnapCol}>
+                                    <Text style={styles.navySnapLabel}>CATEGORY</Text>
+                                    <Text style={styles.navySnapValue} numberOfLines={1}>
+                                        {categoryLabel || "—"}
+                                    </Text>
                                 </View>
-                                <View style={[styles.snapDivider, { backgroundColor: theme.border }]} />
-                                <View style={styles.snapItem}>
-                                    <Text style={[styles.snapLabel, { color: theme.textLight }]}>AREA</Text>
-                                    <Text style={[styles.snapValue, { color: theme.text }]}>{project.landArea || "—"}</Text>
+                                <View style={styles.navySnapDivider} />
+                                <View style={styles.navySnapCol}>
+                                    <Text style={styles.navySnapLabel}>AREA</Text>
+                                    <Text style={styles.navySnapValue} numberOfLines={1}>
+                                        {project.landArea || "—"}
+                                    </Text>
                                 </View>
-                                <View style={[styles.snapDivider, { backgroundColor: theme.border }]} />
-                                <View style={styles.snapItem}>
-                                    <Text style={[styles.snapLabel, { color: theme.textLight }]}>BLOCKS</Text>
-                                    <Text style={[styles.snapValue, { color: theme.text }]}>{project.blocks?.length || 0}</Text>
+                                <View style={styles.navySnapDivider} />
+                                <View style={styles.navySnapCol}>
+                                    <Text style={styles.navySnapLabel}>BLOCKS</Text>
+                                    <Text style={styles.navySnapValue}>
+                                        {project.blocks?.length || 0}
+                                    </Text>
                                 </View>
                             </View>
 
-                            <View style={styles.mainGrid}>
-                                <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                    <Text style={[styles.sectionTitle, { color: theme.text }]}>Technical Details</Text>
-                                    <InfoRow label="RERA Number" value={project.reraNumber} icon="document-text-outline" accent />
-                                    <InfoRow label="Sub-Category" value={lookupVal(project.subCategory)} icon="list-outline" />
-                                    <InfoRow label="Land Area" value={project.landArea ? `${project.landArea} ${project.landAreaUnit}` : "—"} icon="resize-outline" />
-                                    <InfoRow label="City" value={project.address?.city} icon="location-outline" />
-                                </View>
+                            <DetailCard>
+                                <DetailSectionHeader
+                                    title="Technical Details"
+                                    icon="construct-outline"
+                                    color="#2563EB"
+                                />
+                                <DetailInfoRow
+                                    label="RERA Number"
+                                    value={project.reraNumber}
+                                    icon="document-text-outline"
+                                    iconColor="#2563EB"
+                                    accent
+                                />
+                                <DetailInfoRow
+                                    label="Sub-Category"
+                                    value={lookupVal(project.subCategory)}
+                                    icon="list-outline"
+                                    iconColor="#8B5CF6"
+                                />
+                                <DetailInfoRow
+                                    label="Land Area"
+                                    value={
+                                        project.landArea
+                                            ? `${project.landArea} ${project.landAreaUnit || ""}`
+                                            : "—"
+                                    }
+                                    icon="resize-outline"
+                                    iconColor="#10B981"
+                                />
+                                <DetailInfoRow
+                                    label="City"
+                                    value={project.address?.city}
+                                    icon="location-outline"
+                                    iconColor="#EF4444"
+                                />
+                            </DetailCard>
 
-                                {project.blocks && project.blocks.length > 0 && (
-                                    <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                        <Text style={[styles.sectionTitle, { color: theme.text }]}>Blocks / Phases</Text>
-                                        <View style={styles.blockGrid}>
-                                            {project.blocks.map((b: any, i: number) => (
-                                                <View key={i} style={[styles.blockChip, { backgroundColor: theme.background }]}>
-                                                    <Ionicons name="cube-outline" size={14} color={theme.primary} />
-                                                    <Text style={[styles.blockText, { color: theme.text }]}>{typeof b === 'string' ? b : b.name}</Text>
-                                                </View>
-                                            ))}
-                                        </View>
+                            {project.blocks && project.blocks.length > 0 && (
+                                <DetailCard>
+                                    <DetailSectionHeader
+                                        title="Blocks / Phases"
+                                        icon="layers-outline"
+                                        color="#8B5CF6"
+                                        count={project.blocks.length}
+                                    />
+                                    <View style={styles.blockGrid}>
+                                        {project.blocks.map((b: any, i: number) => (
+                                            <View
+                                                key={i}
+                                                style={[
+                                                    styles.blockChip,
+                                                    {
+                                                        backgroundColor: isDark
+                                                            ? "rgba(255,255,255,0.04)"
+                                                            : "#F8FAFC",
+                                                        borderColor: theme.border,
+                                                    },
+                                                ]}
+                                            >
+                                                <Ionicons name="cube-outline" size={14} color="#2563EB" />
+                                                <Text style={[styles.blockText, { color: theme.text }]}>
+                                                    {typeof b === "string" ? b : b.name}
+                                                </Text>
+                                            </View>
+                                        ))}
                                     </View>
-                                )}
-                            </View>
+                                </DetailCard>
+                            )}
                         </Animated.View>
                     </ScrollView>
                 </View>
 
-                {/* 2. Activities */}
-                <View style={styles.tabContent}>
+                {/* 2. Resources (Documents & Site Media) */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.sectionTitle, { color: theme.text, marginBottom: 0 }]}>Activity Timeline</Text>
-                                <TouchableOpacity onPress={() => router.push(`/add-activity?id=${id}&type=Project`)}>
-                                    <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
-                                </TouchableOpacity>
-                            </View>
-                            {activities.length === 0 ? (
-                                <Text style={styles.emptyText}>No activities recorded yet.</Text>
-                            ) : (
-                                activities.map((act, i) => (
-                                    <View key={i} style={[styles.timelineItem, { borderLeftColor: theme.border }]}>
-                                        <View style={[styles.timelineDot, { backgroundColor: theme.primary }]} />
-                                        <View style={styles.timelineBody}>
-                                            <View style={styles.timelineHeader}>
-                                                <Text style={[styles.timelineType, { color: theme.primary }]}>{act.type?.toUpperCase() || "ACTIVITY"}</Text>
-                                                <Text style={styles.timelineDate}>{new Date(act.createdAt).toLocaleDateString()}</Text>
-                                            </View>
-                                            <Text style={[styles.timelineSubject, { color: theme.text }]}>{act.subject}</Text>
-                                            {(act.description || act.details?.note) && <Text style={[styles.timelineNote, { color: theme.textLight }]}>{act.description || act.details.note}</Text>}
-                                        </View>
-                                    </View>
-                                ))
-                            )}
-                        </View>
-                    </ScrollView>
-                </View>
-
-                {/* 3. Resources (Documents & Media) */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        
-                        <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border, marginBottom: 16 }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.sectionTitle, { color: theme.text, marginBottom: 0 }]}>Documents</Text>
-                                <TouchableOpacity onPress={() => router.push(`/add-document?id=${id}&type=Project&mode=document`)}>
-                                    <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
-                                </TouchableOpacity>
-                            </View>
-                            {(!displayDocs || displayDocs.length === 0) ? (
-                                <Text style={styles.emptyText}>No documents uploaded.</Text>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Documents"
+                                icon="document-text-outline"
+                                color="#2563EB"
+                                count={displayDocs?.length || 0}
+                                rightElement={
+                                    <TouchableOpacity
+                                        onPress={() =>
+                                            router.push(`/add-document?id=${id}&type=Project&mode=document`)
+                                        }
+                                        style={styles.headerAddPill}
+                                        activeOpacity={0.75}
+                                    >
+                                        <Text style={styles.headerAddPillText}>+ Add</Text>
+                                    </TouchableOpacity>
+                                }
+                            />
+                            {!displayDocs || displayDocs.length === 0 ? (
+                                <DetailEmptyBox
+                                    icon="document-text-outline"
+                                    message="No documents uploaded."
+                                />
                             ) : (
                                 displayDocs.map((doc: NormalizedDocument, i: number) => {
                                     const meta = doc.originalData?.metadata;
-                                    const rawDocType = doc.source === 'phase11'
-                                        ? (meta?.type || meta?.documentType || meta?.documentName || doc.name)
-                                        : (doc.originalData?.documentType || doc.originalData?.documentName || doc.name);
-                                    const resolvedFromLookup = rawDocType && typeof rawDocType === 'string'
-                                        ? getLookupValue('Document-Type', rawDocType)
-                                        : '—';
-                                    const docType = resolvedFromLookup !== '—' ? resolvedFromLookup : (lv(rawDocType) !== '—' ? lv(rawDocType) : doc.name);
-                                    const docNo = doc.source === 'phase11' ? (meta?.documentNo || meta?.documentNumber) : doc.originalData?.documentNo;
+                                    const rawDocType =
+                                        doc.source === "phase11"
+                                            ? meta?.type ||
+                                              meta?.documentType ||
+                                              meta?.documentName ||
+                                              doc.name
+                                            : doc.originalData?.documentType ||
+                                              doc.originalData?.documentName ||
+                                              doc.name;
+                                    const resolvedFromLookup =
+                                        rawDocType && typeof rawDocType === "string"
+                                            ? getLookupValue("Document-Type", rawDocType)
+                                            : "—";
+                                    const docType =
+                                        resolvedFromLookup !== "—"
+                                            ? resolvedFromLookup
+                                            : lv(rawDocType) !== "—"
+                                            ? lv(rawDocType)
+                                            : doc.name;
+                                    const docNo =
+                                        doc.source === "phase11"
+                                            ? meta?.documentNo || meta?.documentNumber
+                                            : doc.originalData?.documentNo;
                                     const lifecycle = getDocumentLifecycleInfo(doc);
+                                    const docTint = lifecycle.tintColor || "#2563EB";
 
                                     return (
                                         <TouchableOpacity
                                             key={doc.id || i}
-                                            style={[styles.docRow, { borderBottomColor: theme.border }]}
+                                            style={[
+                                                styles.docCardRow,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
                                             onPress={() => handleDocPreview(doc)}
+                                            activeOpacity={0.75}
                                         >
-                                            <View style={[styles.docIcon, { backgroundColor: (lifecycle.tintColor || theme.primary) + '15' }]}>
-                                                <Ionicons name={lifecycle.iconName} size={20} color={lifecycle.tintColor || theme.primary} />
+                                            <View
+                                                style={[
+                                                    styles.docIconBox,
+                                                    { backgroundColor: docTint + "15" },
+                                                ]}
+                                            >
+                                                <Ionicons
+                                                    name={lifecycle.iconName}
+                                                    size={18}
+                                                    color={docTint}
+                                                />
                                             </View>
                                             <View style={{ flex: 1 }}>
-                                                <Text style={[styles.docName, { color: theme.text }]}>{docType || "Document"}</Text>
-                                                <Text style={[styles.docMeta, { color: lifecycle.tintColor || theme.textLight }]}>
-                                                    {lifecycle.statusHint || (docNo ? `No: ${docNo}` : "No details")}
+                                                <Text style={[styles.docName, { color: theme.text }]}>
+                                                    {docType || "Document"}
+                                                </Text>
+                                                <Text
+                                                    style={[
+                                                        styles.docMeta,
+                                                        { color: lifecycle.tintColor || theme.textSecondary },
+                                                    ]}
+                                                >
+                                                    {lifecycle.statusHint ||
+                                                        (docNo ? `No: ${docNo}` : "No details")}
                                                 </Text>
                                             </View>
-                                            {lifecycle.badgeLabel ? (
-                                                <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor }}>{lifecycle.badgeLabel}</Text>
-                                            ) : (
-                                                <Ionicons name="eye-outline" size={16} color={theme.primary} />
-                                            )}
+                                            <View
+                                                style={[
+                                                    styles.docActionPill,
+                                                    {
+                                                        backgroundColor: lifecycle.badgeLabel
+                                                            ? (lifecycle.tintColor || "#64748B") + "18"
+                                                            : "#2563EB15",
+                                                    },
+                                                ]}
+                                            >
+                                                {lifecycle.badgeLabel ? (
+                                                    <Text
+                                                        style={{
+                                                            fontSize: 10.5,
+                                                            fontWeight: "700",
+                                                            color: lifecycle.tintColor,
+                                                        }}
+                                                    >
+                                                        {lifecycle.badgeLabel}
+                                                    </Text>
+                                                ) : (
+                                                    <Ionicons name="eye-outline" size={18} color="#2563EB" />
+                                                )}
+                                            </View>
                                         </TouchableOpacity>
                                     );
                                 })
                             )}
-                        </View>
+                        </DetailCard>
 
-                        <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.sectionTitle, { color: theme.text, marginBottom: 0 }]}>Site Media</Text>
-                                <TouchableOpacity onPress={() => router.push(`/add-document?id=${id}&type=Project&mode=upload`)}>
-                                    <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Upload</Text>
-                                </TouchableOpacity>
-                            </View>
-                            
-                            <View style={styles.mediaGrid}>
-                                {displayMedia.length === 0 ? (
-                                    <Text style={styles.emptyText}>No media uploaded.</Text>
-                                ) : (
-                                    displayMedia.map((doc: NormalizedDocument, i: number) => {
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Site Media"
+                                icon="images-outline"
+                                color="#8B5CF6"
+                                count={displayMedia.length}
+                                rightElement={
+                                    <TouchableOpacity
+                                        onPress={() =>
+                                            router.push(`/add-document?id=${id}&type=Project&mode=upload`)
+                                        }
+                                        style={styles.headerAddPill}
+                                        activeOpacity={0.75}
+                                    >
+                                        <Text style={styles.headerAddPillText}>+ Upload</Text>
+                                    </TouchableOpacity>
+                                }
+                            />
+
+                            {displayMedia.length === 0 ? (
+                                <DetailEmptyBox icon="images-outline" message="No media uploaded." />
+                            ) : (
+                                <View style={styles.mediaGrid}>
+                                    {displayMedia.map((doc: NormalizedDocument, i: number) => {
                                         const isVideo = isInventoryMediaVideo(doc, getLookupValue);
                                         const lifecycle = getDocumentLifecycleInfo(doc);
-                                        const mediaRestricted = doc.source === 'phase11' && !lifecycle.previewable;
+                                        const mediaRestricted =
+                                            doc.source === "phase11" && !lifecycle.previewable;
                                         const mediaIcon = mediaRestricted
                                             ? lifecycle.iconName
-                                            : (isVideo ? "play-circle" : "image");
-                                        const title = doc.source === 'phase11'
-                                            ? (doc.originalData?.metadata?.name || doc.name || "Media")
-                                            : (doc.originalData?.title || doc.name || "Media");
+                                            : isVideo
+                                            ? "play-circle"
+                                            : "image";
+                                        const title =
+                                            doc.source === "phase11"
+                                                ? doc.originalData?.metadata?.name || doc.name || "Media"
+                                                : doc.originalData?.title || doc.name || "Media";
 
                                         return (
                                             <TouchableOpacity
                                                 key={doc.id || i}
-                                                style={styles.mediaItem}
+                                                style={[styles.mediaItem, { width: (appWidth - 58) / 2 }]}
                                                 onPress={() => handleDocPreview(doc)}
                                             >
-                                                <View style={[styles.mediaPlaceholder, { backgroundColor: theme.background, borderColor: mediaRestricted ? lifecycle.tintColor : theme.border }]}>
-                                                    <Ionicons name={mediaIcon} size={30} color={mediaRestricted ? lifecycle.tintColor : theme.primary} />
+                                                <View
+                                                    style={[
+                                                        styles.mediaPlaceholder,
+                                                        {
+                                                            backgroundColor: isDark
+                                                                ? "rgba(255,255,255,0.03)"
+                                                                : "#F8FAFC",
+                                                            borderColor: mediaRestricted
+                                                                ? lifecycle.tintColor
+                                                                : theme.border,
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Ionicons
+                                                        name={mediaIcon}
+                                                        size={30}
+                                                        color={
+                                                            mediaRestricted
+                                                                ? lifecycle.tintColor
+                                                                : "#2563EB"
+                                                        }
+                                                    />
                                                 </View>
-                                                <Text style={[styles.mediaTitle, { color: theme.text }]} numberOfLines={1}>{title}</Text>
+                                                <Text
+                                                    style={[styles.mediaTitle, { color: theme.text }]}
+                                                    numberOfLines={1}
+                                                >
+                                                    {title}
+                                                </Text>
                                                 {mediaRestricted && lifecycle.badgeLabel && (
-                                                    <Text style={{ fontSize: 10, fontWeight: '700', color: lifecycle.tintColor, marginTop: 2, textAlign: 'center' }}>{lifecycle.badgeLabel}</Text>
+                                                    <Text
+                                                        style={{
+                                                            fontSize: 10,
+                                                            fontWeight: "700",
+                                                            color: lifecycle.tintColor,
+                                                            marginTop: 2,
+                                                            textAlign: "center",
+                                                        }}
+                                                    >
+                                                        {lifecycle.badgeLabel}
+                                                    </Text>
                                                 )}
                                             </TouchableOpacity>
                                         );
-                                    })
-                                )}
-                            </View>
-                        </View>
-                        
+                                    })}
+                                </View>
+                            )}
+                        </DetailCard>
+                    </ScrollView>
+                </View>
+
+                {/* 3. Prospects */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Project Prospects"
+                                icon="people-outline"
+                                color="#2563EB"
+                                count={projectLeads.length}
+                            />
+                            {projectLeads.length === 0 ? (
+                                <DetailEmptyBox icon="people-outline" message="No prospects linked to this project yet." />
+                            ) : (
+                                projectLeads.map((l: any, idx: number) => {
+                                    const lName = [l.firstName, l.lastName].filter(Boolean).join(" ") || l.name || "Prospect";
+                                    return (
+                                        <TouchableOpacity
+                                            key={l._id || idx}
+                                            style={[styles.docCardRow, { backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC", borderColor: theme.border }]}
+                                            onPress={() => l._id && router.push(`/lead-detail?id=${l._id}`)}
+                                        >
+                                            <View style={[styles.docIconBox, { backgroundColor: "#2563EB15" }]}>
+                                                <Ionicons name="person" size={16} color="#2563EB" />
+                                            </View>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>{lName}</Text>
+                                                <Text style={[styles.docMeta, { color: theme.textSecondary }]}>
+                                                    {l.mobile || "No Phone"} • {lv(l.stage) || "Active"}
+                                                </Text>
+                                            </View>
+                                            <Ionicons name="chevron-forward" size={16} color={theme.textLight} />
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </DetailCard>
+                    </ScrollView>
+                </View>
+
+                {/* 4. Visual Analytics */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader title="Project Absorption & Funnel" icon="bar-chart-outline" color="#8B5CF6" />
+                            <DetailInfoRow label="Total Units" value={String(projectAnalytics?.totalUnits ?? project?.totalUnits ?? "—")} icon="grid-outline" />
+                            <DetailInfoRow label="Available Units" value={String(projectAnalytics?.availableUnits ?? "—")} icon="checkmark-circle-outline" iconColor="#10B981" />
+                            <DetailInfoRow label="Active Deals" value={String(projectAnalytics?.totalDeals ?? projectAnalytics?.activeDeals ?? "—")} icon="briefcase-outline" iconColor="#2563EB" />
+                            <DetailInfoRow label="Total Prospects" value={String(projectAnalytics?.totalLeads ?? projectLeads.length)} icon="people-outline" iconColor="#8B5CF6" />
+                            <DetailInfoRow label="Bookings" value={String(projectAnalytics?.totalBookings ?? "—")} icon="ribbon-outline" iconColor="#F59E0B" />
+                        </DetailCard>
                     </ScrollView>
                 </View>
             </ScrollView>
+
+            {/* Lead-Style Floating "+" Action Button */}
+            <TouchableOpacity
+                style={[styles.fab, { backgroundColor: "#5B5CE6", shadowColor: "#5B5CE6" }]}
+                onPress={() => setIsQuickAddOpen(true)}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Quick add action"
+            >
+                <Ionicons name="add" size={28} color="#fff" />
+            </TouchableOpacity>
+
+            <QuickAddActionModal
+                visible={isQuickAddOpen}
+                onClose={() => setIsQuickAddOpen(false)}
+                title="Project Quick Actions"
+                options={[
+                    {
+                        key: "activity",
+                        label: "Log Activity / Task",
+                        subtitle: "Record a site meeting, call, or task",
+                        icon: "time-outline",
+                        color: "#2563EB",
+                        onPress: () => router.push(`/add-activity?id=${id}&type=Project`),
+                    },
+                    {
+                        key: "document",
+                        label: "Add Document",
+                        subtitle: "Upload RERA, brochure, or legal document",
+                        icon: "document-attach-outline",
+                        color: "#10B981",
+                        onPress: () => router.push(`/add-document?id=${id}&type=Project&mode=document`),
+                    },
+                    {
+                        key: "media",
+                        label: "Upload Site Media",
+                        subtitle: "Add photos, elevation renders, or videos",
+                        icon: "cloud-upload-outline",
+                        color: "#8B5CF6",
+                        onPress: () => router.push(`/add-document?id=${id}&type=Project&mode=upload`),
+                    },
+                    {
+                        key: "edit",
+                        label: "Edit Project",
+                        subtitle: "Update RERA, land area, or phases",
+                        icon: "create-outline",
+                        color: "#F59E0B",
+                        onPress: () => router.push(`/add-project?id=${id}`),
+                    },
+                ]}
+            />
         </View>
     );
 }
@@ -440,68 +749,114 @@ export default function ProjectDetailScreen() {
 const styles = StyleSheet.create({
     container: { flex: 1 },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
-    noData: { fontSize: 16, fontWeight: "600" },
-    headerCard: { paddingBottom: 0, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 10, elevation: 5, zIndex: 10 },
-    navBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12 },
-    navBtn: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-    navTitle: { fontSize: 17, fontWeight: "800" },
+    noData: { fontSize: 16, fontWeight: "700" },
+    tabContent: { flex: 1 },
+    innerScroll: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 100 },
 
-    heroSummary: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 15, gap: 15 },
-    avatarBox: { width: 56, height: 56, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-    heroText: { flex: 1 },
-    heroName: { fontSize: 20, fontWeight: "800", marginBottom: 4 },
-    statusCapsule: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, alignSelf: 'flex-start' },
-    statusCapsuleText: { fontSize: 10, fontWeight: "800" },
+    navySnapshotBanner: {
+        backgroundColor: "#0B1E3D",
+        borderRadius: 16,
+        padding: 16,
+        flexDirection: "row",
+        alignItems: "center",
+        marginBottom: 14,
+    },
+    navySnapCol: {
+        flex: 1,
+        alignItems: "center",
+    },
+    navySnapLabel: {
+        fontSize: 9.5,
+        fontWeight: "700",
+        color: "#94A3B8",
+        letterSpacing: 0.6,
+        marginBottom: 4,
+    },
+    navySnapValue: {
+        fontSize: 14,
+        fontWeight: "800",
+        color: "#FFFFFF",
+    },
+    navySnapDivider: {
+        width: 1,
+        height: 28,
+        backgroundColor: "rgba(255,255,255,0.14)",
+    },
 
-    tabsScroll: { paddingHorizontal: 20, gap: 25 },
-    tabItem: { paddingVertical: 12, borderBottomWidth: 3, borderBottomColor: 'transparent' },
-    tabLabel: { fontSize: 14, fontWeight: '800' },
+    blockGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+    blockChip: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 10,
+        borderWidth: 1,
+    },
+    blockText: { fontSize: 12.5, fontWeight: "700" },
 
-    tabContent: { width: SCREEN_WIDTH, flex: 1 },
-    innerScroll: { padding: 20, paddingBottom: 100 },
+    headerAddPill: {
+        backgroundColor: "#2563EB15",
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+    },
+    headerAddPillText: {
+        color: "#2563EB",
+        fontSize: 12,
+        fontWeight: "700",
+    },
 
-    quickActions: { flexDirection: 'row', gap: 12, marginBottom: 20 },
-    actionBtn: { flex: 1, height: 48, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-    actionBtnSoft: { borderWidth: 1 },
-    actionBtnText: { color: "#fff", fontWeight: "800", fontSize: 11 },
+    docCardRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 8,
+        gap: 12,
+    },
+    docIconBox: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    docName: { fontSize: 13.5, fontWeight: "700" },
+    docMeta: { fontSize: 11.5, marginTop: 2 },
+    docActionPill: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        alignItems: "center",
+        justifyContent: "center",
+    },
 
-    snapshotBar: { padding: 16, borderRadius: 20, borderWidth: 1, flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20 },
-    snapItem: { flex: 1, alignItems: 'center' },
-    snapLabel: { fontSize: 9, fontWeight: "800", marginBottom: 4 },
-    snapValue: { fontSize: 14, fontWeight: "800" },
-    snapDivider: { width: 1, height: '60%', alignSelf: 'center' },
+    mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+    mediaItem: { width: "48%", marginBottom: 12 },
+    mediaPlaceholder: {
+        width: "100%",
+        height: 100,
+        borderRadius: 12,
+        borderWidth: 1,
+        justifyContent: "center",
+        alignItems: "center",
+    },
+    mediaTitle: { fontSize: 12, fontWeight: "700", marginTop: 6, textAlign: "center" },
 
-    mainGrid: {},
-    sectionCard: { padding: 20, borderRadius: 22, borderWidth: 1, marginBottom: 20 },
-    sectionTitle: { fontSize: 16, fontWeight: "800", marginBottom: 16 },
-    sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
-
-    infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1 },
-    infoLabel: { fontSize: 14, fontWeight: "600" },
-    infoValue: { fontSize: 14, fontWeight: "700" },
-
-    emptyText: { textAlign: 'center', padding: 20, fontSize: 13, opacity: 0.5, fontWeight: '600' },
-
-    timelineItem: { borderLeftWidth: 2, marginLeft: 10, paddingLeft: 20, paddingBottom: 25 },
-    timelineDot: { width: 12, height: 12, borderRadius: 6, position: 'absolute', left: -7, top: 0 },
-    timelineBody: { marginTop: -4 },
-    timelineHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
-    timelineType: { fontSize: 10, fontWeight: '800' },
-    timelineDate: { fontSize: 10, color: '#94a3b8', fontWeight: '600' },
-    timelineSubject: { fontSize: 14, fontWeight: '700', marginBottom: 4 },
-    timelineNote: { fontSize: 12, lineHeight: 18 },
-
-    blockGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    blockChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: '#F1F5F9' },
-    blockText: { fontSize: 12, fontWeight: "700" },
-
-    docRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, gap: 12 },
-    docIcon: { width: 40, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-    docName: { fontSize: 14, fontWeight: '700' },
-    docMeta: { fontSize: 11 },
-
-    mediaGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-    mediaItem: { width: (SCREEN_WIDTH - 80) / 2, marginBottom: 15 },
-    mediaPlaceholder: { width: '100%', height: 100, borderRadius: 12, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
-    mediaTitle: { fontSize: 12, fontWeight: '700', marginTop: 5, textAlign: 'center' },
+    fab: {
+        position: "absolute",
+        bottom: 28,
+        right: 20,
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        justifyContent: "center",
+        alignItems: "center",
+        elevation: 8,
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+        shadowOffset: { width: 0, height: 5 },
+    },
 });

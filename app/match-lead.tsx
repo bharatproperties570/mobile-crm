@@ -1,10 +1,13 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, FlatList, ActivityIndicator, Alert, Linking, Share, Modal, ScrollView } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, FlatList, ActivityIndicator, Alert, Linking, Modal, ScrollView } from "react-native";
+import { shareContent } from "@/utils/share";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { getLeadById, type Lead, updateLead } from "@/services/leads.service";
 import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import api from "@/services/api";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { useFormTheme } from "@/components/form/FormPrimitives";
 
 export default function MatchScreen() {
     const router = useRouter();
@@ -52,7 +55,7 @@ export default function MatchScreen() {
                 
                 const matchRes = await api.get(`/leads/match`, { params });
                 if (matchRes.data && matchRes.data.success) {
-                    setMatches(matchRes.data.data || []);
+                    setMatches(matchRes.data.matchingLeads || matchRes.data.data || []);
                 }
             }
         } catch (e) {
@@ -119,10 +122,10 @@ export default function MatchScreen() {
             if (supported) {
                 await Linking.openURL(url);
             } else {
-                await Share.share({ message });
+                await shareContent({ title: "Matching Properties", message });
             }
         } catch (e) {
-            await Share.share({ message });
+            await shareContent({ title: "Matching Properties", message });
         }
     };
 
@@ -207,25 +210,21 @@ export default function MatchScreen() {
         );
     };
 
+    const ft = useFormTheme();
+
     return (
-        <View style={styles.container}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()}>
-                    <Ionicons name="arrow-back" size={24} color="#1E3A8A" />
-                </TouchableOpacity>
-                <View style={styles.titleWrap}>
-                    <Text style={styles.headerTitle}>{dealId ? "Match Leads" : "Match Deals"}</Text>
-                    <Text style={styles.headerSub}>
-                        {dealId ? `Potential for ${deal?.projectName || "Property"}` : `Finding for ${lead?.firstName || "Lead"}`}
-                    </Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowSettings(true)} style={styles.settingsBtn}>
-                    <Ionicons name="options-outline" size={24} color="#1E3A8A" />
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title={dealId ? "Match Leads" : "Match Deals"}
+                subtitle={dealId ? `Potential for ${deal?.projectName || "Property"}` : `Finding for ${lead?.firstName || "Lead"}`}
+                badgeLabel="MATCH"
+                onBack={() => router.back()}
+                rightActionLabel="Tune"
+                onRightAction={() => setShowSettings(true)}
+            />
 
             {loading ? (
-                <View style={styles.center}><ActivityIndicator color="#1E3A8A" size="large" /></View>
+                <View style={styles.center}><ActivityIndicator color={ft.accentBlue} size="large" /></View>
             ) : (
                 <FlatList
                     data={matches}

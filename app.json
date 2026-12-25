@@ -9,7 +9,7 @@
     "userInterfaceStyle": "dark",
     "backgroundColor": "#121212",
     "ios": {
-      "supportsTablet": false,
+      "supportsTablet": true,
       "bundleIdentifier": "com.bharatproperties.crm",
       "backgroundColor": "#121212",
       "infoPlist": {
@@ -72,9 +72,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "e4f6775c-5192-495f-a493-6af01be6995c"
+        "projectId": "8a273a2e-193d-4d23-86b9-3e41ba6c398a"
       }
     },
-    "owner": "realdeal570"
+    "owner": "bharatproperties"
   }
 }

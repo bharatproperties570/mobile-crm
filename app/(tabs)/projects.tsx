@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useMemo, memo, useRef } from "react";
 import {
     View, Text, StyleSheet, SectionList, TouchableOpacity,
-    TextInput, RefreshControl, ActivityIndicator, Dimensions, Animated, Modal, Pressable, Alert, ScrollView
+    TextInput, RefreshControl, ActivityIndicator, Dimensions, Animated, Modal, Pressable, Alert, ScrollView, StatusBar
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { getProjects, updateProject, type Project } from "@/services/projects.service";
@@ -14,6 +15,8 @@ import FilterModal, { FilterField } from "@/components/FilterModal";
 import { useUsers } from "@/context/UserContext";
 import { Vibration } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { shareContent } from "@/utils/share";
 
 const PROJECT_FILTER_FIELDS: FilterField[] = [
     { key: "status", label: "Status", type: "lookup", lookupType: "ProjectStatus" },
@@ -31,8 +34,8 @@ function getStatusProgress(status: string, isDark: boolean) {
 }
 
 const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project; onPress: () => void; onMenuPress: () => void }) => {
-    const { theme } = useTheme();
-    const isDark = theme.background === '#0F172A';
+    const { theme, isDarkMode } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const { getLookupValue } = useLookup();
     const statusLabel = getLookupValue('ProjectStatus', project.status);
     const progress = getStatusProgress(statusLabel, isDark);
@@ -51,57 +54,90 @@ const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project;
     };
 
     return (
-        <Pressable 
-            onPressIn={() => animatePress(0.97)}
+        <Pressable
+            onPressIn={() => animatePress(0.985)}
             onPressOut={() => animatePress(1)}
             onPress={onPress}
         >
-            <Animated.View style={[
-                styles.card, 
-                { backgroundColor: theme.card, borderColor: theme.border, transform: [{ scale: scaleAnim }] }
-            ]}>
-            <View style={[styles.cardAccent, { backgroundColor: progress.color }]} />
-            <View style={styles.cardMain}>
-                <View style={styles.cardHeader}>
+            <Animated.View
+                style={[
+                    styles.card,
+                    {
+                        backgroundColor: isDark ? theme.card : "#FFFFFF",
+                        borderColor: theme.border,
+                        transform: [{ scale: scaleAnim }],
+                    },
+                ]}
+            >
+                <View style={styles.cardTopRow}>
+                    <View style={[styles.projectBadgeIcon, { backgroundColor: progress.color + (isDark ? "24" : "15") }]}>
+                        <Ionicons name="business" size={18} color={progress.color} />
+                        <View style={[styles.projectBadgeDot, { backgroundColor: progress.color, borderColor: isDark ? (theme.card || "#181818") : "#FFFFFF" }]} />
+                    </View>
+
                     <View style={styles.identityGroup}>
-                        <Text style={styles.projectId}>PRJ-{project._id.substring(0, 6).toUpperCase()}</Text>
+                        <View style={styles.codePillRow}>
+                            <View style={[styles.projectIdPill, { backgroundColor: isDark ? "rgba(96, 165, 250, 0.16)" : "#EFF6FF" }]}>
+                                <Text style={[styles.projectId, { color: isDark ? "#93C5FD" : "#2563EB" }]}>
+                                    PRJ-{project._id.substring(0, 6).toUpperCase()}
+                                </Text>
+                            </View>
+                            {Boolean(project.isPublished) && (
+                                <View style={[styles.livePill, { backgroundColor: isDark ? "rgba(52, 211, 153, 0.15)" : "#10B98115" }]}>
+                                    <Ionicons name="globe" size={11} color={isDark ? "#34D399" : "#10B981"} />
+                                    <Text style={[styles.livePillText, { color: isDark ? "#34D399" : "#10B981" }]}>LIVE</Text>
+                                </View>
+                            )}
+                            <View style={[styles.statusPill, { backgroundColor: progress.color + "16" }]}>
+                                <View style={[styles.statusDot, { backgroundColor: progress.color }]} />
+                                <Text style={[styles.statusText, { color: progress.color }]} numberOfLines={1}>{statusLabel}</Text>
+                            </View>
+                        </View>
                         <Text style={[styles.projectName, { color: theme.text }]} numberOfLines={1}>{project.name}</Text>
                     </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        {project.isPublished && (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: isDark ? 'rgba(52, 211, 153, 0.15)' : '#10B98115', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                <Ionicons name="globe" size={12} color={isDark ? '#34D399' : "#10B981"} />
-                                <Text style={{ fontSize: 10, color: isDark ? '#34D399' : '#10B981', fontWeight: '800' }}>LIVE</Text>
-                            </View>
-                        )}
-                        <View style={[styles.statusPill, { backgroundColor: progress.color + "15" }]}>
-                            <View style={[styles.statusDot, { backgroundColor: progress.color }]} />
-                            <Text style={[styles.statusText, { color: progress.color }]}>{statusLabel}</Text>
-                        </View>
-                        <TouchableOpacity style={styles.menuTrigger} onPress={(e) => { e.stopPropagation(); onMenuPress(); }}>
-                            <Ionicons name="ellipsis-vertical" size={18} color="#94A3B8" />
-                        </TouchableOpacity>
-                    </View>
+
+                    <TouchableOpacity
+                        style={styles.menuTrigger}
+                        onPress={(e) => {
+                            e?.stopPropagation?.();
+                            onMenuPress();
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Actions for ${project.name}`}
+                    >
+                        <Ionicons name="ellipsis-vertical" size={18} color={theme.textLight} />
+                    </TouchableOpacity>
                 </View>
 
-                <View style={styles.locationRow}>
-                    <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Ionicons name="location-sharp" size={12} color={theme.textLight} />
-                        <Text style={[styles.locationText, { color: theme.textLight }]} numberOfLines={1}>{location}</Text>
-                    </View>
-                    <View style={[styles.progressMini, { backgroundColor: progress.color + "15" }]}>
-                        <Text style={[styles.progressMiniText, { color: progress.color }]}>{progress.label}</Text>
+                <View
+                    style={[
+                        styles.metaFooterBox,
+                        {
+                            backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                            borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                        },
+                    ]}
+                >
+                    <View style={styles.locationRow}>
+                        <View style={styles.locationLeft}>
+                            <Ionicons name="location-outline" size={13} color="#EF4444" />
+                            <Text style={[styles.locationText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                {location}
+                            </Text>
+                        </View>
+                        <View style={[styles.progressMini, { backgroundColor: progress.color + "18" }]}>
+                            <Text style={[styles.progressMiniText, { color: progress.color }]}>{progress.label}</Text>
+                        </View>
                     </View>
                 </View>
-            </View>
             </Animated.View>
         </Pressable>
     );
 });
 
 export default function ProjectsScreen() {
-    const { theme } = useTheme();
-    const isDark = theme.background === '#0F172A';
+    const { theme, isDarkMode } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const router = useRouter();
     const [projects, setProjects] = useState<Project[]>([]);
     const [search, setSearch] = useState("");
@@ -110,6 +146,7 @@ export default function ProjectsScreen() {
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(true);
     const [filters, setFilters] = useState<any>({});
+    const [activeTab, setActiveTab] = useState<"all" | "live" | "completed" | "building">("all");
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
@@ -306,14 +343,23 @@ export default function ProjectsScreen() {
         }
     }, [loading, hasMore, page, fetchProjects]);
 
-    const sections = useMemo(() => {
-        const filtered = projects.filter(p => {
+    const { getLookupValue } = useLookup();
+
+    const filteredProjects = useMemo(() => {
+        return projects.filter(p => {
             const q = search.toLowerCase();
             const matchesSearch = p.name.toLowerCase().includes(q) ||
                 (p.locationSearch || "").toLowerCase().includes(q) ||
                 (p.address?.city || "").toLowerCase().includes(q);
 
             if (!matchesSearch) return false;
+
+            if (activeTab === "live" && !p.isPublished) return false;
+            if (activeTab !== "all" && activeTab !== "live") {
+                const s = getLookupValue("ProjectStatus", p.status).toLowerCase();
+                if (activeTab === "completed" && !(s.includes("ready") || s.includes("completed"))) return false;
+                if (activeTab === "building" && !(s.includes("construction") || s.includes("building"))) return false;
+            }
 
             // Apply Filters
             if (filters.status?.length > 0 && !filters.status.includes(p.status)) return false;
@@ -325,9 +371,11 @@ export default function ProjectsScreen() {
 
             return true;
         });
+    }, [projects, search, filters, activeTab, getLookupValue]);
 
+    const sections = useMemo(() => {
         const groups: Record<string, Project[]> = {};
-        filtered.forEach(p => {
+        filteredProjects.forEach(p => {
             const city = p.address?.city || "Other Locations";
             if (!groups[city]) groups[city] = [];
             groups[city].push(p);
@@ -337,43 +385,131 @@ export default function ProjectsScreen() {
             title: city,
             data: groups[city]
         }));
-    }, [projects, search]);
+    }, [filteredProjects]);
+
+    const activeFilterCount = Object.keys(filters).filter((k) =>
+        Array.isArray(filters[k]) ? filters[k].length > 0 : Boolean(filters[k])
+    ).length;
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { backgroundColor: theme.card, borderBottomWidth: 1, borderBottomColor: theme.border }]}>
-                <View>
-                    <Text style={[styles.headerTitle, { color: theme.text }]}>Projects</Text>
-                    <Text style={[styles.headerSubtitle, { color: theme.textLight }]}>{projects.length} development sites</Text>
-                </View>
-                <TouchableOpacity
-                    style={[styles.addBtn, { backgroundColor: theme.primary }]}
-                    onPress={() => router.push("/add-project")}
-                >
-                    <Ionicons name="add" size={26} color="#fff" />
-                </TouchableOpacity>
-            </View>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
 
-            <View style={[styles.commandBar, { backgroundColor: (theme as any).inputBg || theme.card, borderColor: theme.border }]}>
-                <Ionicons name="search" size={20} color={theme.textLight} />
-                <TextInput
-                    style={[styles.commandInput, { color: theme.text }]}
-                    placeholder="Search Infrastructure or City..."
-                    placeholderTextColor={theme.textLight + "80"}
-                    value={search}
-                    onChangeText={setSearch}
-                />
-                <TouchableOpacity onPress={() => setSortVisible(true)} style={styles.sortBtn}>
-                    <Ionicons name="swap-vertical" size={20} color={theme.primary} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setShowFilterModal(true)} style={styles.filterBtn}>
-                    <Ionicons name="filter" size={20} color={Object.keys(filters).length > 0 ? theme.primary : theme.textLight} />
-                    {Object.keys(filters).length > 0 && <View style={styles.filterBadge} />}
-                </TouchableOpacity>
+            {/* Deep Navy Hero Header matching Lead/Contact Details Page */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={["top", "left", "right"]}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
+
+                    <View style={styles.headerTop}>
+                        <View style={styles.headerTitleCol}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.headerTitle}>Projects</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={styles.whiteCountBadgeText}>{filteredProjects.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.headerSubtitle}>{projects.length} development sites</Text>
+                        </View>
+
+                        <View style={styles.headerRightBtns}>
+                            <TouchableOpacity
+                                style={styles.heroIconBtn}
+                                onPress={() => setSortVisible(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Sort projects"
+                            >
+                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.heroIconBtn,
+                                    activeFilterCount > 0 && { backgroundColor: "#2563EB" },
+                                ]}
+                                onPress={() => setShowFilterModal(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Filter projects"
+                            >
+                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[styles.heroIconBtn, { backgroundColor: "#2563EB" }]}
+                                onPress={() => router.push("/add-project")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add project"
+                            >
+                                <Ionicons name="add" size={20} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+
+                    <View style={styles.heroSearchBox}>
+                        <Ionicons name="search" size={17} color="#94A3B8" />
+                        <TextInput
+                            style={styles.heroSearchInput}
+                            placeholder="Search Infrastructure or City..."
+                            placeholderTextColor="#94A3B8"
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </SafeAreaView>
+
+                {/* Clean Underline Segment Tabs matching DetailHeroHeader */}
+                <View
+                    style={[
+                        styles.tabsSurface,
+                        {
+                            backgroundColor: isDark ? theme.card : "#FFFFFF",
+                            borderBottomColor: theme.border,
+                        },
+                    ]}
+                >
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsScroll}>
+                        {[
+                            { key: "all", label: "All" },
+                            { key: "live", label: "Live" },
+                            { key: "completed", label: "Completed" },
+                            { key: "building", label: "In Progress" },
+                        ].map((tab) => {
+                            const isActive = activeTab === tab.key;
+                            const activeColor = isDark ? "#60A5FA" : "#2563EB";
+                            const inactiveColor = isDark ? theme.textSecondary : "#475569";
+                            return (
+                                <TouchableOpacity
+                                    key={tab.key}
+                                    style={[
+                                        styles.tabItem,
+                                        isActive && { borderBottomColor: activeColor },
+                                    ]}
+                                    onPress={() => {
+                                        Vibration.vibrate(10);
+                                        setActiveTab(tab.key as any);
+                                    }}
+                                    activeOpacity={0.75}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.tabLabel,
+                                            { color: isActive ? activeColor : inactiveColor },
+                                            isActive && styles.tabLabelActive,
+                                        ]}
+                                    >
+                                        {tab.label}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </ScrollView>
+                </View>
             </View>
 
             {loading && page === 1 ? (
-                <View style={styles.center}><ActivityIndicator color={theme.primary} size="large" /></View>
+                <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
             ) : (
                 <SectionList
                     sections={sections}
@@ -385,9 +521,14 @@ export default function ProjectsScreen() {
                             onMenuPress={() => openHub(item)}
                         />
                     )}
-                    renderSectionHeader={({ section: { title } }) => (
+                    renderSectionHeader={({ section: { title, data } }) => (
                         <View style={[styles.sectionHeader, { backgroundColor: theme.background }]}>
-                            <Text style={[styles.sectionTitle, { color: theme.textLight }]}>{title.toUpperCase()}</Text>
+                            <View style={styles.sectionHeaderBadge}>
+                                <Text style={styles.sectionTitle}>{title.toUpperCase()}</Text>
+                            </View>
+                            <Text style={[styles.sectionCount, { color: theme.textLight }]}>
+                                {data.length}
+                            </Text>
                         </View>
                     )}
                     initialNumToRender={10}
@@ -409,35 +550,55 @@ export default function ProjectsScreen() {
             )}
 
             {/* Sort Modal */}
-            <Modal visible={sortVisible} transparent animationType="fade">
-                <Pressable style={actionHubStyles.modalOverlay} onPress={() => setSortVisible(false)}>
-                    <View style={[actionHubStyles.sheetContainer, { backgroundColor: theme.card }]}>
-                        <View style={actionHubStyles.sheetHandle} />
-                        <View style={actionHubStyles.sheetHeader}>
-                            <Text style={[actionHubStyles.sheetTitle, { color: theme.text, textAlign: 'center', flex: 1 }]}>SORT PROJECTS</Text>
-                        </View>
-                        <View style={{ padding: 20, gap: 10 }}>
+            <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || "#181818") : "#FFFFFF",
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Sort Projects"
+                            subtitle="Order projects by date or name"
+                            accentColor="#2563EB"
+                            icon="swap-vertical"
+                            onClose={() => setSortVisible(false)}
+                            accessibilityLabel="Close sort modal"
+                        />
+                        <View style={{ padding: 18, gap: 10 }}>
                             {[
                                 { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
                                 { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
                                 { label: 'Project Name (A-Z)', by: 'name', order: 1, icon: 'business-outline' },
-                            ].map((opt: any) => (
-                                <TouchableOpacity 
-                                    key={opt.label}
-                                    onPress={() => {
-                                        setSortConfig(opt);
-                                        setSortVisible(false);
-                                    }}
-                                    style={[
-                                        styles.sortItem, 
-                                        sortConfig.label === opt.label && { backgroundColor: theme.primary + '15', borderColor: theme.primary }
-                                    ]}
-                                >
-                                    <Ionicons name={opt.icon as any} size={20} color={sortConfig.label === opt.label ? theme.primary : theme.textMuted} />
-                                    <Text style={{ flex: 1, color: sortConfig.label === opt.label ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
-                                    {sortConfig.label === opt.label && <Ionicons name="checkmark-circle" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            ))}
+                            ].map((opt: any) => {
+                                const selected = sortConfig.label === opt.label;
+                                const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.label}
+                                        onPress={() => {
+                                            setSortConfig(opt);
+                                            setSortVisible(false);
+                                        }}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                borderColor: selected ? activeColor : theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons name={opt.icon as any} size={20} color={selected ? activeColor : theme.textMuted} />
+                                        <Text style={{ flex: 1, color: selected ? activeColor : theme.text, fontWeight: selected ? '800' : '600' }}>{opt.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color={activeColor} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
@@ -445,105 +606,110 @@ export default function ProjectsScreen() {
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={[actionHubStyles.modalOverlay, { backgroundColor: isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(15, 23, 42, 0.4)" }]} onPress={closeHub}>
-                    <Animated.View style={[actionHubStyles.sheetContainer, { backgroundColor: theme.card, transform: [{ translateY: slideAnim }] }]}>
-                        <View style={[actionHubStyles.sheetHandle, { backgroundColor: theme.border }]} />
-                        <View style={actionHubStyles.sheetHeader}>
-                            <Text style={[actionHubStyles.sheetTitle, { color: theme.text }]}>{selectedProject ? selectedProject.name : "Project Actions"}</Text>
-                            <Text style={[actionHubStyles.sheetSub, { color: theme.textLight }]}>PRJ-{selectedProject?._id?.substring(0, 6).toUpperCase()}</Text>
-                        </View>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={closeHub}>
+                    {(() => {
+                        const selectedProjectColor = selectedProject
+                            ? getStatusProgress(getLookupValue('ProjectStatus', selectedProject.status), isDark).color
+                            : '#6366F1';
+                        return (
+                        <Animated.View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: isDark ? (theme.card || "#181818") : "#FFFFFF",
+                                    borderColor: theme.border,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                    transform: [{ translateY: slideAnim }],
+                                },
+                            ]}
+                        >
+                        <ActionSheetHeader
+                            title={selectedProject ? selectedProject.name : "Project Actions"}
+                            subtitle={selectedProject ? `PRJ-${selectedProject._id?.substring(0, 6).toUpperCase()}` : "Project Actions"}
+                            accentColor={selectedProjectColor}
+                            icon="business"
+                            onClose={closeHub}
+                            accessibilityLabel="Close project actions"
+                        />
 
-                        <View style={actionHubStyles.actionGrid}>
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                router.push(`/add-project?id=${selectedProject?._id}`); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : "#F1F5F9" }]}>
-                                    <Ionicons name="create" size={24} color={isDark ? theme.textLight : "#64748B"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Edit</Text>
-                            </TouchableOpacity >
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Add Price", "Navigating to Pricing form..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(219, 39, 119, 0.15)' : "#FDF2F8" }]}>
-                                    <Ionicons name="cash" size={24} color={isDark ? '#F472B6' : "#DB2777"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Add Price</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                router.push(`/match-lead?projectId=${selectedProject?._id}`); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.15)' : "#F5F3FF" }]}>
-                                    <Ionicons name="git-compare" size={24} color={isDark ? '#A78BFA' : "#7C3AED"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Match Leads</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                router.push(`/documents?projectId=${selectedProject?._id}`); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(14, 165, 233, 0.15)' : "#F0F9FF" }]}>
-                                    <Ionicons name="document-attach" size={24} color={isDark ? '#38BDF8' : "#0EA5E9"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Documents</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                if (selectedProject) router.push(`/add-document?id=${selectedProject._id}&type=Project`);
-                                closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(22, 163, 74, 0.15)' : "#F0FDF4" }]}>
-                                    <Ionicons name="cloud-upload" size={24} color={isDark ? '#4ADE80' : "#16A34A"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Upload</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                if (selectedProject) {
-                                    const shareUrl = `https://bharatproperties.in/project/${selectedProject._id}`;
-                                    Alert.alert("Share project", `Link copied to clipboard:\n${shareUrl}`);
-                                }
-                                closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(59, 130, 246, 0.15)' : "#EFF6FF" }]}>
-                                    <Ionicons name="share-social" size={24} color={isDark ? '#60A5FA' : "#3B82F6"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Share</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                if (selectedProject) handleDeleteProject(selectedProject);
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.15)' : "#FEF2F2" }]}>
-                                    <Ionicons name="trash" size={24} color={isDark ? '#F87171' : "#EF4444"} />
-                                </View>
-                                <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Delete</Text>
-                            </TouchableOpacity>
-
-                                <TouchableOpacity 
-                                    style={actionHubStyles.actionItem} 
-                                    onPress={() => handleTogglePublish(selectedProject)}
+                        <View style={actionSheetStyles.sheetBody}>
+                            <View style={actionSheetStyles.actionGrid}>
+                                <ActionGridTile
+                                    icon="create"
+                                    label="Edit"
+                                    color="#2563EB"
+                                    onPress={() => { router.push(`/add-project?id=${selectedProject?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="cash"
+                                    label="Add Price"
+                                    color="#DB2777"
+                                    onPress={() => {
+                                        if (selectedProject?._id) {
+                                            router.push(`/add-project?id=${selectedProject._id}&step=pricing`);
+                                        }
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="git-compare"
+                                    label="Match Leads"
+                                    color="#7C3AED"
+                                    onPress={() => { router.push(`/match-lead?projectId=${selectedProject?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="document-attach"
+                                    label="Documents"
+                                    color="#0EA5E9"
+                                    onPress={() => { router.push(`/documents?projectId=${selectedProject?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="cloud-upload"
+                                    label="Upload"
+                                    color="#16A34A"
+                                    onPress={() => {
+                                        if (selectedProject) router.push(`/add-document?id=${selectedProject._id}&type=Project`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="share-social"
+                                    label="Share"
+                                    color="#3B82F6"
+                                    onPress={() => {
+                                        if (selectedProject) {
+                                            const shareUrl = `https://bharatproperties.in/project/${selectedProject._id}`;
+                                            shareContent({
+                                                title: selectedProject.name || "Project Details",
+                                                message: `${selectedProject.name || "Project"}\n${shareUrl}`,
+                                                url: shareUrl,
+                                            });
+                                        }
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="trash"
+                                    label="Delete"
+                                    color="#EF4444"
+                                    onPress={() => { if (selectedProject) handleDeleteProject(selectedProject); }}
+                                />
+                                <ActionGridTile
+                                    icon={selectedProject?.isPublished ? "globe" : "globe-outline"}
+                                    label={selectedProject?.isPublished ? "Unpublish" : "Publish"}
+                                    color={selectedProject?.isPublished ? "#EF4444" : "#10B981"}
+                                    loading={isPublishing}
                                     disabled={isPublishing}
-                                >
-                                    <View style={[actionHubStyles.actionIcon, { backgroundColor: selectedProject?.isPublished ? (isDark ? 'rgba(239, 68, 68, 0.15)' : "#FEF2F2") : (isDark ? 'rgba(16, 185, 129, 0.15)' : "#ECFDF5") }]}>
-                                        {isPublishing ? (
-                                            <ActivityIndicator size="small" color={selectedProject?.isPublished ? (isDark ? '#F87171' : "#EF4444") : (isDark ? '#34D399' : "#10B981")} />
-                                        ) : (
-                                            <Ionicons name={selectedProject?.isPublished ? "globe" : "globe-outline"} size={24} color={selectedProject?.isPublished ? (isDark ? '#F87171' : "#EF4444") : (isDark ? '#34D399' : "#10B981")} />
-                                        )}
-                                    </View>
-                                    <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>{selectedProject?.isPublished ? "Unpublish" : "Publish"}</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => setShowReassign(!showReassign)}>
-                                    <View style={[actionHubStyles.actionIcon, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.1)' : "#F5F3FF" }]}>
-                                        <Ionicons name="person-add" size={24} color="#7C3AED" />
-                                    </View>
-                                    <Text style={[actionHubStyles.actionLabel, { color: theme.textLight }]}>Assign</Text>
-                                </TouchableOpacity>
-                            </View >
+                                    onPress={() => handleTogglePublish(selectedProject)}
+                                />
+                                <ActionGridTile
+                                    icon="person-add"
+                                    label="Assign"
+                                    color="#7C3AED"
+                                    active={showReassign}
+                                    onPress={() => setShowReassign(!showReassign)}
+                                />
+                            </View>
 
                             {showReassign && (
                                 <View style={{ backgroundColor: isDark ? 'rgba(124, 58, 237, 0.05)' : '#F5F3FF', padding: 20, marginTop: 10 }}>
@@ -588,7 +754,10 @@ export default function ProjectsScreen() {
                                     </ScrollView>
                                 </View>
                             )}
+                        </View>
                     </Animated.View >
+                        );
+                    })()}
                 </Pressable >
             </Modal >
 
@@ -604,68 +773,210 @@ export default function ProjectsScreen() {
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: "#fff" },
+    container: { flex: 1, backgroundColor: "#F8FAFC" },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
 
-    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, paddingTop: 60, paddingBottom: 16 },
-    headerTitle: { fontSize: 32, fontWeight: "900", color: "#0F172A", letterSpacing: -1 },
-    headerSubtitle: { fontSize: 13, color: "#64748B", fontWeight: "600", marginTop: 2 },
-    addBtn: { width: 44, height: 44, borderRadius: 14, backgroundColor: "#2563EB", justifyContent: 'center', alignItems: 'center' },
-
-    commandBar: {
-        flexDirection: "row", alignItems: "center", marginHorizontal: 20, marginBottom: 12,
-        paddingHorizontal: 16, paddingVertical: 12, backgroundColor: "#F8FAFC",
-        borderRadius: 16, borderWidth: 1, borderColor: "#E2E8F0"
+    heroWrapper: {
+        zIndex: 10,
     },
-    commandInput: { flex: 1, marginLeft: 12, fontSize: 15, color: "#1E293B", fontWeight: "600" },
-    filterBtn: { padding: 4, marginLeft: 8, position: 'relative' },
-    filterBadge: { position: 'absolute', top: 2, right: 2, width: 8, height: 8, borderRadius: 4, backgroundColor: '#2563EB', borderWidth: 1.5, borderColor: '#fff' },
+    navyHero: {
+        backgroundColor: "#0B1E3D",
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: "relative",
+        overflow: "hidden",
+    },
+    heroGlow: {
+        position: "absolute",
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: "rgba(59, 130, 246, 0.10)",
+    },
+    headerTop: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 12,
+    },
+    headerTitleCol: {
+        flex: 1,
+    },
+    headerTitleLine: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+    },
+    headerTitle: {
+        fontSize: 22,
+        fontWeight: "800",
+        color: "#FFFFFF",
+        letterSpacing: -0.3,
+    },
+    whiteCountBadge: {
+        backgroundColor: "#FFFFFF",
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 7,
+    },
+    whiteCountBadgeText: {
+        fontSize: 12,
+        fontWeight: "800",
+        color: "#0B1E3D",
+    },
+    headerSubtitle: {
+        fontSize: 12,
+        color: "#94A3B8",
+        fontWeight: "600",
+        marginTop: 2,
+    },
+    headerRightBtns: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+    },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: "rgba(255, 255, 255, 0.10)",
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    heroSearchBox: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "rgba(255, 255, 255, 0.09)",
+        borderWidth: 1,
+        borderColor: "rgba(255, 255, 255, 0.15)",
+        borderRadius: 12,
+        paddingHorizontal: 12,
+        height: 42,
+    },
+    heroSearchInput: {
+        flex: 1,
+        marginLeft: 9,
+        fontSize: 14,
+        color: "#FFFFFF",
+        fontWeight: "500",
+    },
 
-    list: { paddingBottom: 100 },
-    sectionHeader: { backgroundColor: "#fff", paddingHorizontal: 20, paddingVertical: 12 },
-    sectionTitle: { fontSize: 11, fontWeight: "900", color: "#94A3B8", letterSpacing: 1.5 },
+    tabsSurface: {
+        borderBottomWidth: 1,
+    },
+    tabsScroll: {
+        paddingHorizontal: 16,
+        gap: 24,
+    },
+    tabItem: {
+        paddingVertical: 12,
+        borderBottomWidth: 2.5,
+        borderBottomColor: "transparent",
+    },
+    tabLabel: {
+        fontSize: 13.5,
+        fontWeight: "600",
+    },
+    tabLabelActive: {
+        fontWeight: "700",
+    },
 
-    // Modern Project Card
+    list: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 110 },
+    sectionHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        paddingVertical: 6,
+        marginBottom: 4,
+    },
+    sectionHeaderBadge: {
+        backgroundColor: "#2563EB15",
+        paddingHorizontal: 10,
+        paddingVertical: 3,
+        borderRadius: 7,
+    },
+    sectionTitle: { fontSize: 12, fontWeight: "800", color: "#2563EB", letterSpacing: 0.6 },
+    sectionCount: { fontSize: 11.5, fontWeight: "700" },
+
     card: {
-        flexDirection: "row", backgroundColor: "#fff", marginHorizontal: 0, marginBottom: 6,
-        borderRadius: 24, overflow: "hidden", borderWidth: 1, borderColor: "#F1F5F9",
-        shadowColor: "#000", shadowOpacity: 0.03, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }
+        borderRadius: 16,
+        borderWidth: 1,
+        padding: 14,
+        marginBottom: 6,
     },
-    cardAccent: { width: 6 },
-    cardMain: { flex: 1, padding: 16 },
-    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+    cardTopRow: {
+        flexDirection: "row",
+        alignItems: "flex-start",
+    },
+    projectBadgeIcon: {
+        width: 42,
+        height: 42,
+        borderRadius: 13,
+        justifyContent: "center",
+        alignItems: "center",
+        marginRight: 12,
+        position: "relative",
+    },
+    projectBadgeDot: {
+        position: "absolute",
+        bottom: -2,
+        right: -2,
+        width: 10,
+        height: 10,
+        borderRadius: 5,
+        borderWidth: 2,
+        borderColor: "#FFFFFF",
+    },
     identityGroup: { flex: 1 },
-    projectId: { fontSize: 10, fontWeight: "900", color: "#94A3B8", textTransform: "uppercase", marginBottom: 2 },
-    projectName: { fontSize: 18, fontWeight: "800", color: "#1E293B" },
-
-    statusPill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20, gap: 6 },
-    statusDot: { width: 6, height: 6, borderRadius: 3 },
-    statusText: { fontSize: 11, fontWeight: "800" },
-
-    locationRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 16 },
-    locationText: { fontSize: 13, color: "#64748B", fontWeight: "600", flex: 1 },
-
-    progressMini: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
-    progressMiniText: { fontSize: 9, fontWeight: "900", letterSpacing: 0.5 },
-
-    progressSection: { backgroundColor: "#F8FAFC", borderRadius: 16, padding: 12 },
-    progressInfo: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-    progressLabel: { fontSize: 11, fontWeight: "900", color: "#475569" },
-    categoryText: { fontSize: 10, fontWeight: "800", color: "#94A3B8", textTransform: 'uppercase' },
-    progressBarBg: { height: 6, backgroundColor: "#E2E8F0", borderRadius: 3, overflow: "hidden" },
-    progressBarFill: { height: "100%", borderRadius: 3 },
-
-    empty: { alignItems: "center", marginTop: 100, paddingHorizontal: 40 },
-    emptyText: { marginTop: 16, fontSize: 16, color: "#94A3B8", fontWeight: "700", textAlign: 'center' },
-    fab: {
-        position: "absolute", bottom: 30, right: 20, width: 56, height: 56,
-        borderRadius: 28, backgroundColor: "#2563EB", justifyContent: "center",
-        alignItems: "center", elevation: 4, shadowColor: "#000",
-        shadowOpacity: 0.2, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }
+    codePillRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: 6,
+        marginBottom: 4,
     },
-    menuTrigger: { padding: 8, marginRight: -8 },
-    sortBtn: { padding: 4, marginLeft: 8 },
-    sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+    projectIdPill: {
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    projectId: { fontSize: 10, fontWeight: "800", textTransform: "uppercase", letterSpacing: 0.3 },
+    livePill: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 3,
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    livePillText: { fontSize: 10, fontWeight: "800" },
+    projectName: { fontSize: 15.5, fontWeight: "800", letterSpacing: -0.2 },
+
+    statusPill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 7, gap: 5 },
+    statusDot: { width: 6, height: 6, borderRadius: 3 },
+    statusText: { fontSize: 10.5, fontWeight: "800" },
+
+    metaFooterBox: {
+        marginTop: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    locationRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    locationLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+    locationText: { fontSize: 12.5, fontWeight: "600", flex: 1 },
+
+    progressMini: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7 },
+    progressMiniText: { fontSize: 10, fontWeight: "800", letterSpacing: 0.4 },
+
+    empty: { alignItems: "center", marginTop: 90, paddingHorizontal: 40 },
+    emptyText: { marginTop: 14, fontSize: 15, color: "#94A3B8", fontWeight: "700", textAlign: 'center' },
+    menuTrigger: { padding: 6, marginRight: -4 },
+    sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
 });
 
 const actionHubStyles = StyleSheet.create({

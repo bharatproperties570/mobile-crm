@@ -569,3 +569,66 @@ export async function getMyIncentives(params: Record<string, any> = {}) {
         summary: res.data?.employeeSummary || [],
     };
 }
+
+// ─── Field Collections, KYC & Maintenance ──────────────────────────────────
+export async function getRentObligations(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/obligations', { params });
+    return res.data?.data || [];
+}
+
+export async function recordManualRentalPayment(payload: {
+    tenancyId: string;
+    amount: number;
+    purpose?: string;
+    paymentMode?: string;
+    referenceNumber?: string;
+    remarks?: string;
+}) {
+    const res = await api.post('/rental/payments/manual', payload);
+    return res.data;
+}
+
+export async function getKycCases(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/kyc', { params });
+    return res.data?.data || [];
+}
+
+export async function uploadRentalKycDocument(
+    kycId: string,
+    fileUri: string,
+    fileName: string,
+    mimeType = 'image/jpeg',
+    docType = 'Identity'
+) {
+    const formData = new FormData();
+    formData.append('documentType', docType);
+    if (Platform.OS === 'web' && typeof fetch === 'function') {
+        try {
+            const resp = await fetch(fileUri);
+            const blob = await resp.blob();
+            const f = typeof File !== 'undefined' ? new File([blob], fileName, { type: mimeType || blob.type }) : blob;
+            formData.append('file', f as any);
+        } catch {
+            formData.append('file', { uri: fileUri, name: fileName, type: mimeType } as any);
+        }
+    } else {
+        formData.append('file', { uri: fileUri, name: fileName, type: mimeType } as any);
+    }
+    const res = await api.post(`/rental/kyc/${encodeURIComponent(kycId)}/documents`, formData, { timeout: 60000 });
+    return res.data;
+}
+
+export async function getMaintenanceRequests(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/maintenance', { params });
+    return res.data?.data || [];
+}
+
+export async function createMaintenanceRequest(payload: Record<string, any>) {
+    const res = await api.post('/rental/maintenance', payload);
+    return res.data;
+}
+
+export async function completeMaintenanceWork(id: string, payload: Record<string, any> = {}) {
+    const res = await api.post(`/rental/maintenance/${encodeURIComponent(id)}/complete`, payload);
+    return res.data;
+}

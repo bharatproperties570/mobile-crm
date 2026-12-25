@@ -16,6 +16,8 @@ import { getDealById } from "@/services/deals.service";
 import api from "@/services/api";
 import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
 import { isVideoMediaAsset, VIDEO_UPLOAD_UNAVAILABLE_MESSAGE } from "@/utils/mediaValidation";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormSelectorModal, useFormTheme } from "@/components/form/FormPrimitives";
 
 export default function AddDocumentScreen() {
     const router = useRouter();
@@ -371,42 +373,50 @@ export default function AddDocumentScreen() {
         setModalConfig({ ...modalConfig, visible: false });
     };
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color="#2563EB" /></View>;
+
+    const isDarkDoc = theme.background === '#121212' || theme.background === '#0F172A';
+    const docCardBg = isDarkDoc ? (theme.card || '#181818') : '#FFFFFF';
+    const docBorder = isDarkDoc ? 'rgba(255,255,255,0.10)' : '#E2E8F0';
+    const docInputBg = isDarkDoc ? '#242424' : '#F8FAFC';
+    const docAccent = isDarkDoc ? '#60A5FA' : '#2563EB';
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Add Document</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveBtn, { color: theme.primary }]}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: isDarkDoc ? theme.background : '#F8FAFC' }]}>
+            <FormHeroHeader
+                title="Add Document"
+                subtitle="Upload & Link Verification File"
+                badgeLabel="DOCUMENT"
+                onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView contentContainerStyle={styles.content}>
-                <View style={styles.section}>
+                <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
+                    <FormSectionHeader title="Verification Context" icon="document-text-outline" color="#2563EB" />
                     <Text style={[styles.label, { color: theme.textLight }]}>RELATED TO</Text>
-                    <View style={[styles.readOnlyBox, { backgroundColor: theme.border + '20' }]}>
+                    <View style={[styles.readOnlyBox, { backgroundColor: docInputBg, borderColor: docBorder }]}>
                         <Text style={[styles.readOnlyText, { color: theme.text }]}>{entityName} ({type})</Text>
                     </View>
                 </View>
 
                 {/* 1. Category */}
-                <View style={styles.section}>
+                <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
                     <Text style={[styles.label, { color: theme.textLight }]}>DOCUMENT CATEGORY *</Text>
-                    <TouchableOpacity style={[styles.input, { borderColor: theme.border }]} onPress={() => openModal('category')}>
+                    <TouchableOpacity style={[styles.input, { borderColor: docBorder, backgroundColor: docInputBg }]} onPress={() => openModal('category')}>
                         <Text style={{ color: selectedCategory ? theme.text : theme.textLight }}>{selectedCategory ? selectedCategory.lookup_value : "Select Category"}</Text>
                         <Ionicons name="chevron-down" size={20} color={theme.textLight} />
                     </TouchableOpacity>
                 </View>
 
                 {/* 2. Type */}
-                <View style={styles.section}>
+                <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
                     <Text style={[styles.label, { color: theme.textLight }]}>SPECIFIC TYPE *</Text>
                     <TouchableOpacity
-                        style={[styles.input, { borderColor: theme.border, opacity: selectedCategory ? 1 : 0.5 }]}
+                        style={[styles.input, { borderColor: docBorder, backgroundColor: docInputBg, opacity: selectedCategory ? 1 : 0.5 }]}
                         onPress={() => selectedCategory && openModal('type')}
                         disabled={!selectedCategory}
                     >
@@ -416,10 +426,10 @@ export default function AddDocumentScreen() {
                 </View>
 
                 {/* 3. Number */}
-                <View style={styles.section}>
+                <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
                     <Text style={[styles.label, { color: theme.textLight }]}>DOCUMENT / REF NUMBER *</Text>
                     <TextInput
-                        style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+                        style={[styles.input, { borderColor: docBorder, backgroundColor: docInputBg, color: theme.text }]}
                         value={docNumber}
                         onChangeText={setDocNumber}
                         placeholder="Enter Number"
@@ -429,71 +439,71 @@ export default function AddDocumentScreen() {
 
                 {/* 4. Link Toggles */}
                 {type === "Contact" && (
-                    <View style={[styles.toggleRow, { borderColor: theme.border }]}>
+                    <View style={[styles.toggleRow, { backgroundColor: docCardBg, borderColor: docBorder }]}>
                         <Text style={[styles.toggleLabel, { color: theme.text }]}>Link to Inventory?</Text>
                         <Switch
                             value={linkToInventory}
                             onValueChange={setLinkToInventory}
-                            trackColor={{ false: "#CBD5E1", true: theme.primary }}
+                            trackColor={{ false: "#CBD5E1", true: "#2563EB" }}
                         />
                     </View>
                 )}
 
                 {/* 5. Conditional Links */}
                 {type === "Contact" && linkToInventory && (
-                    <View style={[styles.inventoryBox, { backgroundColor: theme.primary + '08', borderColor: theme.primary + '30' }]}>
-                        <View style={styles.section}>
-                            <Text style={[styles.label, { color: theme.primary }]}>PROJECT</Text>
-                            <TouchableOpacity style={[styles.input, { backgroundColor: '#fff', borderColor: theme.border }]} onPress={() => openModal('project')}>
+                    <View style={[styles.inventoryBox, { backgroundColor: isDarkDoc ? 'rgba(37,99,235,0.12)' : '#EFF6FF', borderColor: '#2563EB35' }]}>
+                        <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
+                            <Text style={[styles.label, { color: docAccent }]}>PROJECT</Text>
+                            <TouchableOpacity style={[styles.input, { backgroundColor: docInputBg, borderColor: docBorder }]} onPress={() => openModal('project')}>
                                 <Text style={{ color: selectedProject ? theme.text : theme.textLight }}>{selectedProject ? selectedProject.name : "Select Project"}</Text>
-                                <Ionicons name="chevron-down" size={18} color={theme.primary} />
+                                <Ionicons name="chevron-down" size={18} color={docAccent} />
                             </TouchableOpacity>
                         </View>
-                        <View style={styles.section}>
-                            <Text style={[styles.label, { color: theme.primary }]}>BLOCK</Text>
+                        <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
+                            <Text style={[styles.label, { color: docAccent }]}>BLOCK</Text>
                             <TouchableOpacity
-                                style={[styles.input, { backgroundColor: '#fff', borderColor: theme.border, opacity: selectedProject ? 1 : 0.5 }]}
+                                style={[styles.input, { backgroundColor: docInputBg, borderColor: docBorder, opacity: selectedProject ? 1 : 0.5 }]}
                                 onPress={() => selectedProject && openModal('block')}
                                 disabled={!selectedProject}
                             >
                                 <Text style={{ color: selectedBlock ? theme.text : theme.textLight }}>{selectedBlock ? (selectedBlock.name || selectedBlock) : "Select Block"}</Text>
-                                <Ionicons name="chevron-down" size={18} color={theme.primary} />
+                                <Ionicons name="chevron-down" size={18} color={docAccent} />
                             </TouchableOpacity>
                         </View>
-                        <View style={styles.section}>
-                            <Text style={[styles.label, { color: theme.primary }]}>UNIT NUMBER</Text>
+                        <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
+                            <Text style={[styles.label, { color: docAccent }]}>UNIT NUMBER</Text>
                             <TouchableOpacity
-                                style={[styles.input, { backgroundColor: '#fff', borderColor: theme.border, opacity: (selectedBlock || (selectedProject && projects.length === 0)) ? 1 : 0.5 }]}
+                                style={[styles.input, { backgroundColor: docInputBg, borderColor: docBorder, opacity: (selectedBlock || (selectedProject && projects.length === 0)) ? 1 : 0.5 }]}
                                 onPress={() => (selectedBlock || selectedProject) && openModal('unit')}
                                 disabled={!selectedProject}
                             >
                                 <Text style={{ color: selectedUnit ? theme.text : theme.textLight }}>{selectedUnit ? selectedUnit.unitNumber : "Select Unit"}</Text>
-                                <Ionicons name="chevron-down" size={18} color={theme.primary} />
+                                <Ionicons name="chevron-down" size={18} color={docAccent} />
                             </TouchableOpacity>
                         </View>
                     </View>
                 )}
 
                 {type === "Inventory" && (
-                    <View style={[styles.inventoryBox, { backgroundColor: theme.primary + '08', borderColor: theme.primary + '30' }]}>
-                        <View style={styles.section}>
-                            <Text style={[styles.label, { color: theme.primary }]}>LINKED TO CONTACT (OPTIONAL)</Text>
-                            <TouchableOpacity style={[styles.input, { backgroundColor: '#fff', borderColor: theme.border }]} onPress={() => openModal('contact')}>
+                    <View style={[styles.inventoryBox, { backgroundColor: isDarkDoc ? 'rgba(37,99,235,0.12)' : '#EFF6FF', borderColor: '#2563EB35' }]}>
+                        <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder, marginBottom: 0 }]}>
+                            <Text style={[styles.label, { color: docAccent }]}>LINKED TO CONTACT (OPTIONAL)</Text>
+                            <TouchableOpacity style={[styles.input, { backgroundColor: docInputBg, borderColor: docBorder }]} onPress={() => openModal('contact')}>
                                 <Text style={{ color: selectedContact ? theme.text : theme.textLight }}>
                                     {selectedContact ? `${selectedContact.name} (${selectedContact.role})` : "Select Related Contact"}
                                 </Text>
-                                <Ionicons name="chevron-down" size={18} color={theme.primary} />
+                                <Ionicons name="chevron-down" size={18} color={docAccent} />
                             </TouchableOpacity>
                         </View>
                     </View>
                 )}
 
                 {/* 6. File Upload */}
-                <View style={styles.section}>
+                <View style={[styles.section, { backgroundColor: docCardBg, borderColor: docBorder }]}>
                     <Text style={[styles.label, { color: theme.textLight }]}>DOCUMENT FILE *</Text>
-                    <TouchableOpacity style={[styles.uploadBtn, { borderColor: theme.primary, borderStyle: 'dashed' }]} onPress={pickDocument}>
-                        <Ionicons name="cloud-upload-outline" size={24} color={theme.primary} />
-                        <Text style={[styles.uploadText, { color: theme.primary }]}>
+                    <TouchableOpacity style={[styles.uploadBtn, { borderColor: docAccent, backgroundColor: isDarkDoc ? 'rgba(37,99,235,0.10)' : '#EFF6FF', borderStyle: 'dashed' }]} onPress={pickDocument}>
+                        <Ionicons name="cloud-upload-outline" size={24} color={docAccent} />
+                        <Text style={[styles.uploadText, { color: docAccent }]}>
                             {selectedFile && !selectedFile.canceled ? selectedFile.assets[0].name : "Choose File..."}
                         </Text>
                     </TouchableOpacity>
@@ -515,47 +525,35 @@ export default function AddDocumentScreen() {
                     </View>
                 )}
 
-                {saving && <ActivityIndicator size="small" color={theme.primary} style={{ marginTop: 20 }} />}
+                {saving && <ActivityIndicator size="small" color="#2563EB" style={{ marginTop: 20 }} />}
             </ScrollView>
 
             {saving && (
                 <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', zIndex: 999 }]}>
                     <View style={{ backgroundColor: theme.card, padding: 30, borderRadius: 20, alignItems: 'center', gap: 15 }}>
-                        <ActivityIndicator size="large" color={theme.primary} />
+                        <ActivityIndicator size="large" color="#2563EB" />
                         <Text style={{ color: theme.text, fontWeight: '700' }}>Saving Document...</Text>
                         <Text style={{ color: theme.textLight, fontSize: 12 }}>Please do not close the app</Text>
                     </View>
                 </View>
             )}
 
-            <Modal visible={modalConfig.visible} animationType="slide" transparent>
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>Select {modalConfig.type.toUpperCase()}</Text>
-                            <TouchableOpacity onPress={() => setModalConfig({ ...modalConfig, visible: false })}>
-                                <Ionicons name="close" size={24} color={theme.text} />
-                            </TouchableOpacity>
-                        </View>
-                        <FlatList
-                            data={modalConfig.data}
-                            keyExtractor={(item, idx) => item._id || idx.toString()}
-                            renderItem={({ item }) => (
-                                <TouchableOpacity
-                                    style={[styles.lookupItem, { borderBottomColor: theme.border }]}
-                                    onPress={() => handleSelect(item)}
-                                >
-                                    <Text style={[styles.lookupText, { color: theme.text }]}>
-                                        {item.lookup_value || item.name || item.unitNumber || (item.role ? `${item.name} (${item.role})` : item)}
-                                    </Text>
-                                </TouchableOpacity>
-                            )}
-                            ListEmptyComponent={<Text style={{ textAlign: 'center', padding: 20, color: theme.textLight }}>No options available</Text>}
-                        />
-                    </View>
-                </View>
-            </Modal>
-        </SafeAreaView>
+            <FormSelectorModal
+                visible={modalConfig.visible}
+                onClose={() => setModalConfig({ ...modalConfig, visible: false })}
+                title={`Select ${modalConfig.type.toUpperCase()}`}
+                options={(modalConfig.data || []).map((item: any, idx: number) => ({
+                    label: String(item?.lookup_value || item?.name || item?.unitNumber || (item?.role ? `${item.name} (${item.role})` : item)),
+                    value: String(item?._id || item?.name || item?.unitNumber || idx),
+                }))}
+                onSelect={(val) => {
+                    const found = (modalConfig.data || []).find(
+                        (item: any, idx: number) => String(item?._id || item?.name || item?.unitNumber || idx) === String(val)
+                    );
+                    if (found) handleSelect(found);
+                }}
+            />
+        </View>
     );
 }
 
@@ -566,13 +564,13 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: "800" },
     backBtn: { width: 40 },
     saveBtn: { fontSize: 16, fontWeight: "700" },
-    content: { padding: 20 },
-    section: { marginBottom: 18 },
-    label: { fontSize: 10, fontWeight: "800", marginBottom: 8, letterSpacing: 0.5 },
-    readOnlyBox: { padding: 15, borderRadius: 12 },
+    content: { padding: 16 },
+    section: { marginBottom: 14, backgroundColor: "#FFFFFF", borderRadius: 16, padding: 14, borderWidth: 1, borderColor: "#E2E8F0" },
+    label: { fontSize: 11, fontWeight: "800", marginBottom: 8, letterSpacing: 0.6, color: "#64748B", textTransform: "uppercase" },
+    readOnlyBox: { padding: 14, borderRadius: 12, borderWidth: 1, borderColor: "#E2E8F0" },
     readOnlyText: { fontSize: 14, fontWeight: "600" },
-    input: { height: 50, borderWidth: 1, borderRadius: 12, paddingHorizontal: 15, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-    toggleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 12, borderRadius: 12, borderWidth: 1, marginBottom: 18, backgroundColor: "#fff" },
+    input: { height: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    toggleRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#E2E8F0", marginBottom: 14, backgroundColor: "#FFFFFF" },
     toggleLabel: { fontSize: 14, fontWeight: "700" },
     inventoryBox: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 18 },
     uploadBtn: { height: 80, borderWidth: 2, borderRadius: 12, justifyContent: "center", alignItems: "center", gap: 8 },

@@ -312,4 +312,143 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     });
     expect(docService.getDownloadUrl).toHaveBeenCalledTimes(1);
   });
+
+  it('renders hero header, activities timeline with due dates, tasks, notes, and preserves all lead detail fields', async () => {
+    const richLead = {
+      ...sampleLead,
+      leadId: '22886',
+      email: 'aarav.mehta@example.com',
+      lead_classification: 'Hot',
+      leadScore: 88,
+      stage: 'Site Visit Scheduled',
+      source: 'MagicBricks',
+      subSource: 'Premium Listing',
+      tags: ['NRI', 'Urgent'],
+      notes: 'Buyer prefers corner plot',
+      description: 'Looking for immediate possession',
+      requirement: 'Buy',
+      propertyType: 'Residential',
+      subType: 'Plot',
+      budget: '2 Cr',
+      purpose: 'End Use',
+      assignment: {
+        assignedTo: { fullName: 'Sneha Koli' },
+        team: [{ name: 'Alpha Team' }],
+      },
+      contactDetails: {
+        phones: [{ number: '9988776655' }, { number: '9876543210' }],
+        emails: [{ address: 'aarav.mehta@example.com' }],
+        company: 'Mehta Infra',
+        designation: 'Director',
+        personalAddress: {
+          hNo: 'Flat 302',
+          street: 'Green Valley Apt',
+          city: 'Pune',
+          state: 'Maharashtra',
+        },
+        educations: [{ education: 'MBA', degree: 'Finance', school: 'IIM' }],
+        loans: [{ loanType: 'Home', loanAmount: '5000000', bank: 'HDFC' }],
+        incomes: [{ incomeType: 'Business', amount: '2500000' }],
+      },
+    };
+
+    const sampleTimeline = [
+      {
+        _id: 'act-1',
+        source: 'activity',
+        type: 'call',
+        title: 'Outbound Call : Status : Busy',
+        description: 'Reason: Call Rejected',
+        status: 'Pending',
+        actor: 'Sneha Koli',
+        dueDate: '2026-03-21T16:18:00.000Z',
+        timestamp: '2026-03-21T14:08:00.000Z',
+        metadata: { details: { duration: 0, note: 'Callback requested at 5 PM' } },
+      },
+      {
+        _id: 'act-2',
+        source: 'activity',
+        type: 'task',
+        title: 'Send Floor Plan PDF',
+        status: 'Pending',
+        actor: 'Sneha Koli',
+        dueDate: '2026-03-22T10:00:00.000Z',
+        timestamp: '2026-03-21T12:00:00.000Z',
+        metadata: { details: { tasks: [{ subject: 'Verify plot availability', reminderTime: '10:00' }] } },
+      },
+    ];
+
+    (getLeadById as jest.Mock).mockResolvedValue({ data: richLead });
+    (getUnifiedTimeline as jest.Mock).mockResolvedValue({ data: sampleTimeline });
+    (getMatchingDeals as jest.Mock).mockResolvedValue({
+      data: [{ _id: 'deal-match-1', unitNo: 'A-101', projectName: 'Skyline', score: 92, price: '2.1 Cr', matchDetails: ['Budget Match'] }],
+    });
+
+    const { getAllByText, getByText, getByLabelText, queryByText } = render(<LeadDetailScreen />);
+
+    await waitFor(() => expect(getByText(/Aarav Mehta/)).toBeTruthy(), { timeout: 4000 });
+
+    // Hero header parity
+    expect(getByText('Lead Details')).toBeTruthy();
+    expect(getByText(/#22886/)).toBeTruthy();
+    expect(getByText('Hot • 88')).toBeTruthy();
+    expect(getByText('Site Visit Scheduled')).toBeTruthy();
+    expect(getByText('9988776655, 9876543210')).toBeTruthy();
+    expect(getAllByText('aarav.mehta@example.com').length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText('Flat 302, Green Valley Apt, Pune, Maharashtra').length).toBeGreaterThanOrEqual(1);
+    expect(getByText(/Last activity:/)).toBeTruthy();
+
+    // Hero action labels
+    expect(getByText('Call')).toBeTruthy();
+    expect(getByText('WhatsApp')).toBeTruthy();
+    expect(getAllByText('Email')).toHaveLength(1);
+    expect(getAllByText('SMS')).toHaveLength(1);
+    expect(getByText('Share')).toBeTruthy();
+
+    // Details section: Lead Information (First Name / Last Name) removed
+    expect(queryByText('Lead Information')).toBeNull();
+    expect(queryByText('First Name')).toBeNull();
+    expect(queryByText('Last Name')).toBeNull();
+
+    // Match card: matched deal renders without WA/SMS/Email quick buttons
+    expect(getByText('92% Match')).toBeTruthy();
+    expect(queryByText('WA')).toBeNull();
+
+    // Tabs parity: Tasks and Notes removed from header menu; Docs placed last on the right
+    ['Activities', 'Details', 'Requirement', 'Match', 'Inventory', 'Intelligence', 'Docs'].forEach(
+      (tabLabel) => expect(getAllByText(tabLabel).length).toBeGreaterThanOrEqual(1)
+    );
+    expect(queryByText('Tasks')).toBeNull();
+    expect(queryByText('Notes')).toBeNull();
+
+    // Timeline parity (including mapped Notes & Tasks)
+    expect(getAllByText(/Outbound Call : Status : Busy/).length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText(/Callback requested at 5 PM/).length).toBeGreaterThanOrEqual(1);
+    expect(getByText(/Due on 21\/03\/2026/)).toBeTruthy();
+
+    // Preserved Details, Requirements, Tasks & Notes data
+    expect(getByText('MagicBricks')).toBeTruthy();
+    expect(getByText('Alpha Team')).toBeTruthy();
+    expect(getByText('Mehta Infra')).toBeTruthy();
+    expect(getByText('End Use')).toBeTruthy();
+    expect(getByText('Buyer prefers corner plot')).toBeTruthy();
+    expect(getByText('Verify plot availability')).toBeTruthy();
+    expect(getByText('10:00')).toBeTruthy();
+    expect(getAllByText(/Send Floor Plan PDF/).length).toBeGreaterThanOrEqual(1);
+
+    // Filter button works and includes Calls, Tasks, and Notes filters
+    fireEvent.press(getByLabelText('Filter activities'));
+    expect(getByText('Calls')).toBeTruthy();
+    expect(getByText('Tasks')).toBeTruthy();
+    expect(getByText('Notes')).toBeTruthy();
+
+    // Journey arrow pipeline renders without extra top heading row, preserves stage details & highlights active stage
+    expect(queryByText('Journey Intel')).toBeNull();
+    expect(getByText('Incoming')).toBeTruthy();
+    expect(getByText('Prospect')).toBeTruthy();
+    expect(getByText('Opportunity')).toBeTruthy();
+    expect(getAllByText(/0d · 0 acts/).length).toBeGreaterThanOrEqual(5);
+    fireEvent.press(getByText('Opportunity'));
+    expect(getByText('Opportunity Stage Journey')).toBeTruthy();
+  });
 });

@@ -14,8 +14,10 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
-import { getInventoryById, updateInventory, Inventory } from "@/services/inventory.service";
+import { getInventoryById, updateInventory, getSuggestedOwners, Inventory } from "@/services/inventory.service";
 import { getContacts, Contact, contactFullName, contactPhone } from "@/services/contacts.service";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormSectionHeader, useFormTheme } from "@/components/form/FormPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -23,6 +25,14 @@ const RELATIONSHIPS = [
     "Spouse", "Partner", "Child", "Parent", "Sibling",
     "Father", "Mother", "Brother", "Sister",
     "Friend", "Colleague", "Broker", "Agent", "Other"
+];
+
+const OWNER_SOURCE_OPTIONS = [
+    "Deal by us",
+    "Deal by competitor",
+    "Family transfer",
+    "Deal by yourself",
+    "Update data"
 ];
 
 export default function ManageOwnersScreen() {
@@ -35,6 +45,7 @@ export default function ManageOwnersScreen() {
     const [inv, setInv] = useState<Inventory | null>(null);
     const [owners, setOwners] = useState<any[]>([]);
     const [associates, setAssociates] = useState<any[]>([]);
+    const [suggestedOwners, setSuggestedOwners] = useState<any[]>([]);
 
     // Search State
     const [searchTerm, setSearchTerm] = useState('');
@@ -43,6 +54,7 @@ export default function ManageOwnersScreen() {
     const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
     const [linkRole, setLinkRole] = useState<'Property Owner' | 'Associate'>('Property Owner');
     const [linkRelationship, setLinkRelationship] = useState('');
+    const [linkSource, setLinkSource] = useState('Update data');
 
     useEffect(() => {
         if (id) fetchInventory();
@@ -55,6 +67,12 @@ export default function ManageOwnersScreen() {
             setInv(data);
             setOwners(data.owners || []);
             setAssociates(data.associates || []);
+            if (typeof getSuggestedOwners === 'function') {
+                getSuggestedOwners(id!).then((sRes) => {
+                    const list = Array.isArray(sRes?.data) ? sRes.data : (Array.isArray(sRes) ? sRes : []);
+                    setSuggestedOwners(list);
+                }).catch(() => {});
+            }
         } catch (error) {
             console.error("Fetch error:", error);
             Alert.alert("Error", "Failed to load inventory details");
@@ -103,7 +121,7 @@ export default function ManageOwnersScreen() {
             if (owners.some(o => (o._id || o) === newEntry._id)) {
                 return Alert.alert("Already Added", "This contact is already an owner.");
             }
-            setOwners([...owners, { ...newEntry, role: 'Property Owner' }]);
+            setOwners([...owners, { ...newEntry, role: 'Property Owner', source: linkSource }]);
         } else {
             if (associates.some(a => (a._id || a) === newEntry._id)) {
                 return Alert.alert("Already Added", "This contact is already an associate.");
@@ -117,6 +135,7 @@ export default function ManageOwnersScreen() {
         setSearchTerm('');
         setSearchResults([]);
         setLinkRelationship('');
+        setLinkSource('Update data');
     };
 
     const handleRemove = (type: 'owner' | 'associate', index: number) => {
@@ -136,10 +155,26 @@ export default function ManageOwnersScreen() {
         try {
             const primaryOwner = owners.find(o => o.role === 'Property Owner') || owners[0];
             const primaryAssociate = associates[0];
+            const ownerIds = owners
+                .map(o => (typeof o === 'object' ? (o._id || o.id) : o))
+                .filter(Boolean);
+            const ownerSources: Record<string, string> = {};
+            owners.forEach(o => {
+                if (typeof o === 'object' && (o._id || o.id) && o.source) {
+                    ownerSources[String(o._id || o.id)] = o.source;
+                }
+            });
+            const cleanAssociates = associates
+                .map(a => {
+                    const cId = typeof a === 'object' ? (a.contact?._id || a._id || a.id) : a;
+                    return cId ? { contact: cId, relationship: a.relationship || '' } : null;
+                })
+                .filter(Boolean);
 
             const updates = {
-                owners,
-                associates,
+                owners: ownerIds,
+                ownerSources,
+                associates: cleanAssociates,
                 ownerName: typeof primaryOwner === 'object' ? (primaryOwner.name || primaryOwner.fullName) : (primaryOwner || ''),
                 ownerPhone: typeof primaryOwner === 'object' ? (primaryOwner.mobile || primaryOwner.phones?.[0]?.number) : '',
                 associatedContact: primaryAssociate?.name || primaryAssociate?.fullName || '',
@@ -164,25 +199,57 @@ export default function ManageOwnersScreen() {
 
     if (loading) {
         return (
-            <View style={styles.center}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <ActivityIndicator size="large" color="#2563EB" />
             </View>
         );
     }
 
+    const accentBlue = theme.background === '#121212' || theme.background === '#0F172A' ? '#60A5FA' : '#2563EB';
+
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Manage Owners</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveBtn, { color: theme.primary }]}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <FormHeroHeader
+                title="Manage Owners"
+                subtitle="Primary & Co-Owner Mapping"
+                badgeLabel="OWNERS"
+                onBack={() => router.back()}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView contentContainerStyle={styles.scroll}>
+                {suggestedOwners.length > 0 && (
+                    <View style={[styles.section, { backgroundColor: theme.card, borderColor: '#2563EB40' }]}>
+                        <Text style={[styles.sectionTitle, { color: accentBlue }]}>Suggested Owners (AI / History)</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            {suggestedOwners.slice(0, 6).map((s: any, i: number) => {
+                                const sId = s._id || s.contactId || `sug-${i}`;
+                                const sName = s.name || s.fullName || 'Suggested Owner';
+                                const sPhone = s.mobile || s.phone || s.phones?.[0]?.number || '';
+                                return (
+                                    <TouchableOpacity
+                                        key={sId}
+                                        onPress={() => {
+                                            if (owners.some(o => (o._id || o) === sId)) {
+                                                Alert.alert("Already Added", "This suggested owner is already linked.");
+                                                return;
+                                            }
+                                            setOwners(prev => [...prev, { _id: sId, name: sName, mobile: sPhone, role: 'Property Owner' }]);
+                                        }}
+                                        style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE' }}
+                                    >
+                                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#1E3A8A' }}>+ {sName}</Text>
+                                        {sPhone ? <Text style={{ fontSize: 10, color: '#2563EB', marginTop: 1 }}>{sPhone}</Text> : null}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </View>
+                )}
+
                 {/* Search Section */}
                 <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border, zIndex: 99, elevation: 99 }]}>
                     <Text style={[styles.sectionTitle, { color: theme.text }]}>Add New Person</Text>
@@ -198,7 +265,7 @@ export default function ManageOwnersScreen() {
                                     value={searchTerm}
                                     onChangeText={setSearchTerm}
                                 />
-                                {searching && <ActivityIndicator size="small" color={theme.primary} />}
+                                {searching && <ActivityIndicator size="small" color={accentBlue} />}
                             </View>
 
                             {searchResults.length > 0 && (
@@ -217,17 +284,17 @@ export default function ManageOwnersScreen() {
                                                 <Text style={[styles.resultName, { color: theme.text }]}>{contactFullName(contact)}</Text>
                                                 <Text style={[styles.resultPhone, { color: theme.textLight }]}>{contactPhone(contact)}</Text>
                                             </View>
-                                            <Ionicons name="add-circle" size={24} color={theme.primary} />
+                                            <Ionicons name="add-circle" size={24} color={accentBlue} />
                                         </TouchableOpacity>
                                     ))}
                                 </View>
                             )}
                         </View>
                     ) : (
-                        <View style={[styles.selectedCard, { backgroundColor: theme.background, borderColor: theme.primary + '30' }]}>
+                        <View style={[styles.selectedCard, { backgroundColor: theme.background, borderColor: '#2563EB40' }]}>
                             <View style={styles.selectedInfo}>
-                                <View style={[styles.avatar, { backgroundColor: theme.primary + '20' }]}>
-                                    <Text style={[styles.avatarText, { color: theme.primary }]}>{contactFullName(selectedContact).charAt(0)}</Text>
+                                <View style={[styles.avatar, { backgroundColor: '#2563EB20' }]}>
+                                    <Text style={[styles.avatarText, { color: accentBlue }]}>{contactFullName(selectedContact).charAt(0)}</Text>
                                 </View>
                                 <View style={{ flex: 1 }}>
                                     <Text style={[styles.selectedName, { color: theme.text }]}>{contactFullName(selectedContact)}</Text>
@@ -240,18 +307,35 @@ export default function ManageOwnersScreen() {
 
                             <View style={styles.roleRow}>
                                 <TouchableOpacity
-                                    style={[styles.roleBtn, linkRole === 'Property Owner' && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                                    style={[styles.roleBtn, linkRole === 'Property Owner' && { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
                                     onPress={() => setLinkRole('Property Owner')}
                                 >
                                     <Text style={[styles.roleBtnText, linkRole === 'Property Owner' && { color: '#fff' }]}>Property Owner</Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
-                                    style={[styles.roleBtn, linkRole === 'Associate' && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                                    style={[styles.roleBtn, linkRole === 'Associate' && { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
                                     onPress={() => setLinkRole('Associate')}
                                 >
                                     <Text style={[styles.roleBtnText, linkRole === 'Associate' && { color: '#fff' }]}>Associate</Text>
                                 </TouchableOpacity>
                             </View>
+
+                            {linkRole === 'Property Owner' && (
+                                <View style={styles.relationshipContainer}>
+                                    <Text style={[styles.label, { color: theme.textLight }]}>Source / Reason</Text>
+                                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.relScroll}>
+                                        {OWNER_SOURCE_OPTIONS.map(src => (
+                                            <TouchableOpacity
+                                                key={src}
+                                                style={[styles.relChip, linkSource === src && { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
+                                                onPress={() => setLinkSource(src)}
+                                            >
+                                                <Text style={[styles.relChipText, linkSource === src && { color: '#fff' }]}>{src}</Text>
+                                            </TouchableOpacity>
+                                        ))}
+                                    </ScrollView>
+                                </View>
+                            )}
 
                             {linkRole === 'Associate' && (
                                 <View style={styles.relationshipContainer}>
@@ -260,7 +344,7 @@ export default function ManageOwnersScreen() {
                                         {RELATIONSHIPS.map(rel => (
                                             <TouchableOpacity
                                                 key={rel}
-                                                style={[styles.relChip, linkRelationship === rel && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                                                style={[styles.relChip, linkRelationship === rel && { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
                                                 onPress={() => setLinkRelationship(rel)}
                                             >
                                                 <Text style={[styles.relChipText, linkRelationship === rel && { color: '#fff' }]}>{rel}</Text>
@@ -270,7 +354,7 @@ export default function ManageOwnersScreen() {
                                 </View>
                             )}
 
-                            <TouchableOpacity style={[styles.confirmBtn, { backgroundColor: theme.primary }]} onPress={handleAddPerson}>
+                            <TouchableOpacity style={[styles.confirmBtn, { backgroundColor: '#2563EB' }]} onPress={handleAddPerson}>
                                 <Text style={styles.confirmBtnText}>Confirm & Add</Text>
                             </TouchableOpacity>
                         </View>
@@ -286,8 +370,8 @@ export default function ManageOwnersScreen() {
                         owners.map((owner, idx) => (
                             <View key={idx} style={[styles.itemCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
                                 <View style={styles.itemInfo}>
-                                    <View style={[styles.avatar, { backgroundColor: theme.primary + '10' }]}>
-                                        <Text style={[styles.avatarText, { color: theme.primary }]}>{(typeof owner === 'object' ? owner.name : 'U').charAt(0)}</Text>
+                                    <View style={[styles.avatar, { backgroundColor: '#2563EB18' }]}>
+                                        <Text style={[styles.avatarText, { color: accentBlue }]}>{(typeof owner === 'object' ? owner.name : 'U').charAt(0)}</Text>
                                     </View>
                                     <View style={{ flex: 1 }}>
                                         <Text style={[styles.itemName, { color: theme.text }]}>{typeof owner === 'object' ? owner.name : 'Unknown'}</Text>
@@ -308,31 +392,41 @@ export default function ManageOwnersScreen() {
                     {associates.length === 0 ? (
                         <Text style={styles.emptyText}>No associates assigned.</Text>
                     ) : (
-                        associates.map((assoc, idx) => (
-                            <View key={idx} style={[styles.itemCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
-                                <View style={styles.itemInfo}>
-                                    <View style={[styles.avatar, { backgroundColor: '#F59E0B' + '10' }]}>
-                                        <Text style={[styles.avatarText, { color: '#F59E0B' }]}>{assoc.name?.charAt(0) || 'U'}</Text>
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                            <Text style={[styles.itemName, { color: theme.text }]}>{assoc.name || 'Unknown'}</Text>
-                                            <View style={[styles.pill, { backgroundColor: '#F59E0B' + '15' }]}>
-                                                <Text style={[styles.pillText, { color: '#F59E0B' }]}>{assoc.relationship || 'Associate'}</Text>
-                                            </View>
+                        associates.map((assoc, idx) => {
+                            const contactObj = assoc.contact && typeof assoc.contact === 'object' ? assoc.contact : assoc;
+                            const displayName = [contactObj?.name, contactObj?.surname].filter(Boolean).join(' ') || assoc.name || 'Unknown';
+                            const displayPhone = contactObj?.phones?.[0]?.number || contactObj?.mobile || assoc.phones?.[0]?.number || assoc.mobile || "No Phone";
+                            const displayRelation = typeof assoc.relationship === 'object'
+                                ? (assoc.relationship?.lookup_value || assoc.relationship?.name || '')
+                                : (assoc.relationship || '');
+                            return (
+                                <View key={idx} style={[styles.itemCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
+                                    <View style={styles.itemInfo}>
+                                        <View style={[styles.avatar, { backgroundColor: '#F59E0B' + '10' }]}>
+                                            <Text style={[styles.avatarText, { color: '#F59E0B' }]}>{displayName.charAt(0) || 'U'}</Text>
                                         </View>
-                                        <Text style={[styles.itemMeta, { color: theme.textLight }]}>{assoc.phones?.[0]?.number || assoc.mobile || "No Phone"}</Text>
+                                        <View style={{ flex: 1 }}>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                                <Text style={[styles.itemName, { color: theme.text }]}>{displayName}</Text>
+                                                {!!displayRelation && (
+                                                    <View style={[styles.pill, { backgroundColor: '#F59E0B' + '15' }]}>
+                                                        <Text style={[styles.pillText, { color: '#F59E0B' }]}>{displayRelation}</Text>
+                                                    </View>
+                                                )}
+                                            </View>
+                                            <Text style={[styles.itemMeta, { color: theme.textLight }]}>{displayPhone}</Text>
+                                        </View>
+                                        <TouchableOpacity onPress={() => handleRemove('associate', idx)}>
+                                            <Ionicons name="trash-outline" size={20} color="#EF4444" />
+                                        </TouchableOpacity>
                                     </View>
-                                    <TouchableOpacity onPress={() => handleRemove('associate', idx)}>
-                                        <Ionicons name="trash-outline" size={20} color="#EF4444" />
-                                    </TouchableOpacity>
                                 </View>
-                            </View>
-                        ))
+                            );
+                        })
                     )}
                 </View>
             </ScrollView>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -343,33 +437,33 @@ const styles = StyleSheet.create({
     backBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
     headerTitle: { fontSize: 18, fontWeight: '800' },
     saveBtn: { fontSize: 16, fontWeight: '800' },
-    scroll: { padding: 20 },
-    section: { padding: 20, borderRadius: 24, borderWidth: 1, marginBottom: 20 },
-    sectionTitle: { fontSize: 16, fontWeight: '800', marginBottom: 16 },
+    scroll: { padding: 16 },
+    section: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 16 },
+    sectionTitle: { fontSize: 15, fontWeight: '800', marginBottom: 14 },
     searchContainer: { position: 'relative' },
-    searchInputWrapper: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, height: 50, borderRadius: 15, borderWidth: 1, gap: 10 },
+    searchInputWrapper: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, height: 48, borderRadius: 12, borderWidth: 1, gap: 10 },
     searchInput: { flex: 1, fontSize: 14, fontWeight: '600' },
-    resultsContainer: { position: 'absolute', top: 55, left: 0, right: 0, borderRadius: 15, borderWidth: 1, zIndex: 10, elevation: 5, shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 10, maxHeight: 250, overflow: 'hidden' },
-    resultItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 15, borderBottomWidth: 1 },
+    resultsContainer: { position: 'absolute', top: 52, left: 0, right: 0, borderRadius: 12, borderWidth: 1, zIndex: 10, elevation: 5, shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 10, maxHeight: 250, overflow: 'hidden' },
+    resultItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, borderBottomWidth: 1 },
     resultName: { fontSize: 14, fontWeight: '700' },
     resultPhone: { fontSize: 12, marginTop: 2 },
-    selectedCard: { padding: 15, borderRadius: 15, borderWidth: 1 },
-    selectedInfo: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 15 },
+    selectedCard: { padding: 14, borderRadius: 14, borderWidth: 1 },
+    selectedInfo: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
     avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
     avatarText: { fontSize: 16, fontWeight: '800' },
     selectedName: { fontSize: 15, fontWeight: '800' },
     selectedPhone: { fontSize: 12 },
-    roleRow: { flexDirection: 'row', gap: 10, marginBottom: 15 },
-    roleBtn: { flex: 1, height: 40, borderRadius: 10, borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', alignItems: 'center', justifyContent: 'center' },
-    roleBtnText: { fontSize: 13, fontWeight: '700', color: 'rgba(0,0,0,0.5)' },
-    relationshipContainer: { marginBottom: 15 },
+    roleRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+    roleBtn: { flex: 1, height: 42, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
+    roleBtnText: { fontSize: 13, fontWeight: '700', color: '#64748B' },
+    relationshipContainer: { marginBottom: 14 },
     label: { fontSize: 11, fontWeight: '800', marginBottom: 8, textTransform: 'uppercase' },
     relScroll: { flexDirection: 'row' },
-    relChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', marginRight: 8 },
-    relChipText: { fontSize: 12, fontWeight: '700', color: 'rgba(0,0,0,0.5)' },
-    confirmBtn: { height: 45, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+    relChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', marginRight: 8 },
+    relChipText: { fontSize: 12, fontWeight: '700', color: '#64748B' },
+    confirmBtn: { height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
     confirmBtnText: { color: '#fff', fontSize: 14, fontWeight: '800' },
-    itemCard: { padding: 12, borderRadius: 15, borderWidth: 1, marginBottom: 10 },
+    itemCard: { padding: 14, borderRadius: 14, borderWidth: 1, marginBottom: 10 },
     itemInfo: { flexDirection: 'row', alignItems: 'center', gap: 12 },
     itemName: { fontSize: 14, fontWeight: '800' },
     itemMeta: { fontSize: 11, marginTop: 2 },

@@ -312,4 +312,83 @@ describe('ContactDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     });
     expect(docService.getDownloadUrl).toHaveBeenCalledTimes(1);
   });
+
+  it('renders hero header, activities timeline, tasks, notes, and preserves all contact detail fields', async () => {
+    const richContact = {
+      ...sampleContact,
+      phones: [{ number: '9811112222' }, { number: '9922011455' }],
+      emails: [{ address: 'rohan.kapoor@example.com' }],
+      status: 'Active Client',
+      tags: ['Hot', 'VIP'],
+      source: 'Referral',
+      subSource: 'Partner Network',
+      company: 'Kapoor Holdings',
+      designation: 'Managing Partner',
+      description: 'Prefers evening calls only',
+      personalAddress: {
+        hNo: 'Plot 14',
+        street: 'Sector 7',
+        city: 'Kurukshetra',
+        state: 'Haryana',
+      },
+      assignment: {
+        assignedTo: { fullName: 'Sneha Koli' },
+        team: [{ name: 'Kurukshetra Desk' }],
+      },
+    };
+
+    const sampleTimeline = [
+      {
+        _id: 'c-act-1',
+        source: 'activity',
+        type: 'call',
+        title: 'Introductory Call',
+        description: 'Discussed Sector 7 plot availability',
+        status: 'Completed',
+        actor: 'Sneha Koli',
+        timestamp: '2026-03-21T14:08:00.000Z',
+      },
+      {
+        _id: 'c-act-2',
+        source: 'activity',
+        type: 'task',
+        title: 'Share Title Deed',
+        status: 'Pending',
+        actor: 'Sneha Koli',
+        dueDate: '2026-03-22T11:30:00.000Z',
+        timestamp: '2026-03-21T12:00:00.000Z',
+      },
+    ];
+
+    (getContactById as jest.Mock).mockResolvedValue({ data: richContact });
+    (getUnifiedTimeline as jest.Mock).mockResolvedValue({ data: sampleTimeline });
+
+    const { getAllByText, getByText, getByLabelText, queryByText } = render(<ContactDetailScreen />);
+
+    await waitFor(() => expect(getByText(/Rohan Kapoor/)).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText('Contact Details')).toBeTruthy();
+    expect(getByText('Hot • 70')).toBeTruthy();
+    expect(getAllByText('Active Client').length).toBeGreaterThanOrEqual(1);
+    expect(getByText('9811112222, 9922011455')).toBeTruthy();
+    expect(getAllByText('rohan.kapoor@example.com').length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText('Plot 14, Sector 7, Kurukshetra, Haryana').length).toBeGreaterThanOrEqual(1);
+    expect(getByText(/Last activity:/)).toBeTruthy();
+
+    ['Activities', 'Details', 'Deals', 'Inventory', 'History', 'Docs'].forEach((tabLabel) =>
+      expect(getAllByText(tabLabel).length).toBeGreaterThanOrEqual(1)
+    );
+    expect(queryByText('Tasks')).toBeNull();
+    expect(queryByText('Notes')).toBeNull();
+
+    expect(getByText('Kapoor Holdings')).toBeTruthy();
+    expect(getByText('Kurukshetra Desk')).toBeTruthy();
+    expect(getAllByText('Prefers evening calls only').length).toBeGreaterThanOrEqual(1);
+    expect(getByText(/Share Title Deed/)).toBeTruthy();
+
+    // Filter button includes Notes and Tasks inside Activities
+    fireEvent.press(getByLabelText('Filter activities'));
+    expect(getByText('Notes')).toBeTruthy();
+    expect(getByText('Tasks')).toBeTruthy();
+  });
 });

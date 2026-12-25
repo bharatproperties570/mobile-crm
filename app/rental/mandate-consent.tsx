@@ -204,10 +204,10 @@ export default function MandateConsentScreen() {
 
                 <ScrollView style={styles.scroll} contentContainerStyle={{ paddingBottom: 40 }}>
                     {loading ? (
-                        <ActivityIndicator size="large" color="#0F766E" style={{ marginTop: 40 }} />
+                        <ActivityIndicator size="large" color="#2563EB" style={{ marginTop: 40 }} />
                     ) : mandates.length === 0 ? (
                         <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Ionicons name="document-text-outline" size={32} color="#0F766E" />
+                            <Ionicons name="document-text-outline" size={32} color="#2563EB" />
                             <Text style={{ fontSize: 15, fontWeight: '800', color: theme.text, marginTop: 10 }}>No Assigned Mandates</Text>
                         </View>
                     ) : (
@@ -223,13 +223,13 @@ export default function MandateConsentScreen() {
                                             style={[
                                                 styles.mandateChip,
                                                 {
-                                                    backgroundColor: active ? '#0F766E18' : theme.card,
-                                                    borderColor: expSoon ? '#F59E0B' : active ? '#0F766E' : theme.border,
+                                                    backgroundColor: active ? '#2563EB18' : theme.card,
+                                                    borderColor: expSoon ? '#F59E0B' : active ? '#2563EB' : theme.border,
                                                 },
                                             ]}
                                             onPress={() => setSelectedId(m._id)}
                                         >
-                                            <Text style={{ fontSize: 13, fontWeight: '800', color: active ? '#0F766E' : theme.text }}>
+                                            <Text style={{ fontSize: 13, fontWeight: '800', color: active ? '#2563EB' : theme.text }}>
                                                 {m.propertyId?.projectName || 'Property'} {m.propertyId?.unitNo || ''}
                                             </Text>
                                             <Text style={{ fontSize: 11, color: expSoon ? '#B45309' : theme.textMuted }}>
@@ -286,13 +286,13 @@ export default function MandateConsentScreen() {
                                                     style={[
                                                         styles.methodChip,
                                                         {
-                                                            borderColor: consentMethod === m ? '#0F766E' : theme.borderStrong,
-                                                            backgroundColor: consentMethod === m ? '#0F766E18' : 'transparent',
+                                                            borderColor: consentMethod === m ? '#2563EB' : theme.borderStrong,
+                                                            backgroundColor: consentMethod === m ? '#2563EB18' : 'transparent',
                                                         },
                                                     ]}
                                                     onPress={() => setConsentMethod(m)}
                                                 >
-                                                    <Text style={{ fontSize: 12, fontWeight: '700', color: consentMethod === m ? '#0F766E' : theme.text }}>
+                                                    <Text style={{ fontSize: 12, fontWeight: '700', color: consentMethod === m ? '#2563EB' : theme.text }}>
                                                         {m}
                                                     </Text>
                                                 </TouchableOpacity>
@@ -322,11 +322,11 @@ export default function MandateConsentScreen() {
                                         <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                                             {Platform.OS !== 'web' ? (
                                                 <TouchableOpacity
-                                                    style={[styles.photoBtn, { backgroundColor: '#0F766E18', flex: 1 }]}
+                                                    style={[styles.photoBtn, { backgroundColor: '#2563EB18', flex: 1 }]}
                                                     onPress={handleCaptureCameraConsent}
                                                 >
-                                                    <Ionicons name="camera-outline" size={16} color="#0F766E" />
-                                                    <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Scan Form</Text>
+                                                    <Ionicons name="camera-outline" size={16} color="#2563EB" />
+                                                    <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Scan Form</Text>
                                                 </TouchableOpacity>
                                             ) : null}
                                             <TouchableOpacity
@@ -341,7 +341,7 @@ export default function MandateConsentScreen() {
                                             style={[
                                                 styles.primaryBtn,
                                                 {
-                                                    backgroundColor: ['Draft', 'Pending Consent'].includes(activeMandate.status) ? '#0F766E' : '#94A3B8',
+                                                    backgroundColor: ['Draft', 'Pending Consent'].includes(activeMandate.status) ? '#2563EB' : '#94A3B8',
                                                 },
                                             ]}
                                             disabled={submitting || !['Draft', 'Pending Consent'].includes(activeMandate.status)}

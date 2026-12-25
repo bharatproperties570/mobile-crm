@@ -76,14 +76,27 @@ export async function createDocument(payload: CreateDocumentRequest): Promise<Sa
 }
 
 /**
+ * 1b. Create a new Version on an existing Document (resets state to PENDING safely)
+ */
+export async function createDocumentVersion(
+    documentId: string,
+    payload: { providerInstanceId?: string; logicalKey?: string } = {}
+): Promise<SafeApiSingleResponse<Phase11Version>> {
+    return safeApiCallSingle(() => api.post(`/documents/${encodeURIComponent(documentId)}/versions`, payload));
+}
+
+/**
  * 2. Upload File Payload directly
  */
 export async function uploadContent(documentId: string, formData: FormData): Promise<SafeApiSingleResponse<UploadDocumentResponse>> {
-    return safeApiCallSingle(() => api.post(`/documents/${documentId}/upload`, formData, {
-        headers: {
-            'Content-Type': 'multipart/form-data',
-        },
-    }));
+    const config = Platform.OS === 'web'
+        ? undefined
+        : {
+            headers: {
+                'Content-Type': 'multipart/form-data',
+            },
+        };
+    return safeApiCallSingle(() => api.post(`/documents/${documentId}/upload`, formData, config as any));
 }
 
 /**
@@ -183,31 +196,49 @@ export async function uploadPhase11Document(
         throw new Error(check.message || 'Unsupported file for Phase 11 upload.');
     }
 
-    const reusedExisting = Boolean(options.existingDocumentId && String(options.existingDocumentId).trim());
-    let documentId = String(options.existingDocumentId || '').trim();
+    const requestedExistingId = String(options.existingDocumentId || '').trim();
+    let reusedExisting = false;
+    let documentId = '';
+
+    const docMetadata: DocumentMetadata = {
+        documentCategory: options.docCategory || 'Document',
+        documentType: options.docType || (check.normalizedMimeType.startsWith('image/') ? 'Image' : 'File'),
+        documentName: check.normalizedFileName,
+        name: options.name || check.normalizedFileName,
+    };
+
+    if (requestedExistingId) {
+        // Create a fresh version when updating/retrying an existing Document so we never collide
+        // with ACTIVE / UPLOADING lifecycle state transitions on the previous version.
+        const versionRes = await createDocumentVersion(requestedExistingId);
+        if (!versionRes.error && versionRes.data?.versionId) {
+            documentId = requestedExistingId;
+            reusedExisting = true;
+        }
+    }
 
     if (!documentId) {
         const createRes = await createDocument({
             entityType,
             entityId: cleanEntityId,
-            metadata: {
-                documentCategory: options.docCategory || 'Document',
-                documentType: options.docType || (check.normalizedMimeType.startsWith('image/') ? 'Image' : 'File'),
-                documentName: check.normalizedFileName,
-                name: options.name || check.normalizedFileName,
-            },
+            metadata: docMetadata,
         });
         if (createRes.error || !createRes.data?.document?.documentId) {
-            throw new Error(createRes.error || 'Failed to initialize document record.');
+            throw new Error(createRes.backendMessage || createRes.error || 'Failed to initialize document record.');
         }
         documentId = createRes.data.document.documentId;
     }
 
     const formData = new FormData();
     if (Platform.OS === 'web') {
-        const resp = await fetch(String(asset.uri));
-        const blob = await resp.blob();
-        formData.append('file', blob, check.normalizedFileName);
+        const nativeFile = (asset as any).file;
+        if (nativeFile) {
+            formData.append('file', nativeFile);
+        } else {
+            const resp = await fetch(String(asset.uri));
+            const blob = await resp.blob();
+            formData.append('file', blob, check.normalizedFileName);
+        }
     } else {
         const fileUri = Platform.OS === 'android' ? String(asset.uri) : String(asset.uri).replace('file://', '');
         formData.append('file', {
@@ -226,7 +257,7 @@ export async function uploadPhase11Document(
                 // Best-effort orphan cleanup; preserve original upload error
             }
         }
-        throw new Error(uploadRes.error || 'Failed to upload document content.');
+        throw new Error(uploadRes.backendMessage || uploadRes.error || 'Failed to upload document content.');
     }
 
     const uploadedDoc = uploadRes.data.document;

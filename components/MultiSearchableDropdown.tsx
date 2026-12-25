@@ -4,7 +4,8 @@ import {
     Modal, FlatList, Animated
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useTheme } from "@/context/ThemeContext";
+import { useFormTheme } from "@/components/form/FormPrimitives";
+import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 
 interface MultiSearchableDropdownProps {
     visible: boolean;
@@ -18,7 +19,7 @@ interface MultiSearchableDropdownProps {
 export function MultiSearchableDropdown({
     visible, onClose, options, selectedValues, onToggle, placeholder
 }: MultiSearchableDropdownProps) {
-    const { theme } = useTheme();
+    const ft = useFormTheme();
     const [search, setSearch] = useState("");
     
     const filtered = (options || []).filter(o =>
@@ -27,51 +28,65 @@ export function MultiSearchableDropdown({
 
     return (
         <Modal visible={visible} animationType="slide" transparent={true} onRequestClose={onClose}>
-            <View style={styles.modalOverlay}>
-                <View style={[styles.modalContent, { backgroundColor: theme.cardBg }]}>
-                    <View style={styles.modalHeader}>
-                        <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>{placeholder}</Text>
-                        <TouchableOpacity onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                            <Ionicons name="close" size={24} color={theme.textSecondary} />
+            <View style={actionSheetStyles.modalOverlay}>
+                <View style={[styles.modalContent, { backgroundColor: ft.pageBg, borderColor: ft.cardBorder, borderWidth: 1 }]}>
+                    <ActionSheetHeader
+                        title={placeholder}
+                        subtitle={`${selectedValues.length} selected`}
+                        accentColor={ft.accentBlueSolid}
+                        icon="checkmark-done-outline"
+                        onClose={onClose}
+                        accessibilityLabel={`Close ${placeholder}`}
+                    />
+                    <View style={{ paddingHorizontal: 18, paddingTop: 14, flex: 1 }}>
+                        <TextInput
+                            style={[styles.modalSearchInput, { backgroundColor: ft.inputBg, color: ft.primaryText, borderColor: ft.cardBorder, borderWidth: 1 }]}
+                            placeholder="Search..."
+                            value={search}
+                            onChangeText={setSearch}
+                            placeholderTextColor={ft.mutedText}
+                        />
+                        <FlatList
+                            data={filtered}
+                            keyExtractor={(item, idx) => `${item.value}-${idx}`}
+                            renderItem={({ item }) => {
+                                const active = selectedValues.includes(item.value);
+                                return (
+                                    <TouchableOpacity
+                                        style={[
+                                            styles.modalListItem,
+                                            { borderBottomColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentSoft, paddingHorizontal: 10, borderRadius: 10 },
+                                            { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+                                        ]}
+                                        onPress={() => onToggle(item.value)}
+                                    >
+                                        <Text style={[styles.modalListItemText, { color: active ? ft.accentBlue : ft.primaryText, fontWeight: active ? '700' : '500' }]}>
+                                            {item.label}
+                                        </Text>
+                                        <Ionicons
+                                            name={active ? "checkbox" : "square-outline"}
+                                            size={22}
+                                            color={active ? ft.accentBlueSolid : ft.mutedText}
+                                        />
+                                    </TouchableOpacity>
+                                );
+                            }}
+                            ListEmptyComponent={
+                                <View style={{ alignItems: 'center', marginTop: 60 }}>
+                                    <Ionicons name="search-outline" size={48} color={ft.cardBorder} />
+                                    <Text style={[styles.modalEmptyText, { color: ft.secondaryText }]}>No matching results found</Text>
+                                </View>
+                            }
+                            keyboardShouldPersistTaps="handled"
+                        />
+                        <TouchableOpacity
+                            style={{ backgroundColor: ft.accentBlueSolid, height: 50, borderRadius: 14, justifyContent: 'center', alignItems: 'center', marginTop: 10, marginBottom: 16 }}
+                            onPress={onClose}
+                        >
+                            <Text style={{ color: '#fff', fontSize: 16, fontWeight: '800' }}>Done</Text>
                         </TouchableOpacity>
                     </View>
-                    <TextInput
-                        style={[styles.modalSearchInput, { backgroundColor: theme.inputBg, color: theme.textPrimary, borderColor: theme.border, borderWidth: 1 }]}
-                        placeholder="Search..."
-                        value={search}
-                        onChangeText={setSearch}
-                        placeholderTextColor={theme.textMuted}
-                    />
-                    <FlatList
-                        data={filtered}
-                        keyExtractor={(item, idx) => `${item.value}-${idx}`}
-                        renderItem={({ item }) => (
-                            <TouchableOpacity 
-                                style={[styles.modalListItem, { borderBottomColor: theme.border + '50', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]} 
-                                onPress={() => onToggle(item.value)}
-                            >
-                                <Text style={[styles.modalListItemText, { color: theme.textPrimary, fontWeight: selectedValues.includes(item.value) ? '700' : '400' }]}>{item.label}</Text>
-                                <Ionicons 
-                                    name={selectedValues.includes(item.value) ? "checkbox" : "square-outline"} 
-                                    size={22} 
-                                    color={selectedValues.includes(item.value) ? theme.primary : theme.textMuted} 
-                                />
-                            </TouchableOpacity>
-                        )}
-                        ListEmptyComponent={
-                            <View style={{ alignItems: 'center', marginTop: 60 }}>
-                                <Ionicons name="search-outline" size={48} color={theme.border} />
-                                <Text style={[styles.modalEmptyText, { color: theme.textSecondary }]}>No matching results found</Text>
-                            </View>
-                        }
-                        keyboardShouldPersistTaps="handled"
-                    />
-                    <TouchableOpacity 
-                        style={{ backgroundColor: theme.primary, height: 50, borderRadius: 14, justifyContent: 'center', alignItems: 'center', marginTop: 10, marginHorizontal: 16, marginBottom: 16 }} 
-                        onPress={onClose}
-                    >
-                        <Text style={{ color: '#fff', fontSize: 16, fontWeight: '800' }}>Done</Text>
-                    </TouchableOpacity>
                 </View>
             </View>
         </Modal>
@@ -85,10 +100,10 @@ const styles = StyleSheet.create({
         justifyContent: 'flex-end',
     },
     modalContent: {
-        height: '80%',
-        borderTopLeftRadius: 30,
-        borderTopRightRadius: 30,
-        padding: 24,
+        height: '82%',
+        borderTopLeftRadius: 28,
+        borderTopRightRadius: 28,
+        overflow: 'hidden',
     },
     modalHeader: {
         flexDirection: 'row',

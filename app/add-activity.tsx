@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
     View,
     Text,
@@ -16,6 +16,8 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormThemeTokens, useFormTheme } from "@/components/form/FormPrimitives";
 import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { addActivity } from "@/services/activities.service";
@@ -107,6 +109,8 @@ interface RelatedItem {
 export default function AddActivityScreen() {
     const insets = useSafeAreaInsets();
     const router = useRouter();
+    const ft = useFormTheme();
+    const styles = useMemo(() => createStyles(ft), [ft]);
     const params = useLocalSearchParams<{
         id?: string;
         type?: string;
@@ -493,34 +497,26 @@ export default function AddActivityScreen() {
     }
 
     return (
-        <SafeAreaView style={styles.container} edges={['top', 'left', 'right', 'bottom']}>
-            <StatusBar barStyle="dark-content" backgroundColor="#fff" />
+        <SafeAreaView style={styles.container} edges={['left', 'right', 'bottom']}>
+            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
 
-            {/* Header */}
-            <View style={styles.header}>
-                <TouchableOpacity
-                    onPress={() => {
-                        console.log("[AddActivity] Back pressed");
-                        if (router.canGoBack()) {
-                            router.back();
-                        } else {
-                            router.replace("/(tabs)/activities");
-                        }
-                    }}
-                    style={styles.iconBtn}
-                    hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}
-                >
-                    <Ionicons name="chevron-back" size={24} color="#334155" />
-                </TouchableOpacity>
-                <Text style={styles.headerTitle}>Ultimate Activity Hub</Text>
-                <TouchableOpacity
-                    onPress={handleSave}
-                    disabled={saving}
-                    hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}
-                >
-                    {saving ? <ActivityIndicator size="small" color="#2563EB" /> : <Text style={styles.saveBtn}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+            <FormHeroHeader
+                title="Ultimate Activity Hub"
+                subtitle="Schedule & Log CRM Activity"
+                badgeLabel="ACTIVITY"
+                onBack={() => {
+                    console.log("[AddActivity] Back pressed");
+                    if (router.canGoBack()) {
+                        router.back();
+                    } else {
+                        router.replace("/(tabs)/activities");
+                    }
+                }}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView 
                 style={styles.content} 
@@ -927,11 +923,12 @@ export default function AddActivityScreen() {
 
                                 <Text style={[styles.label, { marginTop: 12 }]}>Meeting Feedback / Notes</Text>
                                 <TextInput
-                                    style={[styles.input, { height: 80, textAlignVertical: "top", backgroundColor: "#FFF" }]}
+                                    style={[styles.input, { height: 80, textAlignVertical: "top", backgroundColor: ft.inputBg }]}
                                     multiline
                                     value={formData.clientFeedback}
                                     onChangeText={t => setFormData(p => ({ ...p, clientFeedback: t }))}
                                     placeholder="Write a professional summary..."
+                                    placeholderTextColor={ft.mutedText}
                                 />
                             </View>
                         )}
@@ -1057,11 +1054,12 @@ export default function AddActivityScreen() {
 
                                 <Text style={[styles.label, { marginTop: 12 }]}>General Feedback</Text>
                                 <TextInput
-                                    style={[styles.input, { height: 80, textAlignVertical: "top", backgroundColor: "#FFF" }]}
+                                    style={[styles.input, { height: 80, textAlignVertical: "top", backgroundColor: ft.inputBg }]}
                                     multiline
                                     value={formData.clientFeedback}
                                     onChangeText={t => setFormData(p => ({ ...p, clientFeedback: t }))}
                                     placeholder="Summary of the site visit..."
+                                    placeholderTextColor={ft.mutedText}
                                 />
                             </View>
                         )}
@@ -1519,37 +1517,37 @@ export default function AddActivityScreen() {
 }
 
 const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
-    <View style={styles.section}>
-        <Text style={styles.sectionLabel}>{title}</Text>
-        <View style={styles.sectionCard}>{children}</View>
-    </View>
+    <FormCard>
+        <FormSectionHeader title={title} icon="layers-outline" />
+        {children}
+    </FormCard>
 );
 
-const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: "#F8FAFC" },
-    center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#fff" },
-    loadingText: { marginTop: 12, color: "#64748B", fontWeight: "600" },
+const createStyles = (ft: FormThemeTokens) => StyleSheet.create({
+    container: { flex: 1, backgroundColor: ft.pageBg },
+    center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: ft.pageBg },
+    loadingText: { marginTop: 12, color: ft.secondaryText, fontWeight: "600" },
     header: {
         flexDirection: "row", justifyContent: "space-between", alignItems: "center",
         paddingHorizontal: 20, paddingTop: 12, paddingBottom: 16,
-        backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#F1F5F9"
+        backgroundColor: ft.cardBg, borderBottomWidth: 1, borderBottomColor: ft.cardBorder
     },
     iconBtn: { padding: 4 },
-    headerTitle: { fontSize: 18, fontWeight: "900", color: "#1E293B", letterSpacing: -0.5 },
-    saveBtn: { color: "#2563EB", fontWeight: "800", fontSize: 16 },
+    headerTitle: { fontSize: 18, fontWeight: "900", color: ft.primaryText, letterSpacing: -0.5 },
+    saveBtn: { color: ft.accentBlue, fontWeight: "800", fontSize: 16 },
     taskItem: {
         marginBottom: 16,
     },
     taskItemDivider: {
         borderTopWidth: 1,
-        borderTopColor: '#F1F5F9',
+        borderTopColor: ft.cardBorder,
         paddingTop: 16,
     },
     taskActionBtn: {
         width: 28,
         height: 28,
         borderRadius: 14,
-        backgroundColor: '#E0F2FE',
+        backgroundColor: ft.accentSoft,
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -1563,94 +1561,94 @@ const styles = StyleSheet.create({
         height: 18,
         borderRadius: 4,
         borderWidth: 2,
-        borderColor: '#7C3AED',
+        borderColor: ft.accentBlueSolid,
         alignItems: 'center',
         justifyContent: 'center',
     },
     checkboxActive: {
-        backgroundColor: '#7C3AED',
+        backgroundColor: ft.accentBlueSolid,
     },
     reminderText: {
         fontSize: 14,
         fontWeight: '600',
-        color: '#4C1D95',
+        color: ft.accentBlue,
     },
     timePickerBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 4,
-        backgroundColor: '#F5F3FF',
+        backgroundColor: ft.accentSoft,
         paddingHorizontal: 10,
         paddingVertical: 4,
         borderRadius: 6,
         borderWidth: 1,
-        borderColor: '#DDD6FE',
+        borderColor: ft.accentBorder,
     },
     timePickerText: {
         fontSize: 13,
         fontWeight: '500',
-        color: '#7C3AED',
+        color: ft.accentBlue,
     },
     content: { flex: 1, padding: 16 },
-    section: { marginBottom: 20 },
-    sectionLabel: { fontSize: 11, fontWeight: "800", color: "#94A3B8", textTransform: "uppercase", letterSpacing: 1.5, marginBottom: 8, paddingLeft: 4 },
-    sectionCard: { backgroundColor: "#fff", borderRadius: 24, padding: 20, borderWidth: 1, borderColor: "#F1F5F9" },
-    emptyContainer: { alignItems: 'center', justifyContent: 'center', padding: 20, backgroundColor: '#F8FAFC', borderRadius: 16, borderStyle: 'dashed', borderWidth: 1, borderColor: '#CBD5E1' },
-    emptyText: { fontSize: 13, color: "#94A3B8", fontStyle: "italic", textAlign: "center", marginTop: 8 },
-    label: { fontSize: 13, fontWeight: "700", color: "#475569", marginBottom: 8 },
-    labelSmall: { fontSize: 10, fontWeight: "800", color: "#94A3B8", textTransform: 'uppercase', marginBottom: 2 },
+    section: { marginBottom: 18 },
+    sectionLabel: { fontSize: 11, fontWeight: "800", color: ft.secondaryText, textTransform: "uppercase", letterSpacing: 1.1, marginBottom: 8, paddingLeft: 4 },
+    sectionCard: { backgroundColor: ft.cardBg, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: ft.cardBorder },
+    emptyContainer: { alignItems: 'center', justifyContent: 'center', padding: 20, backgroundColor: ft.subBoxBg, borderRadius: 12, borderStyle: 'dashed', borderWidth: 1, borderColor: ft.cardBorder },
+    emptyText: { fontSize: 13, color: ft.mutedText, fontStyle: "italic", textAlign: "center", marginTop: 8 },
+    label: { fontSize: 12, fontWeight: "700", color: ft.secondaryText, marginBottom: 6 },
+    labelSmall: { fontSize: 10, fontWeight: "800", color: ft.mutedText, textTransform: 'uppercase', marginBottom: 2 },
     input: {
-        backgroundColor: "#F8FAFC", borderWidth: 1, borderColor: "#E2E8F0",
-        borderRadius: 16, padding: 14, fontSize: 15, color: "#1E293B",
+        backgroundColor: ft.inputBg, borderWidth: 1, borderColor: ft.cardBorder,
+        borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 14, color: ft.primaryText,
         flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
         marginBottom: 12
     },
-    inputText: { fontSize: 15, color: "#1E293B", fontWeight: "600" },
+    inputText: { fontSize: 14, color: ft.primaryText, fontWeight: "600" },
     row: { flexDirection: "row", gap: 10 },
     chipGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
     chip: {
-        paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14,
-        backgroundColor: "#F1F5F9", borderWidth: 1, borderColor: "#E2E8F0"
+        paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12,
+        backgroundColor: ft.subBoxBg, borderWidth: 1, borderColor: ft.cardBorder
     },
-    activeChip: { backgroundColor: "#2563EB", borderColor: "#2563EB" },
-    chipText: { fontSize: 13, fontWeight: "700", color: "#64748B" },
-    activeChipText: { color: "#fff" },
+    activeChip: { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+    chipText: { fontSize: 13, fontWeight: "700", color: ft.secondaryText },
+    activeChipText: { color: "#FFFFFF" },
     entitySelector: {
         flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-        backgroundColor: "#F8FAFC", padding: 14, borderRadius: 16, borderWidth: 1, borderColor: "#E2E8F0"
+        backgroundColor: ft.subBoxBg, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: ft.cardBorder
     },
     entityInfo: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
     entityIcon: { width: 36, height: 36, borderRadius: 10, justifyContent: "center", alignItems: "center" },
-    entityText: { fontSize: 15, fontWeight: "700", color: "#1E293B" },
-    toggleRow: { flexDirection: "row", backgroundColor: "#F1F5F9", borderRadius: 12, padding: 4, gap: 4 },
+    entityText: { fontSize: 15, fontWeight: "700", color: ft.primaryText },
+    toggleRow: { flexDirection: "row", backgroundColor: ft.subBoxBg, borderRadius: 12, padding: 4, gap: 4 },
     toggleBtn: { flex: 1, paddingVertical: 8, alignItems: "center", borderRadius: 10 },
-    activeToggle: { backgroundColor: "#fff", shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 2 },
-    toggleText: { fontSize: 12, fontWeight: "700", color: "#64748B" },
-    activeToggleText: { color: "#1E293B" },
-    statusBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 12, borderWidth: 1, borderColor: "#E2E8F0" },
-    statusBtnText: { fontSize: 12, fontWeight: "700", color: "#64748B" },
-    smallChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, backgroundColor: "#F8FAFC", borderWidth: 1, borderColor: "#E2E8F0" },
-    smallChipText: { fontSize: 11, fontWeight: "600", color: "#64748B" },
-    modalContainer: { flex: 1, backgroundColor: "#fff" },
+    activeToggle: { backgroundColor: ft.cardBg, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 2 },
+    toggleText: { fontSize: 12, fontWeight: "700", color: ft.secondaryText },
+    activeToggleText: { color: ft.primaryText },
+    statusBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 12, borderWidth: 1, borderColor: ft.cardBorder },
+    statusBtnText: { fontSize: 12, fontWeight: "700", color: ft.secondaryText },
+    smallChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, backgroundColor: ft.subBoxBg, borderWidth: 1, borderColor: ft.cardBorder },
+    smallChipText: { fontSize: 11, fontWeight: "600", color: ft.secondaryText },
+    modalContainer: { flex: 1, backgroundColor: ft.pageBg },
     modalHeader: {
         flexDirection: "row", alignItems: "center", gap: 12,
-        paddingHorizontal: 16, paddingTop: 60, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: "#F1F5F9"
+        paddingHorizontal: 16, paddingTop: 60, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: ft.cardBorder
     },
     searchBar: {
         flex: 1, flexDirection: "row", alignItems: "center",
-        backgroundColor: "#F1F5F9", borderRadius: 12, paddingHorizontal: 12, gap: 8
+        backgroundColor: ft.inputBg, borderRadius: 12, paddingHorizontal: 12, gap: 8
     },
-    modalSearchInput: { flex: 1, height: 44, fontSize: 15, color: "#1E293B" },
-    cancelBtn: { color: "#64748B", fontWeight: "700" },
+    modalSearchInput: { flex: 1, height: 44, fontSize: 15, color: ft.primaryText },
+    cancelBtn: { color: ft.secondaryText, fontWeight: "700" },
     resultRow: {
         flexDirection: "row", alignItems: "center", gap: 14,
-        padding: 16, borderBottomWidth: 1, borderBottomColor: "#F8FAFC"
+        padding: 16, borderBottomWidth: 1, borderBottomColor: ft.cardBorder
     },
     resultIcon: { width: 44, height: 44, borderRadius: 14, justifyContent: "center", alignItems: "center" },
-    resultName: { fontSize: 16, fontWeight: "700", color: "#1E293B" },
-    resultType: { fontSize: 12, color: "#64748B", fontWeight: "600" },
+    resultName: { fontSize: 16, fontWeight: "700", color: ft.primaryText },
+    resultType: { fontSize: 12, color: ft.secondaryText, fontWeight: "600" },
     emptyResults: { padding: 40, alignItems: "center" },
-    emptyResultsText: { color: "#94A3B8", fontWeight: "600" },
+    emptyResultsText: { color: ft.mutedText, fontWeight: "600" },
     projectGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 10 },
     selectedProjectBadge: {
         flexDirection: "row", alignItems: "center", gap: 6,
@@ -1659,16 +1657,16 @@ const styles = StyleSheet.create({
     badgeLabel: { fontSize: 12, fontWeight: "700", color: "#B91C1C" },
     addProjectBtn: {
         flexDirection: "row", alignItems: "center", gap: 6,
-        paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderStyle: "dashed", borderWidth: 1, borderColor: "#2563EB"
+        paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, borderStyle: "dashed", borderWidth: 1, borderColor: ft.accentBlueSolid
     },
-    addProjectText: { fontSize: 12, fontWeight: "700", color: "#2563EB" },
+    addProjectText: { fontSize: 12, fontWeight: "700", color: ft.accentBlue },
     centeredModal: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "center", alignItems: "center", padding: 20 },
-    pickerCard: { backgroundColor: "#fff", borderRadius: 24, width: "100%", maxHeight: "60%", padding: 24 },
-    pickerTitle: { fontSize: 18, fontWeight: "900", color: "#1E293B", marginBottom: 16 },
-    pickerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: "#F1F5F9" },
-    pickerText: { fontSize: 15, fontWeight: "600", color: "#334155" },
+    pickerCard: { backgroundColor: ft.cardBg, borderRadius: 24, width: "100%", maxHeight: "60%", padding: 24, borderWidth: 1, borderColor: ft.cardBorder },
+    pickerTitle: { fontSize: 18, fontWeight: "900", color: ft.primaryText, marginBottom: 16 },
+    pickerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: ft.cardBorder },
+    pickerText: { fontSize: 15, fontWeight: "600", color: ft.primaryText },
     pickerClose: { marginTop: 16, alignItems: "center", padding: 12 },
-    pickerCloseText: { color: "#2563EB", fontWeight: "700" },
+    pickerCloseText: { color: ft.accentBlue, fontWeight: "700" },
     pickerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
     badgeSubLabel: { fontSize: 10, color: "#EF4444", fontWeight: "600" }
 });

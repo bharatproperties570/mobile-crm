@@ -17,6 +17,7 @@ import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { addActivity } from "@/services/activities.service";
 import { createIdempotencyKey } from "@/services/offlineQueue.service";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
 
 const CACHE_KEY_PREFIX = "@cache_inv_feedback_";
 
@@ -398,10 +399,12 @@ export default function InventoryFeedbackScreen() {
         }
     };
 
+    const accentBlue = theme.background === '#121212' || theme.background === '#0F172A' ? '#60A5FA' : '#2563EB';
+
     if (loading) {
         return (
             <View style={[styles.center, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+                <ActivityIndicator size="large" color={accentBlue} />
             </View>
         );
     }
@@ -424,24 +427,29 @@ export default function InventoryFeedbackScreen() {
     const targetStatusColor = isInactive ? '#64748B' : '#10B981';
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/inventory")} style={styles.backBtn}>
-                    <Ionicons name="chevron-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Log Interaction</Text>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TouchableOpacity onPress={() => Alert.alert('Call', `Initiating call to ${formData.selectedOwner}`)} style={styles.quickBtn}>
-                        <Ionicons name="call" size={18} color="#10B981" />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, whatsapp: !p.whatsapp}))} style={[styles.quickBtn, activeTriggers.whatsapp && { backgroundColor: '#25D366' }]}>
-                        <Ionicons name="logo-whatsapp" size={18} color={activeTriggers.whatsapp ? "#fff" : "#64748B"} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, sms: !p.sms}))} style={[styles.quickBtn, activeTriggers.sms && { backgroundColor: '#3B82F6' }]}>
-                        <Ionicons name="chatbubble" size={18} color={activeTriggers.sms ? "#fff" : "#64748B"} />
-                    </TouchableOpacity>
-                </View>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <FormHeroHeader
+                title="Log Interaction"
+                subtitle={inventory ? `Unit #${inventory.unitNo || id}` : "Owner Follow-Up & Feedback"}
+                badgeLabel="FEEDBACK"
+                onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/inventory")}
+                bottomContent={
+                    <View style={styles.heroQuickRow}>
+                        <TouchableOpacity onPress={() => Alert.alert('Call', `Initiating call to ${formData.selectedOwner}`)} style={styles.heroQuickBtn}>
+                            <Ionicons name="call" size={16} color="#10B981" />
+                            <Text style={styles.heroQuickText}>Call Owner</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, whatsapp: !p.whatsapp}))} style={[styles.heroQuickBtn, activeTriggers.whatsapp && { backgroundColor: '#25D366', borderColor: '#25D366' }]}>
+                            <Ionicons name="logo-whatsapp" size={16} color={activeTriggers.whatsapp ? "#fff" : "#34D399"} />
+                            <Text style={[styles.heroQuickText, activeTriggers.whatsapp && { color: "#fff" }]}>WhatsApp</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, sms: !p.sms}))} style={[styles.heroQuickBtn, activeTriggers.sms && { backgroundColor: '#3B82F6', borderColor: '#3B82F6' }]}>
+                            <Ionicons name="chatbubble" size={16} color={activeTriggers.sms ? "#fff" : "#60A5FA"} />
+                            <Text style={[styles.heroQuickText, activeTriggers.sms && { color: "#fff" }]}>SMS</Text>
+                        </TouchableOpacity>
+                    </View>
+                }
+            />
 
             <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
                 <ScrollView contentContainerStyle={styles.scroll}>
@@ -484,8 +492,8 @@ export default function InventoryFeedbackScreen() {
                     <View style={styles.pillsRow}>
                         {ownersList.map((o, idx) => (
                             <TouchableOpacity key={idx} onPress={() => setFormData({ ...formData, selectedOwner: o.name, selectedOwnerRole: o.role })}
-                                style={[styles.pill, { backgroundColor: formData.selectedOwner === o.name ? theme.primary + '20' : theme.card, borderColor: formData.selectedOwner === o.name ? theme.primary : theme.border }]}>
-                                <Text style={[styles.pillText, { color: formData.selectedOwner === o.name ? theme.primary : theme.textLight }]}>{o.name} ({o.role})</Text>
+                                style={[styles.pill, { backgroundColor: formData.selectedOwner === o.name ? '#2563EB20' : theme.card, borderColor: formData.selectedOwner === o.name ? '#2563EB' : theme.border }]}>
+                                <Text style={[styles.pillText, { color: formData.selectedOwner === o.name ? accentBlue : theme.textLight }]}>{o.name} ({o.role})</Text>
                             </TouchableOpacity>
                         ))}
                     </View>
@@ -495,8 +503,8 @@ export default function InventoryFeedbackScreen() {
                     <View style={styles.pillsRow}>
                         {outcomeOptions.map((opt: string) => (
                             <TouchableOpacity key={opt} onPress={() => setFormData({ ...formData, result: opt, reason: '' })}
-                                style={[styles.pill, { backgroundColor: formData.result === opt ? theme.primary + '20' : theme.card, borderColor: formData.result === opt ? theme.primary : theme.border }]}>
-                                <Text style={[styles.pillText, { color: formData.result === opt ? theme.primary : theme.textLight }]}>{opt}</Text>
+                                style={[styles.pill, { backgroundColor: formData.result === opt ? '#2563EB20' : theme.card, borderColor: formData.result === opt ? '#2563EB' : theme.border }]}>
+                                <Text style={[styles.pillText, { color: formData.result === opt ? accentBlue : theme.textLight }]}>{opt}</Text>
                             </TouchableOpacity>
                         ))}
                     </View>
@@ -566,7 +574,7 @@ export default function InventoryFeedbackScreen() {
                     {/* Follow-up */}
                     <View style={styles.switchRow}>
                         <Text style={[styles.switchLabel, { color: theme.text }]}>Schedule Follow-up?</Text>
-                        <Switch value={scheduleFollowUp} onValueChange={setScheduleFollowUp} trackColor={{ true: theme.primary }} />
+                        <Switch value={scheduleFollowUp} onValueChange={setScheduleFollowUp} trackColor={{ true: '#2563EB' }} />
                     </View>
 
                     {scheduleFollowUp && (
@@ -575,8 +583,8 @@ export default function InventoryFeedbackScreen() {
                             <View style={styles.pillsRow}>
                                 {['Call Back', 'Meeting', 'Site Visit'].map((a: string) => (
                                     <TouchableOpacity key={a} onPress={() => setFormData({ ...formData, nextActionType: a })}
-                                        style={[styles.pillSmall, { backgroundColor: formData.nextActionType === a ? theme.primary + '20' : theme.background, borderColor: formData.nextActionType === a ? theme.primary : theme.border }]}>
-                                        <Text style={[styles.pillTextSmall, { color: formData.nextActionType === a ? theme.primary : theme.textLight }]}>{a}</Text>
+                                        style={[styles.pillSmall, { backgroundColor: formData.nextActionType === a ? '#2563EB20' : theme.background, borderColor: formData.nextActionType === a ? '#2563EB' : theme.border }]}>
+                                        <Text style={[styles.pillTextSmall, { color: formData.nextActionType === a ? accentBlue : theme.textLight }]}>{a}</Text>
                                     </TouchableOpacity>
                                 ))}
                             </View>
@@ -596,11 +604,11 @@ export default function InventoryFeedbackScreen() {
             </KeyboardAvoidingView>
 
             <View style={[styles.footer, { backgroundColor: theme.background, borderTopColor: theme.border }]}>
-                <TouchableOpacity style={[styles.saveBtn, { backgroundColor: theme.primary }]} onPress={handleSave} disabled={saving}>
+                <TouchableOpacity style={[styles.saveBtn, { backgroundColor: "#0B1E3D" }]} onPress={handleSave} disabled={saving}>
                     {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>Save Update</Text>}
                 </TouchableOpacity>
             </View>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -611,28 +619,31 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: '700' },
     backBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
     quickBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center' },
+    heroQuickRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+    heroQuickBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+    heroQuickText: { fontSize: 12, fontWeight: '700', color: '#E2E8F0' },
     scroll: { padding: 16, paddingBottom: 100 },
-    infoCard: { padding: 16, borderRadius: 16, borderLeftWidth: 4, marginBottom: 24 },
+    infoCard: { padding: 16, borderRadius: 16, borderLeftWidth: 4, marginBottom: 20 },
     unitLabel: { fontSize: 10, fontWeight: '800', marginBottom: 4, letterSpacing: 0.5 },
     unitValue: { fontSize: 16, fontWeight: '700' },
     statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1 },
     statusDot: { width: 8, height: 8, borderRadius: 4 },
-    sectionTitle: { fontSize: 11, fontWeight: '800', marginTop: 16, marginBottom: 12, letterSpacing: 1 },
+    sectionTitle: { fontSize: 11, fontWeight: '800', marginTop: 14, marginBottom: 10, letterSpacing: 1 },
     pillsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    pill: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12, borderWidth: 1.5 },
+    pill: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12, borderWidth: 1.5 },
     pillSmall: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
-    pillText: { fontSize: 14, fontWeight: '700' },
+    pillText: { fontSize: 13, fontWeight: '700' },
     pillTextSmall: { fontSize: 12, fontWeight: '600' },
-    textArea: { borderRadius: 16, borderWidth: 1, padding: 16, height: 100, fontSize: 15, textAlignVertical: 'top' },
-    switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 24, marginBottom: 16 },
-    switchLabel: { fontSize: 16, fontWeight: '700' },
-    followUpBox: { padding: 16, borderRadius: 16, borderWidth: 1, gap: 16 },
+    textArea: { borderRadius: 12, borderWidth: 1, padding: 14, height: 100, fontSize: 14, textAlignVertical: 'top' },
+    switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 20, marginBottom: 14 },
+    switchLabel: { fontSize: 15, fontWeight: '700' },
+    followUpBox: { padding: 16, borderRadius: 16, borderWidth: 1, gap: 14 },
     dateTimeRow: { flexDirection: 'row', gap: 12 },
-    input: { borderRadius: 12, borderWidth: 1, padding: 12, fontSize: 15 },
+    input: { borderRadius: 12, borderWidth: 1, padding: 12, fontSize: 14 },
     alertCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, marginTop: 12 },
     alertText: { fontSize: 13, color: '#0369A1', fontWeight: '600', flex: 1 },
     footer: { padding: 16, borderTopWidth: 1 },
-    saveBtn: { padding: 16, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+    saveBtn: { padding: 15, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
     saveBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
     actionBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
     actionBadgeText: { color: '#fff', fontSize: 12, fontWeight: '700' },

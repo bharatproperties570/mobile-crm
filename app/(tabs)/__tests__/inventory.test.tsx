@@ -1,0 +1,226 @@
+import React from 'react';
+import { StyleSheet } from 'react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import InventoryScreen from '../inventory';
+import { getInventory } from '@/services/inventory.service';
+
+const mockPush = jest.fn();
+
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush, back: jest.fn(), replace: jest.fn() }),
+  useFocusEffect: (cb: () => void) => {
+    const ReactLib = require('react');
+    ReactLib.useEffect(() => {
+      cb();
+    }, [cb]);
+  },
+}));
+
+jest.mock('@expo/vector-icons', () => ({
+  Ionicons: 'Ionicons',
+}));
+
+jest.mock('react-native-safe-area-context', () => {
+  const ReactLib = require('react');
+  const { View } = require('react-native');
+  return {
+    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    SafeAreaView: ({ children, style }: any) => ReactLib.createElement(View, { style }, children),
+  };
+});
+
+jest.mock('react-native-gesture-handler', () => {
+  const ReactLib = require('react');
+  const { View } = require('react-native');
+  return {
+    Swipeable: ReactLib.forwardRef(({ children, renderLeftActions, renderRightActions }: any, ref: any) => {
+      ReactLib.useImperativeHandle(ref, () => ({ close: jest.fn() }));
+      return (
+        <View>
+          {children}
+          {renderLeftActions ? renderLeftActions() : null}
+          {renderRightActions ? renderRightActions() : null}
+        </View>
+      );
+    }),
+  };
+});
+
+jest.mock('@/context/ThemeContext', () => ({
+  useTheme: () => ({
+    isDarkMode: false,
+    theme: {
+      background: '#F8FAFC',
+      card: '#FFFFFF',
+      border: '#E2E8F0',
+      text: '#0F172A',
+      textSecondary: '#475569',
+      textLight: '#64748B',
+      textMuted: '#64748B',
+      primary: '#2563EB',
+      success: '#10B981',
+      warning: '#F59E0B',
+      danger: '#EF4444',
+    },
+  }),
+}));
+
+jest.mock('@/context/CallTrackingContext', () => ({
+  useCallTracking: () => ({ trackCall: jest.fn() }),
+}));
+
+jest.mock('@/context/LookupContext', () => ({
+  useLookup: () => ({
+    getLookupsByType: () => [],
+    getLookupValue: (type: string, val: any) => {
+      if (type === 'Status') return String(val || 'Available');
+      if (type === 'Category') return 'Plot';
+      if (type === 'SubCategory') return 'Residential';
+      if (type === 'UnitType') return 'Corner Plot';
+      return String(val || '—');
+    },
+  }),
+}));
+
+jest.mock('@/context/UserContext', () => ({
+  useUsers: () => ({ users: [], findUser: () => null }),
+}));
+
+jest.mock('@/context/ProjectContext', () => ({
+  useProjects: () => ({ projects: [] }),
+}));
+
+jest.mock('@/components/FilterModal', () => () => null);
+
+jest.mock('@/services/inventory.service', () => ({
+  getInventory: jest.fn(),
+  updateInventory: jest.fn(),
+}));
+
+describe('InventoryScreen Lead-Style UI & Full Field Preservation', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    await AsyncStorage.clear();
+    (getInventory as jest.Mock).mockResolvedValue({
+      data: [
+        {
+          _id: 'inv-1',
+          unitNo: 'A-101',
+          projectName: 'Skyline Enclave',
+          block: 'Block B',
+          status: 'Available',
+          sizeLabel: '250 Sq Yd',
+          owners: [{ name: 'Rajesh Sharma', phones: [{ number: '9876543210' }] }],
+          associates: [{ name: 'Vikram Singh', phones: [{ number: '9123456789' }] }],
+        },
+      ],
+      activeCount: 1,
+      inactiveCount: 0,
+    });
+  });
+
+  it('renders Lead-style hero header, Active/Inactive metrics, all inventory card fields, swipe actions, and Action Hub', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { getByLabelText, getByPlaceholderText, getByText } = render(<InventoryScreen />);
+
+    await waitFor(() => expect(getByText('A-101')).toBeTruthy(), { timeout: 4000 });
+
+    // Hero & quick filter metrics
+    expect(getByText('Inventory')).toBeTruthy();
+    expect(getByText('ACTIVE')).toBeTruthy();
+    expect(getByText('INACTIVE')).toBeTruthy();
+    expect(getByText('100%')).toBeTruthy();
+
+    // Preserved InventoryCard fields
+    expect(getByText('Residential · Corner Plot')).toBeTruthy();
+    expect(getByText(/Skyline Enclave/)).toBeTruthy();
+    expect(getByText(/Block B/)).toBeTruthy();
+    expect(getByText('250 Sq Yd')).toBeTruthy();
+    expect(getByText('Active')).toBeTruthy();
+    expect(getByText('Rajesh Sharma')).toBeTruthy();
+    expect(getByText(/9876543210/)).toBeTruthy();
+    expect(getByText('Vikram Singh')).toBeTruthy();
+    expect(getByText(/9123456789/)).toBeTruthy();
+
+    // Swipe actions & search
+    expect(getByText('Call')).toBeTruthy();
+    expect(getByText('WhatsApp')).toBeTruthy();
+    expect(getByPlaceholderText('Search project or unit...')).toBeTruthy();
+
+    // Add button & Action Hub menu trigger
+    fireEvent.press(getByLabelText('Add inventory'));
+    expect(mockPush).toHaveBeenCalledWith('/add-inventory');
+
+    fireEvent.press(getByLabelText('Actions for A-101'));
+    expect(getByText('Builtup')).toBeTruthy();
+    expect(getByText('Create Deal')).toBeTruthy();
+
+    const errors = errorSpy.mock.calls.flat().map(String).join(' ');
+    expect(errors).not.toContain('Unexpected text node');
+    expect(errors).not.toContain('Objects are not valid as a React child');
+  });
+
+  it('renders populated contact-nested associates and Web CRM Sell/Rent/Lease deal card colors', async () => {
+    (getInventory as jest.Mock).mockResolvedValue({
+      data: [
+        {
+          _id: 'inv-sell',
+          unitNo: 'S-101',
+          projectName: 'Skyline',
+          block: 'A',
+          status: 'Available',
+          primaryDealIntent: 'sell',
+          owners: [{ name: 'Owner One', phones: [{ number: '9800000001' }] }],
+          associates: [
+            {
+              relationship: 'Brother',
+              contact: { name: 'Assoc', surname: 'Brother', phones: [{ number: '9800000002' }] },
+            },
+          ],
+        },
+        {
+          _id: 'inv-rent',
+          unitNo: 'R-202',
+          projectName: 'Skyline',
+          block: 'B',
+          status: 'Available',
+          primaryDealIntent: 'rent',
+        },
+        {
+          _id: 'inv-lease',
+          unitNo: 'L-303',
+          projectName: 'Skyline',
+          block: 'C',
+          status: 'Available',
+          primaryDealIntent: 'lease',
+        },
+      ],
+      activeCount: 3,
+      inactiveCount: 0,
+    });
+
+    const { getByTestId, getByText } = render(<InventoryScreen />);
+    await waitFor(() => expect(getByText('S-101')).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText('Assoc Brother (Brother)')).toBeTruthy();
+    expect(getByText(/9800000002/)).toBeTruthy();
+
+    expect(StyleSheet.flatten(getByTestId('inventory-card-inv-sell').props.style)).toMatchObject({
+      backgroundColor: '#ffe4e6',
+      borderLeftColor: '#ec4899',
+      borderLeftWidth: 4,
+    });
+    expect(StyleSheet.flatten(getByTestId('inventory-card-inv-rent').props.style)).toMatchObject({
+      backgroundColor: '#fef9c3',
+      borderLeftColor: '#f59e0b',
+      borderLeftWidth: 4,
+    });
+    expect(StyleSheet.flatten(getByTestId('inventory-card-inv-lease').props.style)).toMatchObject({
+      backgroundColor: '#dbeafe',
+      borderLeftColor: '#3b82f6',
+      borderLeftWidth: 4,
+    });
+  });
+});

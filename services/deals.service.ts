@@ -122,3 +122,43 @@ export const getDealAnalytics = async (id: string) => {
     return res.data;
 };
 
+export const closeDeal = async (id: string, payload: {
+    closingDate?: string;
+    checklist?: {
+        noc?: boolean;
+        originalDocuments?: boolean;
+        keysHandedOver?: boolean;
+        finalPaymentReceived?: boolean;
+    };
+    remarks?: string;
+    newOwnerId?: string;
+}) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/close`, payload);
+    return res.data;
+};
+
+export const verifyDeal = async (id: string) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/verify`);
+    return res.data;
+};
+
+export const addDealOffer = async (id: string, payload: Record<string, any>) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/offers`, payload);
+    return res.data;
+};
+
+export const getPriceSuggestion = async (inventoryId: string) => {
+    const res = await api.get("/pricing/suggest", { params: { inventoryId } });
+    return res.data;
+};
+
+export const getCollectorRates = async (params: Record<string, any> = {}) => {
+    const res = await api.get("/collector-rates", { params });
+    return res.data;
+};
+
+export const syncDealRentalMandate = async (dealId: string) => {
+    const res = await api.post(`/rental/deals/${encodeURIComponent(dealId)}/sync-mandate`);
+    return res.data;
+};
+

@@ -1,11 +1,14 @@
-import React, { memo, useCallback, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator } from 'react-native';
 import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { useFormTheme } from "@/components/form/FormPrimitives";
 
 const SettingsItem = memo(({ icon, label, sublabel, onPress, rightElement, color = "#64748B" }: any) => {
     const { theme } = useTheme();
@@ -50,6 +53,41 @@ export default function SettingsScreen() {
     const [notifications, setNotifications] = useState(true);
     const [biometrics, setBiometrics] = useState(true);
     const [refreshingPerms, setRefreshingPerms] = useState(false);
+
+    useEffect(() => {
+        Promise.all([
+            AsyncStorage.getItem('@pref_push_notifications').catch(() => null),
+            AsyncStorage.getItem('@pref_biometrics').catch(() => null),
+        ]).then(([notifPref, bioPref]) => {
+            if (notifPref !== null) setNotifications(notifPref === 'true');
+            if (bioPref !== null) setBiometrics(bioPref === 'true');
+        });
+    }, []);
+
+    const handleToggleNotifications = (val: boolean) => {
+        setNotifications(val);
+        AsyncStorage.setItem('@pref_push_notifications', String(val)).catch(() => {});
+    };
+
+    const handleToggleBiometrics = (val: boolean) => {
+        setBiometrics(val);
+        AsyncStorage.setItem('@pref_biometrics', String(val)).catch(() => {});
+    };
+
+    const handleChangePassword = async () => {
+        const email = user?.email;
+        if (!email) {
+            Alert.alert("Account Email Missing", "Unable to locate your registered email address.");
+            return;
+        }
+        try {
+            const { default: api } = await import('@/services/api');
+            await api.post('/auth/forgot-password', { email });
+            Alert.alert("Reset Link Sent", `Password reset instructions have been sent to ${email}.`);
+        } catch (err: any) {
+            Alert.alert("Reset Failed", err?.response?.data?.message || "Unable to send password reset email right now.");
+        }
+    };
 
     useFocusEffect(
         useCallback(() => {
@@ -121,15 +159,16 @@ export default function SettingsScreen() {
         }
     };
 
+    const ft = useFormTheme();
+
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={handleBack} style={[styles.backBtn, { backgroundColor: theme.border }]}>
-                    <Ionicons name="arrow-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Settings</Text>
-                <View style={{ width: 40 }} />
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Settings"
+                subtitle="Workspace Preferences & Security"
+                badgeLabel="SYSTEM"
+                onBack={handleBack}
+            />
 
             <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
                 <View style={[styles.profileSection, { backgroundColor: theme.card, borderColor: theme.border }]}>
@@ -140,8 +179,11 @@ export default function SettingsScreen() {
                         <Text style={[styles.profileName, { color: theme.text }]}>{user?.fullName || "Bharat Properties"}</Text>
                         <Text style={[styles.profileRole, { color: theme.textMuted }]}>{user?.role?.name || "CRM Member"}</Text>
                     </View>
-                    <TouchableOpacity style={[styles.editBtn, { backgroundColor: theme.border }]}>
-                        <Text style={styles.editBtnText}>Edit</Text>
+                    <TouchableOpacity
+                        style={[styles.editBtn, { backgroundColor: theme.border }]}
+                        onPress={() => Alert.alert("Account Profile", `Name: ${user?.fullName || "Bharat Properties"}\nEmail: ${user?.email || "Not set"}\nRole: ${user?.role?.name || "CRM Member"}`)}
+                    >
+                        <Text style={styles.editBtnText}>View</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -152,7 +194,7 @@ export default function SettingsScreen() {
                         label="Push Notifications"
                         sublabel="Critical alerts and lead updates"
                         color="#4F46E5"
-                        rightElement={<Switch value={notifications} onValueChange={setNotifications} trackColor={{ true: '#4F46E5', false: theme.borderStrong }} />}
+                        rightElement={<Switch value={notifications} onValueChange={handleToggleNotifications} trackColor={{ true: '#4F46E5', false: theme.borderStrong }} />}
                     />
                     <SettingsItem
                         icon="moon-outline"
@@ -167,7 +209,7 @@ export default function SettingsScreen() {
                         label="Language"
                         sublabel="English (United States)"
                         color="#10B981"
-                        onPress={() => alert("Language selection coming soon")}
+                        onPress={() => Alert.alert("Language", "Workspace language is currently set to English (IN/US).")}
                     />
                 </View>
                 {/* Security Section */}
@@ -178,20 +220,20 @@ export default function SettingsScreen() {
                         label="Biometric Lock"
                         sublabel="Secure Face ID / Touch ID"
                         color="#EC4899"
-                        rightElement={<Switch value={biometrics} onValueChange={setBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
+                        rightElement={<Switch value={biometrics} onValueChange={handleToggleBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
                     />
                     <SettingsItem
                         icon="shield-checkmark-outline"
                         label="Two-Factor Auth"
-                        sublabel="Extra layer of protection"
+                        sublabel="Managed by workspace admin"
                         color="#8B5CF6"
-                        onPress={() => alert("Security settings feature coming soon")}
+                        onPress={() => Alert.alert("Two-Factor Auth", "2FA policy is managed centrally by your CRM administrator.")}
                     />
                     <SettingsItem
                         icon="key-outline"
                         label="Change Password"
                         color="#F59E0B"
-                        onPress={() => alert("Password reset initiated via email")}
+                        onPress={handleChangePassword}
                     />
                     <SettingsItem
                         icon="shield-half-outline"
@@ -286,7 +328,7 @@ export default function SettingsScreen() {
                     <Text style={[styles.footerVersion, { color: theme.borderStrong }]}>© 2026 Bharat Properties CRM</Text>
                 </View>
             </ScrollView>
-        </SafeAreaView>
+        </View>
     );
 }
 

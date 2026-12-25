@@ -1,15 +1,33 @@
 import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
 import {
-    View, Text, StyleSheet, SectionList, TextInput,
-    RefreshControl, ActivityIndicator, Linking, TouchableOpacity, Alert,
-    Animated, Dimensions, Vibration, ScrollView, SafeAreaView, Modal, Pressable, Platform
+    View,
+    Text,
+    StyleSheet,
+    SectionList,
+    TextInput,
+    RefreshControl,
+    ActivityIndicator,
+    Linking,
+    TouchableOpacity,
+    Alert,
+    Animated,
+    Dimensions,
+    Vibration,
+    ScrollView,
+    Modal,
+    Pressable,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable } from "react-native-gesture-handler";
 import {
-    getContacts, contactFullName, contactPhone, contactEmail,
-    lookupVal, updateContact, type Contact,
+    getContacts,
+    contactFullName,
+    contactPhone,
+    contactEmail,
+    updateContact,
+    type Contact,
 } from "@/services/contacts.service";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { safeApiCall, extractList } from "@/services/api.helpers";
@@ -19,7 +37,6 @@ import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import FilterModal, { FilterField } from "@/components/FilterModal";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "@/context/AuthContext";
 
 const CONTACT_FILTER_FIELDS: FilterField[] = [
@@ -36,19 +53,18 @@ const CONTACT_FILTER_FIELDS: FilterField[] = [
     { key: "personalAddress.pinCode", label: "Pin Code", type: "lookup", lookupType: "Pincode" },
 ];
 
-const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get("window");
-const AVATAR_COLORS = ["#6366F1", "#8B5CF6", "#EC4899", "#F59E0B", "#10B981", "#3B82F6"];
+const AVATAR_COLORS = ["#2563EB", "#8B5CF6", "#EC4899", "#F59E0B", "#10B981", "#0891B2"];
 
 const STAGE_COLORS_LIGHT: Record<string, string> = {
-    new: "#6366F1",
-    warm: "#F59E0B",
-    hot: "#EF4444",
-    cold: "#94A3B8",
+    new: "#2563EB",
+    warm: "#D97706",
+    hot: "#DC2626",
+    cold: "#64748B",
     active: "#10B981",
 };
 
 const STAGE_COLORS_DARK: Record<string, string> = {
-    new: "#818CF8",
+    new: "#60A5FA",
     warm: "#FBBF24",
     hot: "#F87171",
     cold: "#CBD5E1",
@@ -67,181 +83,267 @@ function getInitials(c: Contact): string {
     return "?";
 }
 
-const ContactCard = memo(({ contact, idx, onPress, onMenuPress, onSwipeWillOpen }: { contact: Contact; idx: number; onPress: () => void; onMenuPress: () => void; onSwipeWillOpen?: (ref: any) => void; }) => {
-    const { theme } = useTheme();
-    const { trackCall } = useCallTracking();
-    const { getLookupValue } = useLookup();
-    const color = AVATAR_COLORS[idx % AVATAR_COLORS.length];
-    const name = contactFullName(contact);
-    const phone = contactPhone(contact);
-    const email = contactEmail(contact);
-    const { isDarkMode } = useTheme();
-    const isDark = isDarkMode;
-    const stage = (contact.stage || "new").toLowerCase();
-    const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
-    const stageColor = stageColorMap[stage] ?? "#94A3B8";
-    const swipeableRef = useRef<any>(null);
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const scaleValue = useRef(new Animated.Value(1)).current;
+function lvStatus(val: unknown): string {
+    if (!val) return "";
+    if (typeof val === "object" && val !== null) {
+        return String((val as any).lookup_value || (val as any).name || "");
+    }
+    return String(val);
+}
 
-    useEffect(() => {
-        Animated.timing(fadeAnim, { toValue: 1, duration: 400, delay: idx * 30, useNativeDriver: true }).start();
-    }, [idx]);
+const ContactCard = memo(
+    ({
+        contact,
+        idx,
+        onPress,
+        onMenuPress,
+        onSwipeWillOpen,
+    }: {
+        contact: Contact;
+        idx: number;
+        onPress: () => void;
+        onMenuPress: () => void;
+        onSwipeWillOpen?: (ref: any) => void;
+    }) => {
+        const { theme, isDarkMode } = useTheme();
+        const isDark = Boolean(isDarkMode) || theme.background === "#121212" || theme.background === "#0F172A";
+        const { trackCall } = useCallTracking();
+        const { getLookupValue } = useLookup();
+        const color = AVATAR_COLORS[idx % AVATAR_COLORS.length];
+        const name = contactFullName(contact);
+        const phone = contactPhone(contact);
+        const email = contactEmail(contact);
+        const rawStage = lvStatus(contact.stage || (contact as any).status) || "Contact";
+        const isHot = Array.isArray(contact.tags) && contact.tags.includes("Hot");
+        const stageKey = isHot ? "hot" : rawStage.toLowerCase();
+        const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
+        const stageColor = stageColorMap[stageKey] ?? "#2563EB";
+        const swipeableRef = useRef<any>(null);
+        const fadeAnim = useRef(new Animated.Value(0)).current;
+        const scaleAnim = useRef(new Animated.Value(1)).current;
 
-    const scaleAnim = useRef(new Animated.Value(1)).current;
+        useEffect(() => {
+            Animated.timing(fadeAnim, {
+                toValue: 1,
+                duration: 320,
+                delay: Math.min(idx, 10) * 25,
+                useNativeDriver: true,
+            }).start();
+        }, [idx, fadeAnim]);
 
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
+        const animatePress = (toValue: number) => {
+            Animated.spring(scaleAnim, {
+                toValue,
+                useNativeDriver: true,
+                tension: 100,
+                friction: 6,
+            }).start();
+        };
 
-    const handleWhatsApp = (phone: string | undefined) => {
-        if (!phone || phone.trim() === "") return Alert.alert("No Number", "No mobile number available for this contact.");
-        const cleanPhone = phone.replace(/\D/g, '');
-        if (cleanPhone.length < 10) return Alert.alert("Invalid Number", "The mobile number appears to be invalid.");
-        
-        const url = `whatsapp://send?phone=91${cleanPhone}`;
-        Linking.openURL(url).catch(() => {
-            const webUrl = `https://wa.me/91${cleanPhone}`;
-            Linking.openURL(webUrl).catch(() => Alert.alert("Error", "Could not open WhatsApp."));
-        });
-    };
+        const handleCall = () => {
+            if (!phone) return Alert.alert("No Number", "Cannot initiate call without a phone number.");
+            trackCall(phone, contact._id, "Contact", name);
+        };
 
-    const handleSMS = (phone: string | undefined) => {
-        if (!phone || phone.trim() === "") return Alert.alert("No Number", "No mobile number available.");
-        Linking.openURL(`sms:${phone}`).catch(() => Alert.alert("Error", "Could not open SMS app."));
-    };
+        const handleWhatsApp = () => {
+            if (!phone || phone.trim() === "") {
+                return Alert.alert("No Number", "No mobile number available for this contact.");
+            }
+            const cleanPhone = phone.replace(/\D/g, "");
+            if (cleanPhone.length < 10) {
+                return Alert.alert("Invalid Number", "The mobile number appears to be invalid.");
+            }
+            const url = `whatsapp://send?phone=91${cleanPhone}`;
+            Linking.openURL(url).catch(() => {
+                Linking.openURL(`https://wa.me/91${cleanPhone}`).catch(() =>
+                    Alert.alert("Error", "Could not open WhatsApp.")
+                );
+            });
+        };
 
-    const handleEmail = (email: string | undefined) => {
-        if (!email || email.trim() === "") return Alert.alert("No Email", "No email address available.");
-        Linking.openURL(`mailto:${email}`).catch(() => Alert.alert("Error", "Could not open Email app."));
-    };
+        const handleSMS = () => {
+            if (!phone || phone.trim() === "") return Alert.alert("No Number", "No mobile number available.");
+            Linking.openURL(`sms:${phone}`).catch(() => Alert.alert("Error", "Could not open SMS app."));
+        };
 
-    const renderRightActions = () => (
-        <View style={styles.rightActions}>
-            <TouchableOpacity 
-                activeOpacity={0.6}
-                style={[styles.swipeAction, { backgroundColor: "#2563EB" }]} 
-                onPress={() => {
-                    swipeableRef.current?.close();
-                    if (!phone) return Alert.alert("No Number", "Cannot initiate call without a phone number.");
-                    trackCall(phone, contact._id, "Contact", name);
-                }}
+        const handleEmail = () => {
+            if (!email || email.trim() === "") return Alert.alert("No Email", "No email address available.");
+            Linking.openURL(`mailto:${email}`).catch(() => Alert.alert("Error", "Could not open Email app."));
+        };
+
+        const renderRightActions = () => (
+            <View style={styles.rightActions}>
+                <TouchableOpacity
+                    activeOpacity={0.7}
+                    style={[styles.swipeAction, { backgroundColor: "#2563EB" }]}
+                    onPress={() => {
+                        swipeableRef.current?.close();
+                        handleCall();
+                    }}
+                >
+                    <Ionicons name="call" size={18} color="#fff" />
+                    <Text style={styles.swipeLabel}>Call</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                    activeOpacity={0.7}
+                    style={[styles.swipeAction, { backgroundColor: "#F59E0B" }]}
+                    onPress={() => {
+                        swipeableRef.current?.close();
+                        handleSMS();
+                    }}
+                >
+                    <Ionicons name="chatbubble" size={18} color="#fff" />
+                    <Text style={styles.swipeLabel}>SMS</Text>
+                </TouchableOpacity>
+            </View>
+        );
+
+        const renderLeftActions = () => (
+            <View style={styles.leftActions}>
+                <TouchableOpacity
+                    activeOpacity={0.7}
+                    style={[styles.swipeAction, { backgroundColor: "#10B981" }]}
+                    onPress={() => {
+                        swipeableRef.current?.close();
+                        handleWhatsApp();
+                    }}
+                >
+                    <Ionicons name="logo-whatsapp" size={18} color="#fff" />
+                    <Text style={styles.swipeLabel}>WhatsApp</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                    activeOpacity={0.7}
+                    style={[styles.swipeAction, { backgroundColor: "#6366F1" }]}
+                    onPress={() => {
+                        swipeableRef.current?.close();
+                        handleEmail();
+                    }}
+                >
+                    <Ionicons name="mail" size={18} color="#fff" />
+                    <Text style={styles.swipeLabel}>Email</Text>
+                </TouchableOpacity>
+            </View>
+        );
+
+        const designationVal = getLookupValue("ProfessionalDesignation", contact.designation);
+        const finalDesignation =
+            designationVal && designationVal !== "—" && !/^[a-f0-9]{24}$/i.test(designationVal)
+                ? designationVal
+                : null;
+        const companyName = contact.company ? contact.company.trim() : null;
+        const subtitleText = [finalDesignation, companyName].filter(Boolean).join(" • ");
+
+        return (
+            <Swipeable
+                ref={swipeableRef}
+                renderRightActions={renderRightActions}
+                renderLeftActions={renderLeftActions}
+                onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
             >
-                <Ionicons name="call" size={20} color="#fff" />
-                <Text style={styles.swipeLabel}>Call</Text>
-            </TouchableOpacity>
-            <TouchableOpacity 
-                activeOpacity={0.6}
-                style={[styles.swipeAction, { backgroundColor: "#F59E0B" }]} 
-                onPress={() => { swipeableRef.current?.close(); handleSMS(phone); }}
-            >
-                <Ionicons name="chatbubble" size={20} color="#fff" />
-                <Text style={styles.swipeLabel}>SMS</Text>
-            </TouchableOpacity>
-        </View>
-    );
-
-    const renderLeftActions = () => (
-        <View style={styles.leftActions}>
-            <TouchableOpacity 
-                activeOpacity={0.6}
-                style={[styles.swipeAction, { backgroundColor: "#10B981" }]} 
-                onPress={() => { swipeableRef.current?.close(); handleWhatsApp(phone); }}
-            >
-                <Ionicons name="logo-whatsapp" size={20} color="#fff" />
-                <Text style={styles.swipeLabel}>WhatsApp</Text>
-            </TouchableOpacity>
-            <TouchableOpacity 
-                activeOpacity={0.6}
-                style={[styles.swipeAction, { backgroundColor: "#6366F1" }]} 
-                onPress={() => { swipeableRef.current?.close(); handleEmail(email); }}
-            >
-                <Ionicons name="mail" size={20} color="#fff" />
-                <Text style={styles.swipeLabel}>Email</Text>
-            </TouchableOpacity>
-        </View>
-    );
-
-    return (
-        <Swipeable 
-            ref={swipeableRef} 
-            renderRightActions={renderRightActions} 
-            renderLeftActions={renderLeftActions}
-            onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
-        >
-            <Pressable 
-                onPressIn={() => animatePress(0.97)}
-                onPressOut={() => animatePress(1)}
-                unstable_pressDelay={50}
-                onPress={onPress}
-            >
-                <Animated.View style={[
-                    { opacity: fadeAnim, transform: [{ scale: scaleAnim }, { translateY: fadeAnim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }
-                ]}>
-                    <View style={[styles.card, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-                    <View style={[styles.avatar, { backgroundColor: color + (isDarkMode ? "25" : "15") }]}>
-                        <Text style={[styles.avatarText, { color }]}>{getInitials(contact)}</Text>
-                    </View>
-                    <View style={styles.cardContent}>
-                        <View style={styles.cardMain}>
-                            <Text style={[styles.cardName, { color: theme.text }]} numberOfLines={1}>{name}</Text>
-                            <View style={[styles.stageDot, { backgroundColor: stageColor }]} />
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
-                            {phone ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                    <Ionicons name="call-outline" size={12} color={theme.textMuted} />
-                                    <Text style={{ fontSize: 12, color: theme.textSecondary, fontWeight: "600" }}>{phone}</Text>
-                                </View>
-                            ) : null}
-                            {(phone && email) ? (
-                                <Text style={{ fontSize: 12, color: theme.border, marginHorizontal: 6 }}>•</Text>
-                            ) : null}
-                             {email ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flex: 1 }}>
-                                    <Ionicons name="mail-outline" size={12} color={theme.textMuted} />
-                                    <Text style={{ fontSize: 12, color: theme.textSecondary, fontWeight: "600" }} numberOfLines={1}>{email}</Text>
-                                </View>
-                            ) : null}
-                        </View>
-                        {(() => {
-                            const designationVal = getLookupValue("ProfessionalDesignation", contact.designation);
-                            const finalDesignation = designationVal && designationVal !== "—" && !/^[a-f0-9]{24}$/i.test(designationVal) ? designationVal : null;
-                            const companyName = contact.company ? contact.company.trim() : null;
-                            const subtitleParts = [finalDesignation, companyName].filter(Boolean);
-                            
-                            if (subtitleParts.length > 0) {
-                                return (
-                                    <Text style={[styles.cardSubtitle, { color: theme.textMuted }]} numberOfLines={1}>
-                                        {subtitleParts.join(" • ")}
+                <Pressable
+                    onPressIn={() => animatePress(0.985)}
+                    onPressOut={() => animatePress(1)}
+                    unstable_pressDelay={40}
+                    onPress={onPress}
+                >
+                    <Animated.View
+                        style={{
+                            opacity: fadeAnim,
+                            transform: [
+                                { scale: scaleAnim },
+                                {
+                                    translateY: fadeAnim.interpolate({
+                                        inputRange: [0, 1],
+                                        outputRange: [12, 0],
+                                    }),
+                                },
+                            ],
+                        }}
+                    >
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            {/* Identity + Compact Meta Row */}
+                            <View style={styles.cardTopRow}>
+                                <View style={[styles.avatar, { backgroundColor: color + (isDark ? "24" : "15") }]}>
+                                    <Text style={[styles.avatarText, { color }]}>
+                                        {getInitials(contact)}
                                     </Text>
-                                );
-                            }
-                            return null;
-                        })()}
-                    </View>
-                    <TouchableOpacity style={styles.menuTrigger} onPress={(e) => { e.stopPropagation(); onMenuPress(); }}>
-                        <Ionicons name="ellipsis-vertical" size={18} color={theme.textMuted} />
-                    </TouchableOpacity>
-                    </View>
-                </Animated.View>
-            </Pressable>
-        </Swipeable>
-    );
-});
+                                    <View style={[styles.avatarDot, { backgroundColor: stageColor, borderColor: isDark ? (theme.card || "#181818") : "#FFFFFF" }]} />
+                                </View>
+
+                                <View style={styles.cardIdentityCol}>
+                                    <View style={styles.cardTitleLine}>
+                                        <Text style={[styles.cardName, { color: theme.text }]} numberOfLines={1}>
+                                            {name}
+                                        </Text>
+                                        <View style={[styles.statusBadgePill, { backgroundColor: stageColor + "16" }]}>
+                                            <View style={[styles.statusBadgeDot, { backgroundColor: stageColor }]} />
+                                            <Text style={[styles.statusBadgeText, { color: stageColor }]}>
+                                                {isHot ? "Hot" : rawStage}
+                                            </Text>
+                                        </View>
+                                    </View>
+
+                                    {!!subtitleText && (
+                                        <View style={styles.metaInlineRow}>
+                                            <Ionicons name="business-outline" size={12} color="#8B5CF6" />
+                                            <Text style={[styles.cardSubtitle, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                {subtitleText}
+                                            </Text>
+                                        </View>
+                                    )}
+
+                                    {!!phone && (
+                                        <View style={styles.metaInlineRow}>
+                                            <Ionicons name="call-outline" size={12.5} color="#22C55E" />
+                                            <Text style={[styles.metaValueText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                {phone}
+                                            </Text>
+                                        </View>
+                                    )}
+
+                                    {!!email && (
+                                        <View style={styles.metaInlineRow}>
+                                            <Ionicons name="mail-outline" size={12.5} color="#38BDF8" />
+                                            <Text style={[styles.metaValueText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                {email}
+                                            </Text>
+                                        </View>
+                                    )}
+                                </View>
+
+                                <TouchableOpacity
+                                    style={styles.menuTrigger}
+                                    onPress={(e) => {
+                                        e?.stopPropagation?.();
+                                        onMenuPress();
+                                    }}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Actions for ${name}`}
+                                >
+                                    <Ionicons name="ellipsis-vertical" size={18} color={theme.textLight} />
+                                </TouchableOpacity>
+                            </View>
+                        </View>
+                    </Animated.View>
+                </Pressable>
+            </Swipeable>
+        );
+    }
+);
 
 export default function ContactsScreen() {
     const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
-    const insets = useSafeAreaInsets();
+    const isDark = Boolean(isDarkMode) || theme.background === "#121212" || theme.background === "#0F172A";
     const router = useRouter();
     const { isAuthenticated } = useAuth();
-    const { getLookupValue, getLookupsByType } = useLookup();
     const { users } = useUsers();
     const [contacts, setContacts] = useState<Contact[]>([]);
     const [search, setSearch] = useState("");
@@ -253,7 +355,12 @@ export default function ContactsScreen() {
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [filters, setFilters] = useState<any>({});
     const [sortVisible, setSortVisible] = useState(false);
-    const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
+    const [sortConfig, setSortConfig] = useState({
+        label: "Newest First",
+        by: "createdAt",
+        order: -1,
+        icon: "time-outline",
+    });
 
     const activeRowRef = useRef<any>(null);
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
@@ -263,29 +370,30 @@ export default function ContactsScreen() {
         activeRowRef.current = rowRef;
     }, []);
 
-    // Action Hub State
     const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
+    const [selectedContactColor, setSelectedContactColor] = useState<string>(AVATAR_COLORS[0]);
     const [hubVisible, setHubVisible] = useState(false);
     const [showReassign, setShowReassign] = useState(false);
-    const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
+    const slideAnim = useRef(new Animated.Value(Dimensions.get("window").height)).current;
     const sectionListRef = useRef<SectionList>(null);
 
-    const openHub = (contact: Contact) => {
+    const openHub = (contact: Contact, accentColor: string = AVATAR_COLORS[0]) => {
         setSelectedContact(contact);
+        setSelectedContactColor(accentColor);
         setHubVisible(true);
         Animated.spring(slideAnim, {
             toValue: 0,
             useNativeDriver: true,
             tension: 50,
-            friction: 8
+            friction: 8,
         }).start();
     };
 
     const closeHub = () => {
         Animated.timing(slideAnim, {
-            toValue: Dimensions.get('window').height,
+            toValue: Dimensions.get("window").height,
             duration: 200,
-            useNativeDriver: true
+            useNativeDriver: true,
         }).start(() => {
             setHubVisible(false);
             setSelectedContact(null);
@@ -293,60 +401,64 @@ export default function ContactsScreen() {
         });
     };
 
-    const fetchContacts = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        if (!isAuthenticated) {
+    const fetchContacts = useCallback(
+        async (pageNum = 1, shouldAppend = false) => {
+            if (!isAuthenticated) {
+                setLoading(false);
+                setRefreshing(false);
+                return;
+            }
+            setLoading(true);
+            const cacheKey = `@contacts_list_p${pageNum}`;
+
+            if (pageNum === 1 && !shouldAppend) {
+                try {
+                    const cached = await AsyncStorage.getItem(cacheKey);
+                    if (cached) {
+                        const parsed = JSON.parse(cached);
+                        setContacts(parsed);
+                        setLoading(false);
+                    }
+                } catch (e) {
+                    console.error("Cache read error:", e);
+                }
+            }
+
+            const result = await safeApiCall<Contact>(() =>
+                getContacts({
+                    page: String(pageNum),
+                    limit: "20",
+                    sortBy: sortConfig.by,
+                    sortOrder: String(sortConfig.order),
+                })
+            );
+
+            if (!result.error && result.data) {
+                const newContacts = extractList(result.data);
+
+                setContacts((prev) => {
+                    const combined = shouldAppend ? [...prev, ...newContacts] : newContacts;
+                    const seen = new Set();
+                    const unique = combined.filter((c: any) => {
+                        const cid = c?._id || c?.id;
+                        if (!cid || seen.has(cid)) return false;
+                        seen.add(cid);
+                        return true;
+                    });
+                    if (pageNum === 1 && !shouldAppend) {
+                        AsyncStorage.setItem(cacheKey, JSON.stringify(unique)).catch(console.error);
+                    }
+                    return unique;
+                });
+
+                setHasMore(pageNum * 20 < (result.total || 0));
+                setPage(pageNum);
+            }
             setLoading(false);
             setRefreshing(false);
-            return;
-        }
-        setLoading(true);
-        const cacheKey = `@contacts_list_p${pageNum}_s${search.length}`;
-
-        if (pageNum === 1 && !shouldAppend) {
-            try {
-                const cached = await AsyncStorage.getItem(cacheKey);
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    setContacts(parsed);
-                    setLoading(false);
-                }
-            } catch (e) {
-                console.error("Cache read error:", e);
-            }
-        }
-
-        const result = await safeApiCall<Contact>(() => getContacts({ 
-            page: String(pageNum), 
-            limit: "20",
-            sortBy: sortConfig.by,
-            sortOrder: String(sortConfig.order)
-        }));
-
-        if (!result.error && result.data) {
-            const newContacts = extractList(result.data);
-            
-            setContacts(prev => {
-                const combined = shouldAppend ? [...prev, ...newContacts] : newContacts;
-                // Deduplicate by _id
-                const seen = new Set();
-                const unique = combined.filter((c: any) => {
-                    const id = c?._id || c?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem(cacheKey, JSON.stringify(unique)).catch(console.error);
-                }
-                return unique;
-            });
-            
-            setHasMore(pageNum * 20 < (result.total || 0));
-            setPage(pageNum);
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, [isAuthenticated, sortConfig.by, sortConfig.order, safeApiCall]);
+        },
+        [isAuthenticated, sortConfig.by, sortConfig.order]
+    );
 
     const onRefresh = useCallback(() => {
         setRefreshing(true);
@@ -367,19 +479,19 @@ export default function ContactsScreen() {
 
     const sections = useMemo(() => {
         const q = search.toLowerCase();
-        let filtered = contacts.filter((c) => {
+        const filtered = contacts.filter((c) => {
             const name = contactFullName(c).toLowerCase();
             const phone = contactPhone(c);
+            const email = contactEmail(c).toLowerCase();
             const comp = (c.company || "").toLowerCase();
             const tags = (c.tags || []).join(" ").toLowerCase();
 
-            // Search match
-            const matchesSearch = name.includes(q) || phone.includes(q) || comp.includes(q) || tags.includes(q);
+            const matchesSearch =
+                name.includes(q) || phone.includes(q) || email.includes(q) || comp.includes(q) || tags.includes(q);
             if (!matchesSearch) return false;
 
-            // Filter matches
             if (activeFilter === "business" && !(c.company && c.company.trim().length > 0)) return false;
-            if (activeFilter === "individual" && (c.company && c.company.trim().length > 0)) return false;
+            if (activeFilter === "individual" && c.company && c.company.trim().length > 0) return false;
 
             if (filters.stage?.length > 0 && !filters.stage.includes(c.stage)) return false;
             if (filters.source?.length > 0 && !filters.source.includes(c.source)) return false;
@@ -388,7 +500,7 @@ export default function ContactsScreen() {
         });
 
         const groups: Record<string, Contact[]> = {};
-        filtered.forEach(c => {
+        filtered.forEach((c) => {
             const firstLetter = contactFullName(c)[0]?.toUpperCase() || "#";
             const key = /[A-Z]/.test(firstLetter) ? firstLetter : "#";
             if (!groups[key]) groups[key] = [];
@@ -397,32 +509,36 @@ export default function ContactsScreen() {
 
         return Object.keys(groups)
             .sort((a, b) => (a === "#" ? 1 : b === "#" ? -1 : a.localeCompare(b)))
-            .map(key => ({
+            .map((key) => ({
                 title: key,
-                data: groups[key].sort((a, b) => contactFullName(a).localeCompare(contactFullName(b)))
+                data: groups[key].sort((a, b) => contactFullName(a).localeCompare(contactFullName(b))),
             }));
     }, [contacts, search, activeFilter, filters]);
+
+    const filteredCount = useMemo(
+        () => sections.reduce((sum, sec) => sum + sec.data.length, 0),
+        [sections]
+    );
 
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#".split("");
 
     const scrollToIndex = (letter: string) => {
-        const index = sections.findIndex(s => s.title === letter);
+        const index = sections.findIndex((s) => s.title === letter);
         if (index !== -1) {
             try {
                 sectionListRef.current?.scrollToLocation({
                     sectionIndex: index,
                     itemIndex: 0,
                     viewOffset: 0,
-                    animated: true
+                    animated: true,
                 });
                 Vibration.vibrate(10);
             } catch (err) {
                 console.warn("[Contacts] Scroll error:", err);
-                // Fallback for when section is not yet rendered
                 sectionListRef.current?.scrollToLocation({
                     sectionIndex: index,
                     itemIndex: 0,
-                    animated: false
+                    animated: false,
                 });
             }
         }
@@ -435,81 +551,152 @@ export default function ContactsScreen() {
                     key={letter}
                     onPress={() => scrollToIndex(letter)}
                     style={styles.alphabetLetter}
+                    hitSlop={{ top: 1, bottom: 1, left: 6, right: 6 }}
                 >
-                    <Text style={[styles.alphabetText, { color: theme.primary }]}>{letter}</Text>
+                    <Text style={[styles.alphabetText, { color: isDark ? "#60A5FA" : "#007AFF" }]}>{letter}</Text>
                 </TouchableOpacity>
             ))}
         </View>
     );
 
-    const renderHeader = () => (
-        <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border, borderBottomWidth: 1, paddingTop: Math.max(insets.top, 30), paddingBottom: 16 }]}>
-            <View style={styles.headerTop}>
-                <View>
-                    <Text style={[styles.headerTitle, { color: theme.text }]}>Phonebook</Text>
-                    <Text style={[styles.headerCount, { color: theme.textMuted }]}>{contacts.length} CRM Relationships</Text>
-                </View>
-                <TouchableOpacity
-                    style={[styles.headerActionBtn, { backgroundColor: theme.primary }]}
-                    onPress={() => router.push("/add-contact")}
-                >
-                    <Ionicons name="person-add" size={22} color="#fff" />
-                </TouchableOpacity>
-            </View>
-            <View style={{ paddingHorizontal: 16, paddingBottom: 16 }}>
-                <View style={[styles.searchBox, { backgroundColor: theme.background, borderColor: theme.border, borderWidth: 1, borderRadius: 12, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, height: 44 }]}>
-                    <Ionicons name="search" size={18} color={theme.textMuted} />
-                    <TextInput
-                        style={[styles.searchInput, { color: theme.text, flex: 1, marginLeft: 8 }]}
-                        placeholder="Search contacts..."
-                        placeholderTextColor={theme.textMuted}
-                        value={search}
-                        onChangeText={setSearch}
-                    />
-                    <TouchableOpacity onPress={() => setSortVisible(true)} style={[{ marginRight: 8 }]}>
-                        <Ionicons name="swap-vertical" size={18} color={theme.primary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => setShowFilterModal(true)} style={[{ backgroundColor: Object.keys(filters).length > 0 ? theme.primary : 'transparent', padding: 4, borderRadius: 6 }]}>
-                        <Ionicons name="options" size={18} color={Object.keys(filters).length > 0 ? "#fff" : theme.textMuted} />
-                    </TouchableOpacity>
-                </View>
-            </View>
-
-            <View style={styles.segmentContainer}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.segmentScroll}>
-                    {['All', 'Individual', 'Business'].map((filter) => {
-                        const isActive = activeFilter === filter.toLowerCase();
-                        return (
-                            <TouchableOpacity
-                                key={filter}
-                                style={[styles.segmentItem, { backgroundColor: theme.card, borderColor: theme.border }, isActive && { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                                onPress={() => {
-                                    Vibration.vibrate(10);
-                                    setActiveFilter(filter.toLowerCase());
-                                }}
-                            >
-                                <Text style={[styles.segmentText, { color: theme.textMuted }, isActive && { color: "#fff" }]}>{filter}</Text>
-                            </TouchableOpacity>
-                        );
-                    })}
-                </ScrollView>
-            </View>
-        </View>
-    );
+    const activeFilterCount = Object.keys(filters).filter((k) =>
+        Array.isArray(filters[k]) ? filters[k].length > 0 : Boolean(filters[k])
+    ).length;
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]}>
-                {loading && page === 1 ? (
-                    <ActivityIndicator color={theme.primary} size="large" style={{ marginTop: 100 }} />
+            {/* Deep Navy Hero Header matching Contact Details Page */}
+            <View style={styles.heroWrapper}>
+                <SafeAreaView style={styles.navyHero} edges={["top", "left", "right"]}>
+                    <View style={styles.heroGlow} pointerEvents="none" />
+
+                    {/* Top Identity + Action Icons Row */}
+                    <View style={styles.headerTop}>
+                        <View style={styles.headerTitleCol}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.headerTitle}>Contacts</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={styles.whiteCountBadgeText}>{filteredCount}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.headerCount}>{contacts.length} CRM Relationships</Text>
+                        </View>
+
+                        <View style={styles.headerRightBtns}>
+                            <TouchableOpacity
+                                style={styles.heroIconBtn}
+                                onPress={() => setSortVisible(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Sort contacts"
+                            >
+                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={[
+                                    styles.heroIconBtn,
+                                    activeFilterCount > 0 && { backgroundColor: "#2563EB" },
+                                ]}
+                                onPress={() => setShowFilterModal(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Filter contacts"
+                            >
+                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={[styles.heroIconBtn, { backgroundColor: "#2563EB" }]}
+                                onPress={() => router.push("/add-contact")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add contact"
+                            >
+                                <Ionicons name="person-add-outline" size={18} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+
+                    {/* Navy Glass Search Bar */}
+                    <View style={styles.heroSearchBox}>
+                        <Ionicons name="search" size={17} color="#94A3B8" />
+                        <TextInput
+                            style={styles.heroSearchInput}
+                            placeholder="Search name, phone, company..."
+                            placeholderTextColor="#94A3B8"
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </SafeAreaView>
+
+                {/* Clean Underline Segment Tabs Bar matching DetailHeroHeader */}
+                <View
+                    style={[
+                        styles.tabsSurface,
+                        {
+                            backgroundColor: isDark ? theme.card : "#FFFFFF",
+                            borderBottomColor: theme.border,
+                        },
+                    ]}
+                >
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.tabsScroll}
+                    >
+                        {["All", "Individual", "Business"].map((tabLabel) => {
+                            const isActive = activeFilter === tabLabel.toLowerCase();
+                            const activeColor = isDark ? "#60A5FA" : "#2563EB";
+                            const inactiveColor = isDark ? theme.textSecondary : "#475569";
+                            return (
+                                <TouchableOpacity
+                                    key={tabLabel}
+                                    style={[
+                                        styles.tabItem,
+                                        isActive && { borderBottomColor: activeColor },
+                                    ]}
+                                    onPress={() => {
+                                        Vibration.vibrate(10);
+                                        setActiveFilter(tabLabel.toLowerCase());
+                                    }}
+                                    activeOpacity={0.75}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.tabLabel,
+                                            { color: isActive ? activeColor : inactiveColor },
+                                            isActive && styles.tabLabelActive,
+                                        ]}
+                                    >
+                                        {tabLabel}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </ScrollView>
+                </View>
+            </View>
+
+            {/* Body List */}
+            <View style={{ flex: 1 }}>
+                {loading && page === 1 && contacts.length === 0 ? (
+                    <ActivityIndicator color="#2563EB" size="large" style={{ marginTop: 80 }} />
                 ) : (
                     <SectionList
                         ref={sectionListRef}
                         sections={sections}
-                        contentContainerStyle={{ paddingBottom: 140, paddingLeft: 16, paddingRight: 40 }}
+                        contentContainerStyle={{
+                            paddingTop: 12,
+                            paddingBottom: 140,
+                            paddingLeft: 10,
+                            paddingRight: 18,
+                        }}
                         stickySectionHeadersEnabled={true}
                         keyExtractor={(item) => item._id}
-                        ListHeaderComponent={renderHeader}
                         onScrollBeginDrag={() => {
                             if (activeRowRef.current) {
                                 activeRowRef.current.close();
@@ -521,20 +708,30 @@ export default function ContactsScreen() {
                                 contact={item}
                                 idx={index}
                                 onPress={() => {
-                                    if (activeRowRef.current) { 
-                                        activeRowRef.current.close(); 
-                                        activeRowRef.current = null; 
-                                        return; 
+                                    if (activeRowRef.current) {
+                                        activeRowRef.current.close();
+                                        activeRowRef.current = null;
+                                        return;
                                     }
                                     router.push(`/contact-detail?id=${item._id}`);
                                 }}
-                                onMenuPress={() => openHub(item)}
+                                onMenuPress={() => openHub(item, AVATAR_COLORS[index % AVATAR_COLORS.length])}
                                 onSwipeWillOpen={onSwipeableWillOpen}
                             />
                         )}
-                        renderSectionHeader={({ section: { title } }) => (
-                            <View style={[styles.sectionHeader, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-                                <Text style={[styles.sectionTitle, { color: theme.primary }]}>{title}</Text>
+                        renderSectionHeader={({ section }) => (
+                            <View
+                                style={[
+                                    styles.sectionHeader,
+                                    { backgroundColor: isDark ? theme.background : "#F8FAFC" },
+                                ]}
+                            >
+                                <View style={styles.sectionHeaderBadge}>
+                                    <Text style={styles.sectionTitle}>{section.title}</Text>
+                                </View>
+                                <Text style={[styles.sectionCount, { color: theme.textLight }]}>
+                                    {section.data.length}
+                                </Text>
                             </View>
                         )}
                         initialNumToRender={25}
@@ -543,152 +740,351 @@ export default function ContactsScreen() {
                         removeClippedSubviews={true}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.8}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
+                        refreshControl={
+                            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />
+                        }
                         onScrollToIndexFailed={(info) => {
                             console.warn("[Contacts] Scroll to index failed, retrying...", info);
                             sectionListRef.current?.scrollToLocation({
                                 sectionIndex: info.index,
                                 itemIndex: 0,
-                                animated: false
+                                animated: false,
                             });
                         }}
-                        ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                        ListFooterComponent={
+                            loading && page > 1 ? (
+                                <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} />
+                            ) : null
+                        }
                         ListEmptyComponent={
-                            <View style={styles.empty}>
-                                <Ionicons name="people-outline" size={64} color="#CBD5E1" />
-                                <Text style={styles.emptyText}>{search ? "No results found." : "Quiet here. No contacts found."}</Text>
+                            <View
+                                style={[
+                                    styles.empty,
+                                    {
+                                        backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                        borderColor: theme.border,
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="people-outline" size={44} color={theme.textLight} />
+                                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                                    {search ? "No results found." : "Quiet here. No contacts found."}
+                                </Text>
                             </View>
                         }
                     />
                 )}
                 {renderAlphabetIndex()}
-            </SafeAreaView>
+            </View>
+
+            {/* Floating "+" Action Button matching Contact Details */}
+            <TouchableOpacity
+                style={[styles.fab, { backgroundColor: "#5B5CE6", shadowColor: "#5B5CE6" }]}
+                onPress={() => router.push("/add-contact")}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Create contact"
+            >
+                <Ionicons name="add" size={28} color="#fff" />
+            </TouchableOpacity>
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={[styles.modalOverlay, { backgroundColor: theme.background + '80' }]} onPress={closeHub}>
-                    <Animated.View style={[styles.sheetContainer, { backgroundColor: theme.card, transform: [{ translateY: slideAnim }] }]}>
-                        <View style={[styles.sheetHandle, { backgroundColor: theme.borderStrong }]} />
-                        <View style={styles.sheetHeader}>
-                            <Text style={[styles.sheetTitle, { color: theme.text }]}>{selectedContact ? contactFullName(selectedContact) : "Contact Actions"}</Text>
-                            <Text style={[styles.sheetSub, { color: theme.textSecondary }]}>{selectedContact?.company || "Professional Contact"}</Text>
-                        </View>
-
-                        <View style={styles.actionGrid}>
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-contact?id=${selectedContact?._id}`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: theme.border }]}>
-                                    <Ionicons name="create" size={24} color={theme.textMuted} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Edit</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-document?id=${selectedContact?._id}&type=Contact`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(14, 165, 233, 0.15)' : "#F0F9FF" }]}>
-                                    <Ionicons name="document-attach" size={24} color={isDark ? '#38BDF8' : "#0EA5E9"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Document</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/sequences?id=${selectedContact?._id}`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.15)' : "#F5F3FF" }]}>
-                                    <Ionicons name="repeat" size={24} color={isDark ? '#A78BFA' : "#8B5CF6"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Sequence</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => setShowReassign(!showReassign)}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.1)' : "#F5F3FF" }]}>
-                                    <Ionicons name="person-add" size={24} color="#7C3AED" />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Assign</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-lead?refContact=${selectedContact?._id}`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(219, 39, 119, 0.15)' : "#FDF2F8" }]}>
-                                    <Ionicons name="person-add" size={24} color={isDark ? '#F472B6' : "#DB2777"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Lead</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-activity?id=${selectedContact?._id}&type=Contact`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(14, 165, 233, 0.15)' : "#F0F9FF" }]}>
-                                    <Ionicons name="add-circle" size={24} color={isDark ? '#38BDF8' : "#0EA5E9"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Activity</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={async () => {
-                                if (!selectedContact) return;
-                                try {
-                                    const act = await getOrCreateCallActivity(selectedContact._id, "Contact", contactFullName(selectedContact));
-                                    if (act?._id) {
-                                        router.push(`/outcome?id=${act._id}`);
-                                        closeHub();
-                                    }
-                                } catch (e) {
-                                    Alert.alert("Error", "Failed to prepare call outcome");
-                                }
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: "#ECFDF5" + (isDarkMode ? '20' : '') }]}>
-                                    <Ionicons name="checkmark-done-circle" size={24} color="#10B981" />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Outcome</Text>
-                            </TouchableOpacity>
-                        </View>
-
-                        {showReassign && users && users.length > 0 && (
-                            <View style={{ backgroundColor: isDark ? 'rgba(124, 58, 237, 0.05)' : '#F5F3FF', padding: 20, marginTop: 10, borderRadius: 16 }}>
-                                <Text style={{ fontSize: 14, fontWeight: '700', color: '#7C3AED', marginBottom: 12 }}>ASSIGN TO RELATIONSHIP MANAGER</Text>
-                                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
-                                    {users.map((u) => {
-                                        const isAssigned = selectedContact?.owner === u._id || (typeof selectedContact?.owner === 'object' && (selectedContact?.owner as any)?._id === u._id);
-                                        return (
-                                            <TouchableOpacity
-                                                key={u._id}
-                                                style={{ 
-                                                    borderColor: isAssigned ? '#7C3AED' : theme.border, 
-                                                    backgroundColor: isAssigned ? '#7C3AED10' : theme.card,
-                                                    flexDirection: 'row',
-                                                    alignItems: 'center',
-                                                    gap: 8,
-                                                    paddingHorizontal: 12,
-                                                    paddingVertical: 8,
-                                                    borderRadius: 12,
-                                                    borderWidth: 1
-                                                }}
-                                                onPress={async () => {
-                                                    const res = await safeApiCall(() => updateContact(selectedContact!._id, { assignedTo: u._id, owner: u._id }));
-                                                    if (!res.error) {
-                                                        setContacts(prev => prev.map(c => 
-                                                            c._id === selectedContact!._id ? { ...c, owner: u._id } : c
-                                                        ));
-                                                        closeHub();
-                                                        Vibration.vibrate(20);
-                                                        Alert.alert("Success", "Contact assigned successfully.");
-                                                    }
-                                                }}
-                                            >
-                                                <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: theme.primary + '15', justifyContent: 'center', alignItems: 'center' }}>
-                                                    <Text style={{ fontSize: 10, fontWeight: '800', color: theme.primary }}>{(u.fullName || u.name || "?")[0].toUpperCase()}</Text>
-                                                </View>
-                                                <Text style={{ color: isAssigned ? '#7C3AED' : theme.text, fontWeight: '600' }}>{u.fullName || u.name}</Text>
-                                                {isAssigned && <Ionicons name="checkmark-circle" size={16} color="#7C3AED" />}
-                                            </TouchableOpacity>
-                                        );
-                                    })}
-                                </ScrollView>
+                <Pressable
+                    style={[styles.modalOverlay, { backgroundColor: "rgba(11, 30, 61, 0.55)" }]}
+                    onPress={closeHub}
+                >
+                    <Animated.View
+                        style={[
+                            styles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || "#181818") : "#FFFFFF",
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                                transform: [{ translateY: slideAnim }],
+                            },
+                        ]}
+                    >
+                        <View
+                            style={[
+                                styles.navySheetHeader,
+                                {
+                                    backgroundColor: selectedContactColor + (isDark ? "24" : "15"),
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: selectedContactColor + "30",
+                                },
+                            ]}
+                        >
+                            <View
+                                style={[
+                                    styles.sheetHeaderAvatar,
+                                    { backgroundColor: selectedContactColor + (isDark ? "30" : "22") },
+                                ]}
+                            >
+                                <Text style={{ fontSize: 14, fontWeight: "800", color: selectedContactColor }}>
+                                    {selectedContact ? getInitials(selectedContact) : "C"}
+                                </Text>
                             </View>
-                        )}
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.navySheetTitle, { color: isDark ? "#FFFFFF" : "#0F172A" }]} numberOfLines={1}>
+                                    {selectedContact ? contactFullName(selectedContact) : "Contact Actions"}
+                                </Text>
+                                <Text style={[styles.navySheetSub, { color: isDark ? "#CBD5E1" : theme.textSecondary }]} numberOfLines={1}>
+                                    {selectedContact?.company || "Professional Contact"}
+                                </Text>
+                            </View>
+                            <TouchableOpacity
+                                onPress={closeHub}
+                                style={[styles.heroIconBtn, { backgroundColor: selectedContactColor + "20" }]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Close contact actions"
+                            >
+                                <Ionicons name="close" size={20} color={selectedContactColor} />
+                            </TouchableOpacity>
+                        </View>
+
+                        <View style={styles.sheetBodyPad}>
+                            <View style={styles.actionGrid}>
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                    onPress={() => {
+                                        router.push(`/add-contact?id=${selectedContact?._id}`);
+                                        closeHub();
+                                    }}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#2563EB18" }]}>
+                                        <Ionicons name="create" size={21} color="#2563EB" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: theme.text }]}>Edit</Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                    onPress={() => {
+                                        router.push(`/add-document?id=${selectedContact?._id}&type=Contact`);
+                                        closeHub();
+                                    }}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#0EA5E918" }]}>
+                                        <Ionicons name="document-attach" size={21} color="#0EA5E9" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: theme.text }]}>Document</Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                    onPress={() => {
+                                        router.push(`/sequences?id=${selectedContact?._id}`);
+                                        closeHub();
+                                    }}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#8B5CF618" }]}>
+                                        <Ionicons name="repeat" size={21} color="#8B5CF6" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: theme.text }]}>Sequence</Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: showReassign
+                                                ? (isDark ? "rgba(124, 58, 237, 0.16)" : "#F5F3FF")
+                                                : (isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC"),
+                                            borderColor: showReassign
+                                                ? "#7C3AED"
+                                                : (isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0"),
+                                        },
+                                    ]}
+                                    onPress={() => setShowReassign(!showReassign)}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#7C3AED18" }]}>
+                                        <Ionicons name="person-add" size={21} color="#7C3AED" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: showReassign ? "#7C3AED" : theme.text }]}>Assign</Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                    onPress={() => {
+                                        router.push(`/add-lead?refContact=${selectedContact?._id}`);
+                                        closeHub();
+                                    }}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#EC489918" }]}>
+                                        <Ionicons name="person-add" size={21} color="#EC4899" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: theme.text }]}>Lead</Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                    onPress={() => {
+                                        router.push(`/add-activity?id=${selectedContact?._id}&type=Contact`);
+                                        closeHub();
+                                    }}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#3B82F618" }]}>
+                                        <Ionicons name="add-circle" size={21} color="#3B82F6" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: theme.text }]}>Activity</Text>
+                                </TouchableOpacity>
+
+                                <TouchableOpacity
+                                    style={[
+                                        styles.actionItem,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255, 255, 255, 0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                    onPress={async () => {
+                                        if (!selectedContact) return;
+                                        try {
+                                            const act = await getOrCreateCallActivity(
+                                                selectedContact._id,
+                                                "Contact",
+                                                contactFullName(selectedContact)
+                                            );
+                                            if (act?._id) {
+                                                router.push(`/outcome?id=${act._id}`);
+                                                closeHub();
+                                            }
+                                        } catch {
+                                            Alert.alert("Error", "Failed to prepare call outcome");
+                                        }
+                                    }}
+                                >
+                                    <View style={[styles.actionIcon, { backgroundColor: "#10B98118" }]}>
+                                        <Ionicons name="checkmark-done-circle" size={21} color="#10B981" />
+                                    </View>
+                                    <Text style={[styles.actionLabel, { color: theme.text }]}>Outcome</Text>
+                                </TouchableOpacity>
+                            </View>
+
+                            {showReassign && users && users.length > 0 && (
+                                <View
+                                    style={{
+                                        backgroundColor: isDark ? "rgba(124, 58, 237, 0.10)" : "#F5F3FF",
+                                        borderColor: isDark ? "rgba(167, 139, 250, 0.25)" : "#E9D5FF",
+                                        borderWidth: 1,
+                                        padding: 14,
+                                        marginTop: 8,
+                                        borderRadius: 16,
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontSize: 11,
+                                            fontWeight: "800",
+                                            color: isDark ? "#C4B5FD" : "#7C3AED",
+                                            marginBottom: 10,
+                                            letterSpacing: 0.5,
+                                        }}
+                                    >
+                                        ASSIGN TO RELATIONSHIP MANAGER
+                                    </Text>
+                                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                                        {users.map((u) => {
+                                            const isAssigned =
+                                                selectedContact?.owner === u._id ||
+                                                (typeof selectedContact?.owner === "object" &&
+                                                    (selectedContact?.owner as any)?._id === u._id);
+                                            return (
+                                                <TouchableOpacity
+                                                    key={u._id}
+                                                    style={{
+                                                        borderColor: isAssigned ? "#7C3AED" : theme.border,
+                                                        backgroundColor: isAssigned ? "#7C3AED18" : (isDark ? theme.card : "#FFFFFF"),
+                                                        flexDirection: "row",
+                                                        alignItems: "center",
+                                                        gap: 8,
+                                                        paddingHorizontal: 12,
+                                                        paddingVertical: 8,
+                                                        borderRadius: 12,
+                                                        borderWidth: 1,
+                                                    }}
+                                                    onPress={async () => {
+                                                        const res = await safeApiCall(() =>
+                                                            updateContact(selectedContact!._id, {
+                                                                assignedTo: u._id,
+                                                                owner: u._id,
+                                                            })
+                                                        );
+                                                        if (!res.error) {
+                                                            setContacts((prev) =>
+                                                                prev.map((c) =>
+                                                                    c._id === selectedContact!._id
+                                                                        ? { ...c, owner: u._id }
+                                                                        : c
+                                                                )
+                                                            );
+                                                            closeHub();
+                                                            Vibration.vibrate(20);
+                                                            Alert.alert("Success", "Contact assigned successfully.");
+                                                        }
+                                                    }}
+                                                >
+                                                    <View
+                                                        style={{
+                                                            width: 24,
+                                                            height: 24,
+                                                            borderRadius: 12,
+                                                            backgroundColor: "#2563EB18",
+                                                            justifyContent: "center",
+                                                            alignItems: "center",
+                                                        }}
+                                                    >
+                                                        <Text style={{ fontSize: 10, fontWeight: "800", color: "#2563EB" }}>
+                                                            {(u.fullName || u.name || "?")[0].toUpperCase()}
+                                                        </Text>
+                                                    </View>
+                                                    <Text
+                                                        style={{
+                                                            color: isAssigned ? "#7C3AED" : theme.text,
+                                                            fontWeight: "600",
+                                                        }}
+                                                    >
+                                                        {u.fullName || u.name}
+                                                    </Text>
+                                                    {isAssigned && <Ionicons name="checkmark-circle" size={16} color="#7C3AED" />}
+                                                </TouchableOpacity>
+                                            );
+                                        })}
+                                    </ScrollView>
+                                </View>
+                            )}
+                        </View>
                     </Animated.View>
                 </Pressable>
             </Modal>
@@ -702,35 +1098,85 @@ export default function ContactsScreen() {
             />
 
             {/* Sort Modal */}
-            <Modal visible={sortVisible} transparent animationType="fade">
-                <Pressable style={styles.modalOverlay} onPress={() => setSortVisible(false)}>
-                    <View style={[styles.sheetContainer, { backgroundColor: theme.card, minHeight: 350 }]}>
-                        <View style={styles.sheetHandle} />
-                        <View style={styles.sheetHeader}>
-                            <Text style={[styles.sheetTitle, { color: theme.text, textAlign: 'center', flex: 1 }]}>SORT CONTACTS</Text>
+            <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
+                <Pressable style={[styles.modalOverlay, { backgroundColor: "rgba(11, 30, 61, 0.55)" }]} onPress={() => setSortVisible(false)}>
+                    <View
+                        style={[
+                            styles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || "#181818") : "#FFFFFF",
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                                minHeight: 300,
+                            },
+                        ]}
+                    >
+                        <View
+                            style={[
+                                styles.navySheetHeader,
+                                {
+                                    backgroundColor: AVATAR_COLORS[0] + (isDark ? "24" : "15"),
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: AVATAR_COLORS[0] + "30",
+                                },
+                            ]}
+                        >
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.navySheetTitle, { color: isDark ? "#FFFFFF" : "#0F172A" }]}>Sort Contacts</Text>
+                                <Text style={[styles.navySheetSub, { color: isDark ? "#CBD5E1" : theme.textSecondary }]}>Order relationships by date or name</Text>
+                            </View>
+                            <TouchableOpacity
+                                onPress={() => setSortVisible(false)}
+                                style={[styles.heroIconBtn, { backgroundColor: AVATAR_COLORS[0] + "20" }]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Close sort modal"
+                            >
+                                <Ionicons name="close" size={20} color={AVATAR_COLORS[0]} />
+                            </TouchableOpacity>
                         </View>
-                        <View style={{ padding: 20, gap: 10 }}>
+                        <View style={[styles.sheetBodyPad, { gap: 10 }]}>
                             {[
-                                { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
-                                { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
-                                { label: 'Name (A-Z)', by: 'firstName', order: 1, icon: 'text-outline' },
-                            ].map((opt: any) => (
-                                <TouchableOpacity 
-                                    key={opt.label}
-                                    onPress={() => {
-                                        setSortConfig(opt);
-                                        setSortVisible(false);
-                                    }}
-                                    style={[
-                                        styles.sortItem, 
-                                        sortConfig.label === opt.label && { backgroundColor: theme.primary + '15', borderColor: theme.primary }
-                                    ]}
-                                >
-                                    <Ionicons name={opt.icon as any} size={20} color={sortConfig.label === opt.label ? theme.primary : theme.textMuted} />
-                                    <Text style={{ flex: 1, color: sortConfig.label === opt.label ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
-                                    {sortConfig.label === opt.label && <Ionicons name="checkmark-circle" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            ))}
+                                { label: "Newest First", by: "createdAt", order: -1, icon: "time-outline" },
+                                { label: "Oldest First", by: "createdAt", order: 1, icon: "hourglass-outline" },
+                                { label: "Name (A-Z)", by: "firstName", order: 1, icon: "text-outline" },
+                            ].map((opt: any) => {
+                                const selected = sortConfig.label === opt.label;
+                                const activeColor = isDark ? "#60A5FA" : "#2563EB";
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.label}
+                                        onPress={() => {
+                                            setSortConfig(opt);
+                                            setSortVisible(false);
+                                        }}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: selected
+                                                    ? (isDark ? "rgba(37, 99, 235, 0.18)" : "#EFF6FF")
+                                                    : (isDark ? "rgba(255, 255, 255, 0.04)" : "#F8FAFC"),
+                                                borderColor: selected ? activeColor : theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons
+                                            name={opt.icon as any}
+                                            size={20}
+                                            color={selected ? activeColor : theme.textLight}
+                                        />
+                                        <Text
+                                            style={{
+                                                flex: 1,
+                                                color: selected ? activeColor : theme.text,
+                                                fontWeight: selected ? "800" : "600",
+                                            }}
+                                        >
+                                            {opt.label}
+                                        </Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color={activeColor} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
@@ -740,99 +1186,309 @@ export default function ContactsScreen() {
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: "#F8FAFC" },
-    safeArea: { flex: 1, backgroundColor: "#fff" },
-    header: { paddingHorizontal: 16, borderBottomWidth: 1 },
-    headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-    headerTitle: { fontSize: 32, fontWeight: "900", color: "#0F172A", letterSpacing: -1 },
-    headerCount: { fontSize: 13, color: "#94A3B8", fontWeight: "600", marginTop: 2 },
-    headerActionBtn: { width: 44, height: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 12 },
-    commandBar: { marginBottom: 16 },
-    searchBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: "#F1F5F9", borderRadius: 12, paddingHorizontal: 12, height: 48 },
-    searchInput: { flex: 1, marginLeft: 10, fontSize: 15, color: "#1E293B", fontWeight: "500" },
-    filterBtn: { padding: 4, marginLeft: 8 },
+    container: { flex: 1 },
 
-    segmentContainer: { marginTop: 4 },
-    segmentScroll: { gap: 8 },
-    segmentItem: { paddingHorizontal: 20, paddingVertical: 8, borderRadius: 10, backgroundColor: "#F8FAFC", borderWidth: 1, borderColor: "#F1F5F9" },
-    segmentItemActive: { backgroundColor: "#2563EB", borderColor: "#2563EB" },
-    segmentText: { fontSize: 13, fontWeight: "700", color: "#64748B" },
-    segmentTextActive: { color: "#fff" },
-
-    list: { paddingBottom: 120 },
-    sectionHeader: { backgroundColor: "#F8FAFC", paddingHorizontal: 20, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: "#F1F5F9" },
-    sectionTitle: { fontSize: 14, fontWeight: "800", color: "#2563EB" },
-
-    card: {
-        flexDirection: "row", 
-        alignItems: "center", 
-        paddingLeft: 16, 
-        paddingRight: 28, 
-        paddingVertical: 14,
-        backgroundColor: "#fff", 
-        borderRadius: 16,
-        marginLeft: 0,
-        marginRight: 0,
-        marginBottom: 10,
-        elevation: 2,
-        shadowColor: "#000",
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-        shadowOffset: { width: 0, height: 4 }
+    /* Navy Hero Header matching Contact Details */
+    heroWrapper: {
+        backgroundColor: "#0B1E3D",
     },
-    avatar: { width: 44, height: 44, borderRadius: 22, justifyContent: "center", alignItems: "center", marginRight: 12 },
-    avatarText: { fontSize: 14, fontWeight: "800" },
-    cardContent: { flex: 1 },
-    cardMain: { flexDirection: "row", alignItems: "center" },
-    cardName: { fontSize: 15, fontWeight: "700", color: "#334155", marginRight: 6 },
-    stageDot: { width: 6, height: 6, borderRadius: 3 },
-    cardSubtitle: { fontSize: 12, color: "#64748B", marginTop: 1, fontWeight: "500" },
-
-    rightActions: { flexDirection: 'row', gap: 0, paddingLeft: 10 },
-    leftActions: { flexDirection: 'row', gap: 0, paddingRight: 10 },
-    swipeAction: { width: 70, height: '100%', justifyContent: 'center', alignItems: 'center' },
-    swipeLabel: { color: '#fff', fontSize: 10, fontWeight: '800', marginTop: 4 },
-
-    empty: { alignItems: 'center', marginTop: 100, gap: 12 },
-    emptyText: { fontSize: 15, color: "#94A3B8", fontWeight: "600" },
-
-    // Action Hub Styles
-    menuTrigger: { padding: 8, marginRight: -8 },
-    modalOverlay: { flex: 1, backgroundColor: "rgba(15, 23, 42, 0.4)", justifyContent: "flex-end" },
-    sheetContainer: { backgroundColor: "#fff", borderTopLeftRadius: 32, borderTopRightRadius: 32, paddingHorizontal: 20, paddingBottom: 40, minHeight: 400 },
-    sheetHandle: { width: 40, height: 4, backgroundColor: "#E2E8F0", borderRadius: 2, alignSelf: "center", marginTop: 12, marginBottom: 20 },
-    sheetHeader: { marginBottom: 24, alignItems: 'center' },
-    sheetTitle: { fontSize: 20, fontWeight: "900", color: "#0F172A" },
-    sheetSub: { fontSize: 12, color: "#64748B", fontWeight: "700", textTransform: 'uppercase', marginTop: 4 },
-    actionGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: 'center', gap: 12 },
-    actionItem: { width: "22%", alignItems: "center", marginBottom: 16 },
-    actionIcon: { width: 56, height: 56, borderRadius: 20, justifyContent: "center", alignItems: "center", marginBottom: 8, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 5, shadowOffset: { width: 0, height: 2 } },
-    actionLabel: { fontSize: 10, fontWeight: "800", color: "#475569", textAlign: "center" },
-    alphabetIndex: {
-        position: 'absolute',
-        right: 0,
-        top: 140,
-        bottom: 60,
-        justifyContent: 'center',
-        alignItems: 'center',
-        width: 32,
-        zIndex: 1000,
-        backgroundColor: 'rgba(255,255,255,0.85)',
-        borderTopLeftRadius: 16,
-        borderBottomLeftRadius: 16,
+    navyHero: {
+        backgroundColor: "#0B1E3D",
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: "relative",
+        overflow: "hidden",
+    },
+    heroGlow: {
+        position: "absolute",
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: "rgba(59, 130, 246, 0.10)",
+    },
+    headerTop: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 12,
+    },
+    headerTitleCol: {
+        flex: 1,
+    },
+    headerTitleLine: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+    },
+    headerTitle: {
+        fontSize: 22,
+        fontWeight: "800",
+        color: "#FFFFFF",
+        letterSpacing: -0.3,
+    },
+    whiteCountBadge: {
+        backgroundColor: "#FFFFFF",
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 7,
+    },
+    whiteCountBadgeText: {
+        fontSize: 12,
+        fontWeight: "800",
+        color: "#0B1E3D",
+    },
+    headerCount: {
+        fontSize: 12,
+        color: "#94A3B8",
+        fontWeight: "600",
+        marginTop: 2,
+    },
+    headerRightBtns: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+    },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: "rgba(255, 255, 255, 0.10)",
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    heroSearchBox: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: "rgba(255, 255, 255, 0.09)",
         borderWidth: 1,
-        borderColor: 'rgba(0,0,0,0.08)',
+        borderColor: "rgba(255, 255, 255, 0.15)",
+        borderRadius: 12,
+        paddingHorizontal: 12,
+        height: 42,
+    },
+    heroSearchInput: {
+        flex: 1,
+        marginLeft: 9,
+        fontSize: 14,
+        color: "#FFFFFF",
+        fontWeight: "500",
+    },
+
+    /* Underline Tabs Bar */
+    tabsSurface: {
+        borderBottomWidth: 1,
+    },
+    tabsScroll: {
+        paddingHorizontal: 16,
+        gap: 24,
+    },
+    tabItem: {
+        paddingVertical: 12,
+        borderBottomWidth: 2.5,
+        borderBottomColor: "transparent",
+    },
+    tabLabel: {
+        fontSize: 13.5,
+        fontWeight: "600",
+    },
+    tabLabelActive: {
+        fontWeight: "700",
+    },
+
+    sectionHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        paddingVertical: 6,
+        marginBottom: 4,
+    },
+    sectionHeaderBadge: {
+        backgroundColor: "#2563EB15",
+        paddingHorizontal: 10,
+        paddingVertical: 3,
+        borderRadius: 7,
+    },
+    sectionTitle: { fontSize: 13, fontWeight: "800", color: "#2563EB" },
+    sectionCount: { fontSize: 11.5, fontWeight: "700" },
+
+    /* Contact Cards matching Contact Detail look */
+    card: {
+        borderRadius: 16,
+        borderWidth: 1,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        marginBottom: 6,
+    },
+    cardTopRow: {
+        flexDirection: "row",
+        alignItems: "flex-start",
+    },
+    avatar: {
+        width: 44,
+        height: 44,
+        borderRadius: 14,
+        justifyContent: "center",
+        alignItems: "center",
+        marginRight: 12,
+        position: "relative",
+    },
+    avatarText: { fontSize: 14, fontWeight: "800" },
+    avatarDot: {
+        position: "absolute",
+        bottom: -2,
+        right: -2,
+        width: 10,
+        height: 10,
+        borderRadius: 5,
+        borderWidth: 2,
+        borderColor: "#FFFFFF",
+    },
+    cardIdentityCol: {
+        flex: 1,
+        gap: 2,
+    },
+    cardTitleLine: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+    },
+    cardName: { fontSize: 15.5, fontWeight: "800", flexShrink: 1 },
+    statusBadgePill: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 8,
+    },
+    statusBadgeDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+    },
+    statusBadgeText: {
+        fontSize: 10.5,
+        fontWeight: "700",
+    },
+    cardSubtitle: { fontSize: 12, fontWeight: "500", flexShrink: 1 },
+    menuTrigger: { padding: 4, marginLeft: 2 },
+
+    metaInlineRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        marginTop: 1,
+    },
+    metaValueText: {
+        fontSize: 12.5,
+        fontWeight: "500",
+        flex: 1,
+    },
+
+    rightActions: { flexDirection: "row", paddingLeft: 8, marginBottom: 10 },
+    leftActions: { flexDirection: "row", paddingRight: 8, marginBottom: 10 },
+    swipeAction: { width: 68, height: "100%", borderRadius: 14, justifyContent: "center", alignItems: "center", marginHorizontal: 2 },
+    swipeLabel: { color: "#fff", fontSize: 10, fontWeight: "800", marginTop: 4 },
+
+    empty: {
+        alignItems: "center",
+        marginTop: 40,
+        padding: 32,
+        borderRadius: 16,
+        borderWidth: 1,
+        gap: 10,
+    },
+    emptyText: { fontSize: 14, fontWeight: "600", textAlign: "center" },
+
+    fab: {
+        position: "absolute",
+        bottom: 24,
+        right: 26,
+        width: 54,
+        height: 54,
+        borderRadius: 27,
+        justifyContent: "center",
+        alignItems: "center",
+        elevation: 8,
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+        shadowOffset: { width: 0, height: 5 },
+    },
+
+    /* Modals */
+    modalOverlay: { flex: 1, backgroundColor: "rgba(11, 30, 61, 0.55)", justifyContent: "flex-end" },
+    sheetContainer: {
+        borderTopLeftRadius: 24,
+        borderTopRightRadius: 24,
+        paddingBottom: 32,
+        minHeight: 360,
+        overflow: "hidden",
+    },
+    navySheetHeader: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        paddingHorizontal: 20,
+        paddingVertical: 16,
+        gap: 12,
+    },
+    sheetHeaderAvatar: {
+        width: 40,
+        height: 40,
+        borderRadius: 12,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    navySheetTitle: { fontSize: 18, fontWeight: "800" },
+    navySheetSub: { fontSize: 12, fontWeight: "600", marginTop: 2 },
+    sheetBodyPad: { padding: 18 },
+    actionGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 10 },
+    actionItem: {
+        width: "22.5%",
+        alignItems: "center",
+        paddingVertical: 12,
+        paddingHorizontal: 4,
+        borderRadius: 16,
+        borderWidth: 1,
+        marginBottom: 4,
+    },
+    actionIcon: {
+        width: 44,
+        height: 44,
+        borderRadius: 13,
+        justifyContent: "center",
+        alignItems: "center",
+        marginBottom: 6,
+    },
+    actionLabel: { fontSize: 11, fontWeight: "700", textAlign: "center" },
+
+    alphabetIndex: {
+        position: "absolute",
+        right: 2,
+        top: 14,
+        bottom: 72,
+        justifyContent: "center",
+        alignItems: "center",
+        width: 18,
+        zIndex: 1000,
     },
     alphabetLetter: {
-        flex: 1,
-        width: '100%',
-        alignItems: 'center',
-        justifyContent: 'center',
-        minHeight: 14,
+        width: "100%",
+        alignItems: "center",
+        justifyContent: "center",
+        paddingVertical: 0.5,
     },
-    alphabetText: {
-        fontSize: 11,
-        fontWeight: '900',
+    alphabetText: { fontSize: 11, fontWeight: "600", lineHeight: 13 },
+
+    sortItem: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        padding: 14,
+        borderRadius: 12,
+        borderWidth: 1,
     },
-    sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
 });

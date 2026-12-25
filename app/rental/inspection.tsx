@@ -291,11 +291,11 @@ export default function RentalInspectionScreen() {
                             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                                 <Text style={[styles.cardTitle, { color: theme.text }]}>GPS Check-In & Photo Evidence ({photos.length})</Text>
                                 <TouchableOpacity
-                                    style={[styles.gpsBtn, { backgroundColor: gpsCoords ? '#D1FAE5' : '#0F766E18' }]}
+                                    style={[styles.gpsBtn, { backgroundColor: gpsCoords ? '#D1FAE5' : '#2563EB18' }]}
                                     onPress={handleCaptureGps}
                                 >
-                                    <Ionicons name="location-outline" size={18} color={gpsCoords ? '#065F46' : '#0F766E'} />
-                                    <Text style={{ fontWeight: '800', fontSize: 12, color: gpsCoords ? '#065F46' : '#0F766E' }}>
+                                    <Ionicons name="location-outline" size={18} color={gpsCoords ? '#065F46' : '#2563EB'} />
+                                    <Text style={{ fontWeight: '800', fontSize: 12, color: gpsCoords ? '#065F46' : '#2563EB' }}>
                                         {gpsCoords
                                             ? `GPS Tagged: ${gpsCoords.capturedLat.toFixed(5)}, ${gpsCoords.capturedLng.toFixed(5)}`
                                             : 'Capture Live Property GPS Coordinates'}

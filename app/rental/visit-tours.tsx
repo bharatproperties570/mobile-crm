@@ -276,11 +276,11 @@ export default function RentalVisitToursScreen() {
                                                 <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Open Tour Map</Text>
                                             </TouchableOpacity>
                                             <TouchableOpacity
-                                                style={[styles.tourBtn, { backgroundColor: '#0F766E18' }]}
+                                                style={[styles.tourBtn, { backgroundColor: '#2563EB18' }]}
                                                 onPress={handleOptimizeRoute}
                                             >
-                                                <Ionicons name="git-branch-outline" size={16} color="#0F766E" />
-                                                <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Optimize</Text>
+                                                <Ionicons name="git-branch-outline" size={16} color="#2563EB" />
+                                                <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Optimize</Text>
                                             </TouchableOpacity>
                                             {activeBatch.tenantLeadId?._id && canReveal ? (
                                                 <TouchableOpacity
@@ -379,7 +379,7 @@ export default function RentalVisitToursScreen() {
                                 {(['Hot', 'Warm', 'Cold', 'Not Interested'] as const).map((lvl) => (
                                     <TouchableOpacity
                                         key={lvl}
-                                        style={[styles.pillChoice, { borderColor: interestLevel === lvl ? '#0F766E' : theme.borderStrong, backgroundColor: interestLevel === lvl ? '#0F766E18' : 'transparent' }]}
+                                        style={[styles.pillChoice, { borderColor: interestLevel === lvl ? '#2563EB' : theme.borderStrong, backgroundColor: interestLevel === lvl ? '#2563EB18' : 'transparent' }]}
                                         onPress={() => setInterestLevel(lvl)}
                                     >
                                         <Text style={{ fontSize: 12, fontWeight: '700', color: theme.text }}>{lvl}</Text>

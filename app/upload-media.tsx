@@ -16,6 +16,7 @@ import {
     isVideoMediaAsset,
     inferImageMimeType,
 } from "@/utils/mediaValidation";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
 
 export { VIDEO_UPLOAD_UNAVAILABLE_MESSAGE, isVideoMediaAsset };
 
@@ -265,27 +266,40 @@ export default function UploadMediaScreen() {
         }
     };
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color="#2563EB" /></View>;
+
+    const isDarkMedia = theme.background === '#121212' || theme.background === '#0F172A';
+    const mediaAccent = isDarkMedia ? '#60A5FA' : '#2563EB';
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Upload Media</Text>
-                <View style={{ width: 40 }} />
-            </View>
+        <View style={[styles.container, { backgroundColor: isDarkMedia ? theme.background : '#F8FAFC' }]}>
+            <FormHeroHeader
+                title="Upload Media"
+                subtitle="Photos & Visual Assets"
+                badgeLabel="MEDIA"
+                onBack={() => router.back()}
+            />
 
             <ScrollView contentContainerStyle={styles.content}>
                 <View style={styles.grid}>
-                    <TouchableOpacity style={[styles.uploadCard, { borderColor: theme.primary, borderStyle: 'dashed' }]} onPress={pickMedia} disabled={uploading}>
+                    <TouchableOpacity
+                        style={[
+                            styles.uploadCard,
+                            {
+                                borderColor: mediaAccent,
+                                backgroundColor: isDarkMedia ? 'rgba(37,99,235,0.12)' : '#EFF6FF',
+                                borderStyle: 'dashed',
+                            },
+                        ]}
+                        onPress={pickMedia}
+                        disabled={uploading}
+                    >
                         {uploading ? (
-                            <ActivityIndicator color={theme.primary} />
+                            <ActivityIndicator color={mediaAccent} />
                         ) : (
                             <>
-                                <Ionicons name="camera-outline" size={32} color={theme.primary} />
-                                <Text style={[styles.uploadLabel, { color: theme.primary }]}>Add Media</Text>
+                                <Ionicons name="camera-outline" size={32} color={mediaAccent} />
+                                <Text style={[styles.uploadLabel, { color: mediaAccent }]}>Add Media</Text>
                             </>
                         )}
                     </TouchableOpacity>
@@ -305,7 +319,7 @@ export default function UploadMediaScreen() {
                     ))}
                 </View>
             </ScrollView>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -315,11 +329,11 @@ const styles = StyleSheet.create({
     header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: 'rgba(0,0,0,0.05)' },
     headerTitle: { fontSize: 18, fontWeight: "800" },
     backBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-    content: { padding: 20 },
+    content: { padding: 16 },
     grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-    uploadCard: { width: GRID_SIZE, height: GRID_SIZE, borderRadius: 15, borderWidth: 2, justifyContent: 'center', alignItems: 'center', gap: 4 },
+    uploadCard: { width: GRID_SIZE, height: GRID_SIZE, borderRadius: 16, borderWidth: 2, justifyContent: 'center', alignItems: 'center', gap: 4, backgroundColor: '#F8FAFC' },
     uploadLabel: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
-    mediaCard: { width: GRID_SIZE, height: GRID_SIZE, borderRadius: 15, overflow: 'hidden', backgroundColor: '#eee' },
+    mediaCard: { width: GRID_SIZE, height: GRID_SIZE, borderRadius: 16, overflow: 'hidden', backgroundColor: '#E2E8F0' },
     image: { width: '100%', height: '100%' },
     deleteBtn: { position: 'absolute', top: 5, right: 5, width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
     videoBadge: { position: 'absolute', bottom: 5, left: 5, width: 20, height: 20, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },

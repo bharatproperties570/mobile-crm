@@ -1,11 +1,21 @@
 import React, { useState, useEffect } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    ActivityIndicator, Alert, Linking
+    ActivityIndicator, Alert, Linking, Platform
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { getActivityById, updateActivity, deleteActivity, Activity } from "@/services/activities.service";
+import {
+    getActivityById,
+    updateActivity,
+    deleteActivity,
+    getSiteVisitJourneyLink,
+    resendSiteVisitJourney,
+    Activity,
+} from "@/services/activities.service";
+import { shareContent } from "@/utils/share";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
 const TYPE_COLORS: Record<string, string> = {
     "Call": "#3B82F6",
@@ -21,6 +31,45 @@ export default function ActivityDetailScreen() {
     const [activity, setActivity] = useState<Activity | null>(null);
     const [loading, setLoading] = useState(true);
     const [updating, setUpdating] = useState(false);
+    const [journeyLoading, setJourneyLoading] = useState(false);
+    const [journeyUrl, setJourneyUrl] = useState<string | null>(null);
+
+    const handleShareJourneyLink = async (rotate = false) => {
+        if (!activity?._id) return;
+        setJourneyLoading(true);
+        try {
+            const res = await getSiteVisitJourneyLink(activity._id, rotate);
+            const data = res?.data || res;
+            const link = data?.url || data?.journeyUrl || data?.link;
+            if (link) {
+                setJourneyUrl(link);
+                await shareContent({
+                    title: "Site Visit Journey",
+                    message: `Live Site Visit Itinerary & Navigation:\n${link}`,
+                    url: link,
+                });
+            } else {
+                Alert.alert("Journey Link", res?.message || "Journey link generated.");
+            }
+        } catch (err: any) {
+            Alert.alert("Journey Link Error", err?.response?.data?.message || "Could not generate Site Visit Journey link.");
+        } finally {
+            setJourneyLoading(false);
+        }
+    };
+
+    const handleResendJourney = async () => {
+        if (!activity?._id) return;
+        setJourneyLoading(true);
+        try {
+            const res = await resendSiteVisitJourney(activity._id);
+            Alert.alert("Sent", res?.message || "Site Visit journey link resent to client.");
+        } catch (err: any) {
+            Alert.alert("Resend Failed", err?.response?.data?.message || "Could not resend journey link.");
+        } finally {
+            setJourneyLoading(false);
+        }
+    };
 
     const fetchActivity = async () => {
         try {
@@ -99,89 +148,115 @@ export default function ActivityDetailScreen() {
         ]);
     };
 
+    const ft = useFormTheme();
+
     if (loading) {
-        return <View style={styles.center}><ActivityIndicator size="large" color="#1E40AF" /></View>;
+        return <View style={[styles.center, { backgroundColor: ft.pageBg }]}><ActivityIndicator size="large" color={ft.accentBlue} /></View>;
     }
 
     if (!activity) return null;
 
-    const color = TYPE_COLORS[activity.type] || "#64748B";
+    const color = TYPE_COLORS[activity.type] || "#2563EB";
 
     return (
-        <View style={styles.container}>
-            <View style={[styles.header, { backgroundColor: color }]}>
-                <View style={styles.headerTop}>
-                    <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/activities")}>
-                        <Ionicons name="arrow-back" size={28} color="#fff" />
-                    </TouchableOpacity>
-                    <View style={styles.headerActions}>
-                        <TouchableOpacity onPress={() => router.push({ pathname: "/add-activity", params: { id: activity._id } })}>
-                            <Ionicons name="create-outline" size={24} color="#fff" />
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={handleDelete} style={{ marginLeft: 20 }}>
-                            <Ionicons name="trash-outline" size={24} color="#fff" />
-                        </TouchableOpacity>
-                    </View>
-                </View>
-                <View style={styles.headerContent}>
-                    <Text style={styles.typeLabel}>{activity.type}</Text>
-                    <Text style={styles.subject}>{activity.subject}</Text>
-                    <View style={styles.statusRow}>
-                        <View style={[styles.statusBadge, activity.status === 'Completed' ? styles.statusCompleted : styles.statusPending]}>
-                            <Text style={styles.statusText}>{activity.status}</Text>
-                        </View>
-                        <Text style={styles.priorityText}>• {activity.priority} Priority</Text>
-                    </View>
-                </View>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title={activity.type || "Activity Details"}
+                subtitle={`${activity.status} • ${activity.priority} Priority`}
+                badgeLabel={String(activity.status || "LOG").toUpperCase()}
+                badgeColor={color}
+                onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/activities")}
+                rightActionLabel="Edit"
+                onRightAction={() => router.push({ pathname: "/add-activity", params: { id: activity._id } })}
+            />
 
-            <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>When & Where</Text>
+            <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 110 }} showsVerticalScrollIndicator={false}>
+                <FormCard>
+                    <FormSectionHeader title={activity.subject || "Activity"} icon="calendar-outline" color={color} />
                     <View style={styles.infoRow}>
-                        <Ionicons name="calendar-outline" size={20} color="#64748B" />
-                        <Text style={styles.infoText}>{new Date(activity.dueDate).toLocaleDateString()}</Text>
+                        <Ionicons name="calendar-outline" size={18} color={ft.mutedText} />
+                        <Text style={[styles.infoText, { color: ft.primaryText }]}>{new Date(activity.dueDate).toLocaleDateString()}</Text>
                     </View>
                     <View style={styles.infoRow}>
-                        <Ionicons name="time-outline" size={20} color="#64748B" />
-                        <Text style={styles.infoText}>{activity.dueTime}</Text>
+                        <Ionicons name="time-outline" size={18} color={ft.mutedText} />
+                        <Text style={[styles.infoText, { color: ft.primaryText }]}>{activity.dueTime}</Text>
                     </View>
                     {activity.details?.meetingLocation && (
                         <View style={styles.infoRow}>
-                            <Ionicons name="location-outline" size={20} color="#64748B" />
-                            <Text style={styles.infoText}>{activity.details.meetingLocation}</Text>
+                            <Ionicons name="location-outline" size={18} color={ft.mutedText} />
+                            <Text style={[styles.infoText, { color: ft.primaryText }]}>{activity.details.meetingLocation}</Text>
                         </View>
                     )}
-                </View>
+                </FormCard>
 
-                {activity.description && (
-                    <View style={styles.section}>
-                        <Text style={styles.sectionTitle}>Notes</Text>
-                        <Text style={styles.descriptionText}>{activity.description}</Text>
-                    </View>
+                {activity.type === "Site Visit" && (
+                    <FormCard>
+                        <FormSectionHeader title="Client Site Visit Journey" icon="navigate-circle-outline" color="#10B981" />
+                        <Text style={[styles.descriptionText, { color: ft.secondaryText, marginBottom: 12 }]}>
+                            Share a live property itinerary & feedback link with your client for this site visit.
+                        </Text>
+                        {journeyUrl ? (
+                            <Text style={{ fontSize: 12, color: ft.accentBlue, fontWeight: "700", marginBottom: 10 }} selectable>
+                                {journeyUrl}
+                            </Text>
+                        ) : null}
+                        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+                            <TouchableOpacity
+                                onPress={() => handleShareJourneyLink(false)}
+                                disabled={journeyLoading}
+                                style={{ flex: 1, minWidth: 120, backgroundColor: "#10B981", paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 }}
+                            >
+                                <Ionicons name="share-social-outline" size={16} color="#FFFFFF" />
+                                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 12 }}>Share Journey</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={handleResendJourney}
+                                disabled={journeyLoading}
+                                style={{ flex: 1, minWidth: 110, backgroundColor: ft.accentSoft, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 }}
+                            >
+                                <Ionicons name="logo-whatsapp" size={16} color={ft.accentBlue} />
+                                <Text style={{ color: ft.accentBlue, fontWeight: "800", fontSize: 12 }}>Resend WA</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => handleShareJourneyLink(true)}
+                                disabled={journeyLoading}
+                                style={{ backgroundColor: ft.subBoxBg, borderWidth: 1, borderColor: ft.cardBorder, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, flexDirection: "row", alignItems: "center", gap: 4 }}
+                            >
+                                <Ionicons name="refresh-outline" size={15} color={ft.secondaryText} />
+                                <Text style={{ color: ft.secondaryText, fontWeight: "700", fontSize: 12 }}>Rotate</Text>
+                            </TouchableOpacity>
+                        </View>
+                    </FormCard>
                 )}
 
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>Related To</Text>
-                    <View style={styles.relateCard}>
-                        <View style={styles.relateIcon}>
-                            <Ionicons name={activity.entityType === "Lead" ? "person-add" : "person"} size={24} color="#1E40AF" />
+                {activity.description && (
+                    <FormCard>
+                        <FormSectionHeader title="Notes" icon="create-outline" color="#F59E0B" />
+                        <Text style={[styles.descriptionText, { color: ft.secondaryText }]}>{activity.description}</Text>
+                    </FormCard>
+                )}
+
+                <FormCard>
+                    <FormSectionHeader title="Related To" icon="link-outline" color="#7C3AED" />
+                    <View style={[styles.relateCard, { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder }]}>
+                        <View style={[styles.relateIcon, { backgroundColor: ft.accentSoft }]}>
+                            <Ionicons name={activity.entityType === "Lead" ? "person-add" : "person"} size={22} color={ft.accentBlue} />
                         </View>
                         <View style={{ flex: 1 }}>
-                            <Text style={styles.relateName}>
+                            <Text style={[styles.relateName, { color: ft.primaryText }]}>
                                 {(activity as any).relatedTo?.[0]?.name || activity.entityType + " Detail"}
                             </Text>
                             {(activity as any).relatedTo?.[0]?.mobile ? (
-                                <Text style={styles.relateSub}>{(activity as any).relatedTo[0].mobile}</Text>
+                                <Text style={[styles.relateSub, { color: ft.mutedText }]}>{(activity as any).relatedTo[0].mobile}</Text>
                             ) : (
-                                <Text style={styles.relateSub}>Tap to view related hub</Text>
+                                <Text style={[styles.relateSub, { color: ft.mutedText }]}>Tap to view related hub</Text>
                             )}
                         </View>
 
                         {(activity as any).relatedTo?.[0]?.mobile && (
                             <View style={styles.relateActions}>
-                                <TouchableOpacity style={styles.miniActionBtn} onPress={handleCall}>
-                                    <Ionicons name="call" size={18} color="#2563EB" />
+                                <TouchableOpacity style={[styles.miniActionBtn, { backgroundColor: ft.accentSoft }]} onPress={handleCall}>
+                                    <Ionicons name="call" size={18} color={ft.accentBlue} />
                                 </TouchableOpacity>
                                 <TouchableOpacity style={[styles.miniActionBtn, { backgroundColor: '#DCFCE7' }]} onPress={handleWhatsApp}>
                                     <Ionicons name="logo-whatsapp" size={18} color="#166534" />
@@ -197,30 +272,21 @@ export default function ActivityDetailScreen() {
                             }}
                             style={{ marginLeft: 10 }}
                         >
-                            <Ionicons name="chevron-forward" size={20} color="#CBD5E1" />
+                            <Ionicons name="chevron-forward" size={20} color={ft.mutedText} />
                         </TouchableOpacity>
                     </View>
-                </View>
+                </FormCard>
             </ScrollView>
 
-            <View style={styles.footer}>
-                <TouchableOpacity
-                    style={[styles.mainBtn, activity.status === 'Completed' ? styles.btnPending : styles.btnCompleted]}
-                    onPress={handleToggleStatus}
-                    disabled={updating}
-                >
-                    {updating ? (
-                        <ActivityIndicator color="#fff" />
-                    ) : (
-                        <>
-                            <Ionicons name={activity.status === 'Completed' ? "refresh" : "checkmark-circle"} size={20} color="#fff" />
-                            <Text style={styles.btnText}>
-                                {activity.status === 'Completed' ? "Mark as Pending" : "Complete Activity"}
-                            </Text>
-                        </>
-                    )}
-                </TouchableOpacity>
-            </View>
+            <FormStickyFooter
+                primaryLabel={activity.status === 'Completed' ? "Mark as Pending" : "Complete Activity"}
+                onPrimaryPress={handleToggleStatus}
+                primaryLoading={updating}
+                primaryDisabled={updating}
+                primaryIcon={activity.status === 'Completed' ? "refresh" : "checkmark-circle"}
+                secondaryLabel="Delete"
+                onSecondaryPress={handleDelete}
+            />
         </View>
     );
 }

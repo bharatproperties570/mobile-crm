@@ -124,3 +124,28 @@ export const getMatchingLeads = async (dealId: string) => {
     const res = await api.get("/leads/match", { params: { dealId } });
     return res.data;
 };
+
+export const convertLeadToContact = async (id: string, payload: Record<string, any> = {}) => {
+    const res = await api.post(`/leads/${encodeURIComponent(id)}/convert`, payload);
+    return res.data;
+};
+
+export const pinLeadMatch = async (leadId: string, inventoryId: string) => {
+    const res = await api.put(`/leads/${encodeURIComponent(leadId)}/pin-match/${encodeURIComponent(inventoryId)}`);
+    return res.data;
+};
+
+export const snoozeLeadMatch = async (inventoryId: string, days = 7) => {
+    const res = await api.put(`/leads/match/snooze/${encodeURIComponent(inventoryId)}`, { days });
+    return res.data;
+};
+
+export const createCuratedPortfolio = async (payload: { leadId: string; dealIds?: string[]; inventoryIds?: string[]; title?: string }) => {
+    const res = await api.post("/portfolio", payload);
+    return res.data;
+};
+
+export const recalculateLeadScore = async (leadId: string) => {
+    const res = await api.post(`/activities/leads/${encodeURIComponent(leadId)}/recalculate-score`);
+    return res.data;
+};

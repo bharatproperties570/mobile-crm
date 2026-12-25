@@ -457,7 +457,7 @@ export const JarvisOrb: React.FC = () => {
                 </View>
 
               {/* 🔒 TIER 2 CONFIRMATION CARD */}
-              {pendingAction && (
+              {Boolean(pendingAction) && (
                 <View style={styles.confirmationCard}>
                   <View style={styles.confirmationHeader}>
                     <Ionicons name="shield-checkmark" size={18} color="#fbbf24" />
@@ -490,7 +490,7 @@ export const JarvisOrb: React.FC = () => {
               )}
 
               {/* Speech Response Box */}
-              {speechResponse && (
+              {Boolean(speechResponse) && (
                 <View style={styles.responseBox}>
                   <View style={styles.responseHeader}>
                     <Ionicons name="sparkles" size={16} color="#38bdf8" />
@@ -501,7 +501,7 @@ export const JarvisOrb: React.FC = () => {
               )}
 
               {/* Metrics Display Grid */}
-              {displayData?.type === 'dashboard_metrics' && displayData.metrics && (
+              {displayData?.type === 'dashboard_metrics' && Boolean(displayData.metrics) && (
                 <View style={styles.metricsGrid}>
                   <View style={[styles.metricCard, { borderColor: 'rgba(99, 102, 241, 0.4)' }]}>
                     <Text style={styles.metricLabel}>TOTAL LEADS</Text>
@@ -523,7 +523,7 @@ export const JarvisOrb: React.FC = () => {
               )}
 
               {/* Daily Briefing Schedule Cards */}
-              {displayData?.type === 'daily_briefing' && displayData.briefing && (
+              {displayData?.type === 'daily_briefing' && Boolean(displayData.briefing) && (
                 <View style={{
                   backgroundColor: 'rgba(15, 23, 42, 0.7)',
                   borderWidth: 1,
@@ -561,7 +561,7 @@ export const JarvisOrb: React.FC = () => {
               )}
 
               {/* Proactive Suggestions Cards */}
-              {displayData?.type === 'proactive_suggestions' && displayData.suggestions && (
+              {displayData?.type === 'proactive_suggestions' && Boolean(displayData.suggestions) && (
                 <View style={{
                   backgroundColor: 'rgba(15, 23, 42, 0.7)',
                   borderWidth: 1,
@@ -593,7 +593,7 @@ export const JarvisOrb: React.FC = () => {
               )}
 
               {/* Team Performance Intelligence Card */}
-              {displayData?.type === 'team_performance' && displayData.kpis && (
+              {displayData?.type === 'team_performance' && Boolean(displayData.kpis) && (
                 <View style={{
                   backgroundColor: 'rgba(15, 23, 42, 0.7)',
                   borderWidth: 1,
@@ -638,7 +638,7 @@ export const JarvisOrb: React.FC = () => {
                     </View>
                   </View>
 
-                  {displayData.topPerformers?.length > 0 && (
+                  {Boolean(displayData.topPerformers?.length) && (
                     <View style={{ borderTopWidth: 1, borderTopColor: 'rgba(56, 189, 248, 0.2)', paddingTop: 8 }}>
                       <Text style={{ color: '#94a3b8', fontSize: 11, fontWeight: '700', marginBottom: 4 }}>
                         🏆 TOP PERFORMERS:
@@ -679,7 +679,7 @@ export const JarvisOrb: React.FC = () => {
                       {displayData.meetingSummary}
                     </Text>
                   )}
-                  {displayData.keyDecisions?.length > 0 && (
+                  {Boolean(displayData.keyDecisions?.length) && (
                     <View style={{ gap: 2 }}>
                       <Text style={{ color: '#38bdf8', fontSize: 11, fontWeight: '700' }}>KEY DECISIONS:</Text>
                       {displayData.keyDecisions.map((dec: string, i: number) => (

@@ -8,75 +8,19 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
 import { useTheme, SPACING } from "@/context/ThemeContext";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormSectionHeader, FormField, FormSelectButton, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
-// ─── Reusable Components ──────────────────────────────────────────────────────
-
-function SectionHeader({ title, icon, subtitle }: { title: string; icon: string; subtitle?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.sectionHeader}>
-            <View style={styles.sectionHeaderRow}>
-                <View style={[styles.sectionIconBox, { backgroundColor: theme.primary + '10' }]}>
-                    <Text style={styles.sectionIconText}>{icon}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                    <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
-                    {subtitle && <Text style={[styles.sectionSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>}
-                </View>
-            </View>
-            <View style={[styles.sectionSeparator, { backgroundColor: theme.border }]} />
-        </View>
-    );
-}
-
-function Field({ label, required, children, helperText }: { label?: string; required?: boolean; children: React.ReactNode; helperText?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.field}>
-            {label && (
-                <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>
-                    {label}
-                    {required && <Text style={{ color: theme.error }}> *</Text>}
-                </Text>
-            )}
-            {children}
-            {helperText && <Text style={[styles.helperText, { color: theme.textMuted }]}>{helperText}</Text>}
-        </View>
-    );
-}
-
-function SelectButton({
-    value, options, onSelect,
-}: {
-    value: string; options: { label: string, value: string }[]; onSelect: (v: string) => void;
-}) {
-    const { theme } = useTheme();
-    if (options.length === 0) return <Text style={{ color: theme.textSecondary, fontSize: 13, padding: 8 }}>No options available</Text>;
-
-    return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
-            {options.map((opt, idx) => (
-                <TouchableOpacity
-                    key={`${opt.value || idx}-${idx}`}
-                    onPress={() => onSelect(opt.value === value ? "" : opt.value)}
-                    style={[
-                        styles.selectableChip,
-                        { borderColor: theme.border, backgroundColor: theme.cardBg },
-                        value === opt.value && { backgroundColor: theme.primary + '08', borderColor: theme.primary },
-                    ]}
-                >
-                    <Text style={[styles.selectableChipText, { color: theme.textSecondary }, value === opt.value && { color: theme.primary }]}>{opt.label}</Text>
-                </TouchableOpacity>
-            ))}
-        </ScrollView>
-    );
-}
+const SectionHeader = FormSectionHeader;
+const Field = FormField;
+const SelectButton = FormSelectButton;
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
 export default function AddEmployeeScreen() {
     const { companyId } = useLocalSearchParams<{ companyId: string }>();
     const router = useRouter();
+    const ft = useFormTheme();
     const { theme } = useTheme();
 
     const [saving, setSaving] = useState(false);
@@ -179,44 +123,40 @@ export default function AddEmployeeScreen() {
     };
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Add Employee"
+                subtitle="Link existing contact to company"
+                badgeLabel="TEAM"
+                onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")}
+            />
             <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-                <View style={styles.header}>
-                    <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")} style={styles.backBtn}>
-                        <Ionicons name="close" size={28} color={theme.textPrimary} />
-                    </TouchableOpacity>
-                    <View style={styles.headerTitleContainer}>
-                        <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>Add Employee</Text>
-                        <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>Link existing contact to company</Text>
-                    </View>
-                    <View style={{ width: 28 }} />
-                </View>
 
                 <ScrollView style={styles.content} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="always">
                     <SectionHeader title="Search Contact" icon="🔍" subtitle="Find person from backend" />
-                    <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
-                        <View style={[styles.searchBox, { backgroundColor: theme.inputBg, borderColor: theme.border }]}>
-                            <Ionicons name="search" size={20} color={theme.textMuted} />
+                    <View style={[styles.card, { backgroundColor: ft.cardBg, borderColor: ft.cardBorder }]}>
+                        <View style={[styles.searchBox, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]}>
+                            <Ionicons name="search" size={20} color={ft.mutedText} />
                             <TextInput
-                                style={[styles.searchInput, { color: theme.textPrimary }]}
+                                style={[styles.searchInput, { color: ft.primaryText }]}
                                 placeholder="Search by name, phone or email..."
-                                placeholderTextColor={theme.textMuted}
+                                placeholderTextColor={ft.mutedText}
                                 value={contactSearch}
                                 onChangeText={handleSearch}
                             />
-                            {searching && <ActivityIndicator size="small" color={theme.primary} />}
+                            {searching && <ActivityIndicator size="small" color={ft.accentBlueSolid} />}
                         </View>
 
                         {selectedContact ? (
-                            <View style={[styles.selectedContactCard, { backgroundColor: theme.primary + '08', borderColor: theme.primary }]}>
+                            <View style={[styles.selectedContactCard, { backgroundColor: ft.accentSoft, borderColor: ft.accentBlueSolid }]}>
                                 <View style={{ flex: 1 }}>
-                                    <Text style={[styles.contactName, { color: theme.textPrimary }]}>{selectedContact.name}</Text>
-                                    <Text style={[styles.contactInfo, { color: theme.textSecondary }]}>
+                                    <Text style={[styles.contactName, { color: ft.primaryText }]}>{selectedContact.name}</Text>
+                                    <Text style={[styles.contactInfo, { color: ft.secondaryText }]}>
                                         {selectedContact.phones?.[0]?.number || "No Phone"} • {selectedContact.emails?.[0]?.address || "No Email"}
                                     </Text>
                                 </View>
                                 <TouchableOpacity onPress={() => { setSelectedContact(null); setContactSearch(""); }}>
-                                    <Ionicons name="close-circle" size={24} color={theme.error} />
+                                    <Ionicons name="close-circle" size={24} color={ft.danger} />
                                 </TouchableOpacity>
                             </View>
                         ) : searchResults.length > 0 ? (
@@ -224,27 +164,27 @@ export default function AddEmployeeScreen() {
                                 {searchResults.map((contact) => (
                                     <TouchableOpacity
                                         key={contact._id}
-                                        style={[styles.resultItem, { borderBottomColor: theme.border }]}
+                                        style={[styles.resultItem, { borderBottomColor: ft.cardBorder }]}
                                         onPress={() => {
                                             setSelectedContact(contact);
                                             setSearchResults([]);
                                             setContactSearch("");
                                         }}
                                     >
-                                        <Text style={[styles.resultName, { color: theme.textPrimary }]}>{contact.name}</Text>
-                                        <Text style={[styles.resultInfo, { color: theme.textSecondary }]}>
+                                        <Text style={[styles.resultName, { color: ft.primaryText }]}>{contact.name}</Text>
+                                        <Text style={[styles.resultInfo, { color: ft.secondaryText }]}>
                                             {contact.phones?.[0]?.number || "No Mobile"}
                                         </Text>
                                     </TouchableOpacity>
                                 ))}
                             </View>
                         ) : contactSearch.length >= 2 && !searching && (
-                            <Text style={[styles.emptySearch, { color: theme.textMuted }]}>No contacts found.</Text>
+                            <Text style={[styles.emptySearch, { color: ft.mutedText }]}>No contacts found.</Text>
                         )}
                     </View>
 
                     <SectionHeader title="Professional Assignment" icon="💼" subtitle="Role and category within company" />
-                    <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
+                    <View style={[styles.card, { backgroundColor: ft.cardBg, borderColor: ft.cardBorder }]}>
                         <Field label="Profession Category" required>
                             <SelectButton
                                 value={form.professionCategory}
@@ -273,7 +213,7 @@ export default function AddEmployeeScreen() {
                     </View>
 
                     <TouchableOpacity
-                        style={[styles.linkBtn, { backgroundColor: theme.primary }, (!selectedContact || saving) && styles.btnDisabled]}
+                        style={[styles.linkBtn, { backgroundColor: '#2563EB' }, (!selectedContact || saving) && styles.btnDisabled]}
                         onPress={handleLink}
                         disabled={!selectedContact || saving}
                     >
@@ -288,7 +228,7 @@ export default function AddEmployeeScreen() {
                     </TouchableOpacity>
                 </ScrollView>
             </KeyboardAvoidingView>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -296,52 +236,51 @@ const styles = StyleSheet.create({
     container: { flex: 1 },
     header: {
         flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-        paddingHorizontal: 20, paddingBottom: 16, paddingTop: Platform.OS === 'ios' ? 60 : 20,
+        paddingHorizontal: 20, paddingBottom: 16, paddingTop: 16,
     },
     backBtn: { padding: 4 },
     headerTitleContainer: { flex: 1, alignItems: 'center' },
     headerTitle: { fontSize: 18, fontWeight: "800", letterSpacing: -0.5 },
     headerSubtitle: { fontSize: 11, fontWeight: "600", marginTop: 2 },
     content: { flex: 1 },
-    scroll: { padding: 20, paddingBottom: 40 },
-    sectionHeader: { marginTop: 8, marginBottom: 20 },
-    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 14 },
-    sectionIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-    sectionIconText: { fontSize: 20 },
-    sectionTitle: { fontSize: 17, fontWeight: "800", letterSpacing: -0.3 },
+    scroll: { padding: 16, paddingBottom: 40 },
+    sectionHeader: { marginTop: 6, marginBottom: 14 },
+    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+    sectionIconBox: { width: 40, height: 40, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+    sectionIconText: { fontSize: 18 },
+    sectionTitle: { fontSize: 16, fontWeight: "800", letterSpacing: -0.3 },
     sectionSubtitle: { fontSize: 12, marginTop: 2, fontWeight: '500' },
-    sectionSeparator: { height: 1, marginTop: 16, opacity: 0.5 },
+    sectionSeparator: { height: 1, marginTop: 12, opacity: 0.5 },
     card: {
-        borderRadius: 24, padding: 20, marginBottom: 24, borderWidth: 1,
-        shadowColor: "#000", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.04, shadowRadius: 16, elevation: 2,
+        borderRadius: 16, padding: 16, marginBottom: 18, borderWidth: 1,
     },
-    field: { marginBottom: 20 },
-    fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 8, marginLeft: 4 },
-    helperText: { fontSize: 12, marginTop: 6, marginLeft: 4 },
+    field: { marginBottom: 16 },
+    fieldLabel: { fontSize: 12, fontWeight: "700", marginBottom: 8, marginLeft: 2 },
+    helperText: { fontSize: 12, marginTop: 6, marginLeft: 2 },
     searchBox: {
-        flexDirection: 'row', alignItems: 'center', height: 56, borderRadius: 16, borderWidth: 1.5, paddingHorizontal: 16,
+        flexDirection: 'row', alignItems: 'center', height: 50, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14,
     },
-    searchInput: { flex: 1, marginLeft: 12, fontSize: 16, fontWeight: '600' },
+    searchInput: { flex: 1, marginLeft: 10, fontSize: 15, fontWeight: '600' },
     selectedContactCard: {
-        flexDirection: 'row', alignItems: 'center', marginTop: 16, padding: 16, borderRadius: 16, borderWidth: 1.5,
+        flexDirection: 'row', alignItems: 'center', marginTop: 14, padding: 14, borderRadius: 12, borderWidth: 1,
     },
-    contactName: { fontSize: 16, fontWeight: '700' },
+    contactName: { fontSize: 15, fontWeight: '700' },
     contactInfo: { fontSize: 12, marginTop: 2 },
     resultsContainer: { marginTop: 8 },
     resultItem: { paddingVertical: 12, borderBottomWidth: 1 },
     resultName: { fontSize: 15, fontWeight: '600' },
     resultInfo: { fontSize: 12, marginTop: 2 },
-    emptySearch: { textAlign: 'center', marginTop: 16, fontSize: 14 },
+    emptySearch: { textAlign: 'center', marginTop: 14, fontSize: 13 },
     chipRow: { flexDirection: "row", marginTop: 4 },
     chipRowContent: { paddingRight: 20 },
     selectableChip: {
-        paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14, borderWidth: 1.5, marginRight: 10,
+        paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12, borderWidth: 1, marginRight: 8,
     },
-    selectableChipText: { fontSize: 14, fontWeight: "600" },
+    selectableChipText: { fontSize: 13, fontWeight: "700" },
     linkBtn: {
-        borderRadius: 18, padding: 18, alignItems: "center", flexDirection: 'row', justifyContent: 'center',
-        marginTop: 12, marginBottom: 20, elevation: 6,
+        borderRadius: 14, padding: 16, alignItems: "center", flexDirection: 'row', justifyContent: 'center',
+        marginTop: 10, marginBottom: 20, elevation: 4,
     },
-    linkBtnText: { color: "#fff", fontSize: 16, fontWeight: "800" },
+    linkBtnText: { color: "#fff", fontSize: 15, fontWeight: "800" },
     btnDisabled: { opacity: 0.6 },
 });

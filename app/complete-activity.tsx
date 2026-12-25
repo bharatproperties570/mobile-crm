@@ -9,6 +9,8 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { completeActivity, getActivityById } from "@/services/activities.service";
 import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
 const CALL_OUTCOMES = ["Connected", "No Answer", "Busy", "Wrong Number", "Left Voicemail"];
 const MEETING_OUTCOMES = ["Conducted", "Rescheduled", "Cancelled", "No Show"];
@@ -109,81 +111,90 @@ export default function CompleteActivityScreen() {
         }
     };
 
+    const ft = useFormTheme();
+
     if (loading) {
         return (
-            <View style={styles.center}>
-                <ActivityIndicator size="large" color="#2563EB" />
+            <View style={[styles.center, { backgroundColor: ft.pageBg }]}>
+                <ActivityIndicator size="large" color={ft.accentBlueSolid} />
             </View>
         );
     }
 
     return (
-        <SafeAreaView style={styles.container}>
-            {/* Header */}
-            <View style={styles.header}>
-                <TouchableOpacity
-                    onPress={() => {
-                        console.log("[CompleteActivity] Close pressed");
-                        if (router.canGoBack()) {
-                            router.back();
-                        } else {
-                            router.replace("/(tabs)/activities");
-                        }
-                    }}
-                    style={styles.iconBtn}
-                    hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}
-                >
-                    <Ionicons name="close" size={24} color="#334155" />
-                </TouchableOpacity>
-                <Text style={styles.headerTitle}>{getFormTitle()}</Text>
-                <TouchableOpacity
-                    onPress={handleSave}
-                    disabled={saving}
-                    hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}
-                >
-                    {saving ? <ActivityIndicator size="small" color="#2563EB" /> : <Text style={styles.saveBtn}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title={getFormTitle()}
+                subtitle={params.entityName || "Complete CRM Activity"}
+                badgeLabel={String(params.actType || "ACTIVITY").toUpperCase()}
+                onBack={() => {
+                    console.log("[CompleteActivity] Close pressed");
+                    if (router.canGoBack()) {
+                        router.back();
+                    } else {
+                        router.replace("/(tabs)/activities");
+                    }
+                }}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-                <Text style={styles.entitySub}>Logged for: {params.entityName || "Related Entity"}</Text>
+                <Text style={[styles.entitySub, { color: ft.secondaryText }]}>Logged for: {params.entityName || "Related Entity"}</Text>
 
                 {/* Call Form */}
                 {params.actType === "Call" && (
                     <Section title="Connectivity Outcome" color="#10B981">
-                        <Text style={styles.label}>Direction</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Direction</Text>
                         <View style={styles.toggleRow}>
-                            {["Incoming", "Outgoing"].map(d => (
-                                <TouchableOpacity
-                                    key={d}
-                                    style={[styles.toggleBtn, formData.direction === d && styles.activeToggle]}
-                                    onPress={() => setFormData((p: any) => ({ ...p, direction: d }))}
-                                >
-                                    <Text style={[styles.toggleText, formData.direction === d && styles.activeToggleText]}>{d}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {["Incoming", "Outgoing"].map(d => {
+                                const active = formData.direction === d;
+                                return (
+                                    <TouchableOpacity
+                                        key={d}
+                                        style={[
+                                            styles.toggleBtn,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentSoft, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setFormData((p: any) => ({ ...p, direction: d }))}
+                                    >
+                                        <Text style={[styles.toggleText, { color: ft.secondaryText }, active && { color: ft.accentBlue, fontWeight: "700" }]}>{d}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
 
-                        <Text style={[styles.label, { marginTop: 16 }]}>Call Status</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 16 }]}>Call Status</Text>
                         <View style={styles.chipGrid}>
-                            {CALL_OUTCOMES.map(co => (
-                                <TouchableOpacity
-                                    key={co}
-                                    style={[styles.chip, formData.callOutcome === co && styles.activeChip]}
-                                    onPress={() => setFormData((p: any) => ({ ...p, callOutcome: co }))}
-                                >
-                                    <Text style={[styles.chipText, formData.callOutcome === co && styles.activeChipText]}>{co}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {CALL_OUTCOMES.map(co => {
+                                const active = formData.callOutcome === co;
+                                return (
+                                    <TouchableOpacity
+                                        key={co}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setFormData((p: any) => ({ ...p, callOutcome: co }))}
+                                    >
+                                        <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.activeChipText]}>{co}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
 
-                        <Text style={[styles.label, { marginTop: 16 }]}>Outcome Remarks</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 16 }]}>Outcome Remarks</Text>
                         <TextInput
-                            style={[styles.input, { height: 100, textAlignVertical: 'top' }]}
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, height: 100, textAlignVertical: 'top' }]}
                             multiline
                             value={formData.clientFeedback}
                             onChangeText={t => setFormData((p: any) => ({ ...p, clientFeedback: t }))}
                             placeholder="Brief notes about the call..."
+                            placeholderTextColor={ft.mutedText}
                         />
                     </Section>
                 )}
@@ -191,43 +202,51 @@ export default function CompleteActivityScreen() {
                 {/* Meeting Form */}
                 {params.actType === "Meeting" && (
                     <Section title="Meeting Results" color="#A21CAF">
-                        <Text style={styles.label}>Status</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Status</Text>
                         <View style={styles.chipGrid}>
-                            {MEETING_OUTCOMES.map(mo => (
-                                <TouchableOpacity
-                                    key={mo}
-                                    style={[styles.chip, formData.meetingOutcomeStatus === mo && styles.activeChip]}
-                                    onPress={() => setFormData((p: any) => ({ ...p, meetingOutcomeStatus: mo }))}
-                                >
-                                    <Text style={[styles.chipText, formData.meetingOutcomeStatus === mo && styles.activeChipText]}>{mo}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {MEETING_OUTCOMES.map(mo => {
+                                const active = formData.meetingOutcomeStatus === mo;
+                                return (
+                                    <TouchableOpacity
+                                        key={mo}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setFormData((p: any) => ({ ...p, meetingOutcomeStatus: mo }))}
+                                    >
+                                        <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.activeChipText]}>{mo}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
 
                         <View style={styles.row}>
                             <View style={{ flex: 1, marginRight: 8 }}>
-                                <Text style={styles.label}>Conducted Date</Text>
-                                <TouchableOpacity style={styles.datePicker} onPress={() => setShowDatePicker(true)}>
-                                    <Text style={styles.dateText}>{formData.completionDate}</Text>
-                                    <Ionicons name="calendar-outline" size={18} color="#A21CAF" />
+                                <Text style={[styles.label, { color: ft.secondaryText }]}>Conducted Date</Text>
+                                <TouchableOpacity style={[styles.datePicker, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]} onPress={() => setShowDatePicker(true)}>
+                                    <Text style={[styles.dateText, { color: ft.primaryText }]}>{formData.completionDate}</Text>
+                                    <Ionicons name="calendar-outline" size={18} color={ft.accentBlue} />
                                 </TouchableOpacity>
                             </View>
                             <View style={{ flex: 1, marginLeft: 8 }}>
-                                <Text style={styles.label}>Conducted Time</Text>
-                                <TouchableOpacity style={styles.datePicker} onPress={() => setShowTimePicker(true)}>
-                                    <Text style={styles.dateText}>{formData.completionTime}</Text>
-                                    <Ionicons name="time-outline" size={18} color="#A21CAF" />
+                                <Text style={[styles.label, { color: ft.secondaryText }]}>Conducted Time</Text>
+                                <TouchableOpacity style={[styles.datePicker, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]} onPress={() => setShowTimePicker(true)}>
+                                    <Text style={[styles.dateText, { color: ft.primaryText }]}>{formData.completionTime}</Text>
+                                    <Ionicons name="time-outline" size={18} color={ft.accentBlue} />
                                 </TouchableOpacity>
                             </View>
                         </View>
 
-                        <Text style={[styles.label, { marginTop: 16 }]}>Meeting Summary</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 16 }]}>Meeting Summary</Text>
                         <TextInput
-                            style={[styles.input, { height: 100, textAlignVertical: 'top' }]}
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, height: 100, textAlignVertical: 'top' }]}
                             multiline
                             value={formData.clientFeedback}
                             onChangeText={t => setFormData((p: any) => ({ ...p, clientFeedback: t }))}
                             placeholder="Summarize the client reaction..."
+                            placeholderTextColor={ft.mutedText}
                         />
                     </Section>
                 )}
@@ -235,24 +254,31 @@ export default function CompleteActivityScreen() {
                 {/* Site Visit Form */}
                 {params.actType === "Site Visit" && (
                     <Section title="Visit Log" color="#166534">
-                        <Text style={styles.label}>Log Status</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Log Status</Text>
                         <View style={styles.chipGrid}>
-                            {SITE_VISIT_OUTCOMES.map(so => (
-                                <TouchableOpacity
-                                    key={so}
-                                    style={[styles.chip, formData.meetingOutcomeStatus === so && styles.activeChip]}
-                                    onPress={() => setFormData((p: any) => ({ ...p, meetingOutcomeStatus: so }))}
-                                >
-                                    <Text style={[styles.chipText, formData.meetingOutcomeStatus === so && styles.activeChipText]}>{so}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {SITE_VISIT_OUTCOMES.map(so => {
+                                const active = formData.meetingOutcomeStatus === so;
+                                return (
+                                    <TouchableOpacity
+                                        key={so}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setFormData((p: any) => ({ ...p, meetingOutcomeStatus: so }))}
+                                    >
+                                        <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.activeChipText]}>{so}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
 
                         {formData.meetingOutcomeStatus === "Conducted" && formData.visitedProperties?.map((prop: any, idx: number) => (
-                            <View key={idx} style={styles.propLogCard}>
-                                <Text style={styles.propTitle}>🏢 {prop.project} {prop.unitNo ? `- ${prop.unitNo}` : ""}</Text>
+                            <View key={idx} style={[styles.propLogCard, { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder }]}>
+                                <Text style={[styles.propTitle, { color: ft.primaryText }]}>{prop.project} {prop.unitNo ? `- ${prop.unitNo}` : ""}</Text>
                                 <TextInput
-                                    style={[styles.input, { height: 60, marginTop: 8 }]}
+                                    style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, height: 60, marginTop: 8 }]}
                                     multiline
                                     value={prop.feedback}
                                     onChangeText={t => {
@@ -261,6 +287,7 @@ export default function CompleteActivityScreen() {
                                         setFormData((p: any) => ({ ...p, visitedProperties: n }));
                                     }}
                                     placeholder="Property specific feedback..."
+                                    placeholderTextColor={ft.mutedText}
                                 />
                             </View>
                         ))}
@@ -270,25 +297,32 @@ export default function CompleteActivityScreen() {
                 {/* Task Form */}
                 {params.actType === "Task" && (
                     <Section title="Execution Report" color="#5B21B6">
-                        <Text style={styles.label}>Completion Date</Text>
-                        <TouchableOpacity style={styles.datePicker} onPress={() => setShowDatePicker(true)}>
-                            <Text style={styles.dateText}>{formData.completionDate}</Text>
-                            <Ionicons name="calendar-outline" size={18} color="#5B21B6" />
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Completion Date</Text>
+                        <TouchableOpacity style={[styles.datePicker, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder }]} onPress={() => setShowDatePicker(true)}>
+                            <Text style={[styles.dateText, { color: ft.primaryText }]}>{formData.completionDate}</Text>
+                            <Ionicons name="calendar-outline" size={18} color={ft.accentBlue} />
                         </TouchableOpacity>
 
-                        <Text style={[styles.label, { marginTop: 16 }]}>Execution Remarks</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 16 }]}>Execution Remarks</Text>
                         <TextInput
-                            style={[styles.input, { height: 120, textAlignVertical: 'top' }]}
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, height: 120, textAlignVertical: 'top' }]}
                             multiline
                             value={formData.clientFeedback}
                             onChangeText={t => setFormData((p: any) => ({ ...p, clientFeedback: t }))}
                             placeholder="What exactly was completed?"
+                            placeholderTextColor={ft.mutedText}
                         />
                     </Section>
                 )}
 
-                <View style={{ height: 100 }} />
+                <View style={{ height: 40 }} />
             </ScrollView>
+
+            <FormStickyFooter
+                primaryLabel="Complete Activity"
+                onPrimaryPress={handleSave}
+                primaryLoading={saving}
+            />
 
             {showDatePicker && (
                 <DateTimePicker
@@ -313,16 +347,19 @@ export default function CompleteActivityScreen() {
                     }}
                 />
             )}
-        </SafeAreaView>
+        </View>
     );
 }
 
-const Section = ({ title, children, color = "#2563EB" }: { title: string; children: React.ReactNode; color?: string }) => (
-    <View style={styles.section}>
-        <Text style={[styles.sectionLabel, { color }]}>{title}</Text>
-        <View style={styles.sectionCard}>{children}</View>
-    </View>
-);
+const Section = ({ title, children, color = "#2563EB" }: { title: string; children: React.ReactNode; color?: string }) => {
+    const ft = useFormTheme();
+    return (
+        <FormCard>
+            <FormSectionHeader title={title} icon="checkmark-done-outline" color={color} />
+            {children}
+        </FormCard>
+    );
+};
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: "#F8FAFC" },
@@ -336,29 +373,29 @@ const styles = StyleSheet.create({
     saveBtn: { color: "#2563EB", fontWeight: "800", fontSize: 16 },
     iconBtn: { padding: 4 },
     content: { flex: 1, padding: 16 },
-    entitySub: { fontSize: 14, color: "#64748B", fontWeight: "600", marginBottom: 20, textAlign: 'center' },
-    section: { marginBottom: 24 },
-    sectionLabel: { fontSize: 11, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1.5, marginBottom: 8, paddingLeft: 4 },
-    sectionCard: { backgroundColor: "#fff", borderRadius: 24, padding: 20, borderWidth: 1, borderColor: "#F1F5F9" },
-    label: { fontSize: 13, fontWeight: "700", color: "#475569", marginBottom: 8 },
+    entitySub: { fontSize: 13, color: "#64748B", fontWeight: "700", marginBottom: 14, textAlign: 'center' },
+    section: { marginBottom: 18 },
+    sectionLabel: { fontSize: 11, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1.1, marginBottom: 8, paddingLeft: 4 },
+    sectionCard: { backgroundColor: "#FFFFFF", borderRadius: 16, padding: 16, borderWidth: 1, borderColor: "#E2E8F0" },
+    label: { fontSize: 12, fontWeight: "700", color: "#475569", marginBottom: 8 },
     input: {
         backgroundColor: "#F8FAFC", borderWidth: 1, borderColor: "#E2E8F0",
-        borderRadius: 16, padding: 14, fontSize: 15, color: "#1E293B"
+        borderRadius: 12, padding: 13, fontSize: 14, color: "#0F172A"
     },
-    toggleRow: { flexDirection: "row", gap: 12 },
+    toggleRow: { flexDirection: "row", gap: 10 },
     toggleBtn: {
-        flex: 1, height: 48, borderRadius: 12, borderWidth: 1, borderColor: "#E2E8F0",
+        flex: 1, height: 46, borderRadius: 12, borderWidth: 1, borderColor: "#E2E8F0",
         backgroundColor: "#fff", alignItems: "center", justifyContent: "center"
     },
     activeToggle: { backgroundColor: "#EFF6FF", borderColor: "#2563EB" },
     toggleText: { fontSize: 14, fontWeight: "600", color: "#64748B" },
-    activeToggleText: { color: "#2563EB" },
+    activeToggleText: { color: "#2563EB", fontWeight: "700" },
     chipGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
     chip: {
-        paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10,
-        borderWidth: 1, borderColor: "#E2E8F0", backgroundColor: "#fff"
+        paddingHorizontal: 13, paddingVertical: 8, borderRadius: 12,
+        borderWidth: 1, borderColor: "#E2E8F0", backgroundColor: "#F8FAFC"
     },
-    activeChip: { backgroundColor: "#2563EB", borderColor: "#2563EB" },
+    activeChip: { backgroundColor: "#0B1E3D", borderColor: "#0B1E3D" },
     chipText: { fontSize: 13, fontWeight: "600", color: "#64748B" },
     activeChipText: { color: "#fff" },
     row: { flexDirection: "row", marginTop: 16 },

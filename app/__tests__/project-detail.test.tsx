@@ -264,4 +264,19 @@ describe('ProjectDetailScreen Phase 11 Documents & Site Media Parity (WP3)', () 
       expect((docService.listDocuments as jest.Mock).mock.calls.length).toBeGreaterThan(callsBeforeRefocus);
     });
   });
+
+  it('renders Lead-style hero header, Activities timeline, Overview snapshot, and Resources tab parity', async () => {
+    const { getAllByText, getByText, getByLabelText } = render(<ProjectDetailScreen />);
+
+    await waitFor(() => expect(getByText('Project Details')).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText('Skyline Enclave')).toBeTruthy();
+    ['Activities', 'Overview', 'Resources'].forEach((tab) =>
+      expect(getAllByText(tab).length).toBeGreaterThanOrEqual(1)
+    );
+
+    fireEvent.press(getByLabelText('Filter activities'));
+    expect(getByText('Tasks')).toBeTruthy();
+    expect(getByText('Notes')).toBeTruthy();
+  });
 });

@@ -77,6 +77,26 @@ export const deleteContact = async (id: string) => {
     return res.data;
 };
 
+export const getContactGroups = async () => {
+    const res = await api.get("/contact-groups");
+    return res.data;
+};
+
+export const assignContactGroups = async (contactIds: string[], groupIds: string[], action: "add" | "remove" = "add") => {
+    const res = await api.post("/contact-groups/bulk-assign", { contactIds, groupIds, action });
+    return res.data;
+};
+
+export const searchDuplicateContacts = async (query: string) => {
+    const res = await api.get("/contacts/search/duplicates", { params: { q: query } });
+    return res.data;
+};
+
+export const getContactRentalSummary = async (contactId: string) => {
+    const res = await api.get(`/rental/contacts/${encodeURIComponent(contactId)}/summary`);
+    return res.data;
+};
+
 export interface CallerInfo {
     name: string;
     mobile: string;

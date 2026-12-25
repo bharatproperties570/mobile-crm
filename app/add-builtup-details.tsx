@@ -12,6 +12,8 @@ import { getSizeLabel } from "@/utils/format.utils";
 import api from "@/services/api";
 import { uploadPhase11Document } from "@/services/documents.service";
 import { validateUploadAsset } from "@/utils/uploadPolicy";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormSelectorModal, useFormTheme } from "@/components/form/FormPrimitives";
 
 export default function AddBuiltupDetailsScreen() {
     const router = useRouter();
@@ -225,7 +227,6 @@ export default function AddBuiltupDetailsScreen() {
     };
 
     const uploadRowImage = async (index: number, asset: any) => {
-        setBuiltupDetails(prev => {
         const check = validateUploadAsset(asset, { imagesOnly: true });
         if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
             Alert.alert(
@@ -238,6 +239,7 @@ export default function AddBuiltupDetailsScreen() {
         const targetEntityType = type === 'Deal' ? 'Deal' : 'Inventory';
         const existingDocId = builtupDetails[index]?.documentId || null;
 
+        setBuiltupDetails(prev => {
             const updated = [...prev];
             updated[index] = { ...updated[index], uploading: true };
             return updated;
@@ -271,7 +273,8 @@ export default function AddBuiltupDetailsScreen() {
             });
         } catch (error: any) {
             console.error("Upload error:", error);
-            Alert.alert("Upload Failed", error?.message || "Could not upload image.");
+            const message = error?.response?.data?.message || error?.response?.data?.error || error?.message || "Could not upload image.";
+            Alert.alert("Upload Failed", message);
             setBuiltupDetails(prev => {
                 const updated = [...prev];
                 updated[index] = { ...updated[index], uploading: false };
@@ -376,19 +379,20 @@ export default function AddBuiltupDetailsScreen() {
         }
     };
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color="#2563EB" /></View>;
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={handleGoBack} style={styles.backBtn}>
-                    <Ionicons name="arrow-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Add Builtup Details</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveBtn, { color: theme.primary }]}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <FormHeroHeader
+                title="Add Builtup Details"
+                subtitle="Floor & Construction Specs"
+                badgeLabel="BUILTUP"
+                onBack={handleGoBack}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
             <ScrollView contentContainerStyle={styles.content}>
                 {/* Context Box */}
                 <View style={[styles.readOnlyBox, { backgroundColor: theme.border + '30', borderColor: theme.border }]}>
@@ -432,9 +436,9 @@ export default function AddBuiltupDetailsScreen() {
                 {/* Builtup Details Rows */}
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                     <Text style={[styles.label, { color: theme.text, marginBottom: 0 }]}>FLOOR-WISE BUILTUP DETAILS</Text>
-                    <TouchableOpacity onPress={handleAddBuiltupRow} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.primary + '20', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}>
-                        <Ionicons name="add" size={16} color={theme.primary} />
-                        <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '700', marginLeft: 4 }}>Add Row</Text>
+                    <TouchableOpacity onPress={handleAddBuiltupRow} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#2563EB18', borderWidth: 1, borderColor: '#2563EB35', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}>
+                        <Ionicons name="add" size={16} color="#2563EB" />
+                        <Text style={{ color: '#2563EB', fontSize: 12, fontWeight: '700', marginLeft: 4 }}>Add Row</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -473,8 +477,8 @@ export default function AddBuiltupDetailsScreen() {
                                 </View>
                             ) : row.uploading ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                    <ActivityIndicator size="small" color={theme.primary} />
-                                    <Text style={{ marginLeft: 8, color: theme.primary, fontSize: 12 }}>Uploading...</Text>
+                                    <ActivityIndicator size="small" color="#2563EB" />
+                                    <Text style={{ marginLeft: 8, color: '#2563EB', fontSize: 12 }}>Uploading...</Text>
                                 </View>
                             ) : (
                                 <TouchableOpacity onPress={() => pickImage(idx)} style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: theme.textLight, padding: 8, borderRadius: 8 }}>
@@ -524,7 +528,7 @@ export default function AddBuiltupDetailsScreen() {
                                 onChangeText={setCurrentFurnishedItem} 
                                 onSubmitEditing={handleAddFurnishedItem}
                             />
-                            <TouchableOpacity onPress={handleAddFurnishedItem} style={{ backgroundColor: theme.primary, justifyContent: 'center', paddingHorizontal: 15, borderRadius: 12 }}>
+                            <TouchableOpacity onPress={handleAddFurnishedItem} style={{ backgroundColor: '#2563EB', justifyContent: 'center', paddingHorizontal: 15, borderRadius: 12 }}>
                                 <Text style={{ color: '#fff', fontWeight: '700' }}>Add</Text>
                             </TouchableOpacity>
                         </View>
@@ -544,33 +548,23 @@ export default function AddBuiltupDetailsScreen() {
                 <View style={{ height: 40 }} />
             </ScrollView>
 
-            <Modal visible={modalConfig.visible} animationType="slide" transparent>
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>Select Option</Text>
-                            <TouchableOpacity onPress={() => setModalConfig({ ...modalConfig, visible: false })}>
-                                <Ionicons name="close" size={24} color={theme.text} />
-                            </TouchableOpacity>
-                        </View>
-                        <FlatList
-                            data={modalConfig.data}
-                            keyExtractor={(item, idx) => item._id || item.name || idx.toString()}
-                            renderItem={({ item }) => (
-                                <TouchableOpacity
-                                    style={[styles.lookupItem, { borderBottomColor: theme.border }]}
-                                    onPress={() => handleSelect(item)}
-                                >
-                                    <Text style={[styles.lookupText, { color: theme.text }]}>{item.name}</Text>
-                                </TouchableOpacity>
-                            )}
-                            ListEmptyComponent={<Text style={{ textAlign: 'center', padding: 20, color: theme.textLight }}>No options available</Text>}
-                        />
-                    </View>
-                </View>
-            </Modal>
+            <FormSelectorModal
+                visible={modalConfig.visible}
+                onClose={() => setModalConfig({ ...modalConfig, visible: false })}
+                title="Select Option"
+                options={(modalConfig.data || []).map((item: any) => ({
+                    label: item?.name || String(item),
+                    value: item?._id || item?.name || String(item),
+                }))}
+                onSelect={(val) => {
+                    const found = (modalConfig.data || []).find(
+                        (item: any) => String(item?._id || item?.name || item) === String(val)
+                    );
+                    if (found) handleSelect(found);
+                }}
+            />
 
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -581,19 +575,19 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: "800" },
     backBtn: { width: 40 },
     saveBtn: { fontSize: 16, fontWeight: "700" },
-    content: { padding: 20 },
-    section: { marginBottom: 20 },
-    row: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20 },
+    content: { padding: 16 },
+    section: { marginBottom: 18 },
+    row: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 18 },
     col: { flex: 1, marginHorizontal: 5 },
-    label: { fontSize: 10, fontWeight: "800", marginBottom: 8, letterSpacing: 0.5 },
-    readOnlyBox: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 24 },
-    input: { height: 50, borderWidth: 1, borderRadius: 12, paddingHorizontal: 15, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-    divider: { height: 1, backgroundColor: '#e2e8f0', marginVertical: 20 },
-    rowCard: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 15 },
-    modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
+    label: { fontSize: 10, fontWeight: "800", marginBottom: 8, letterSpacing: 0.6 },
+    readOnlyBox: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 20 },
+    input: { height: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    divider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 18 },
+    rowCard: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 14 },
+    modalOverlay: { flex: 1, backgroundColor: "rgba(15,23,42,0.5)", justifyContent: "flex-end" },
     modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "80%" },
-    modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 20 },
+    modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
     modalTitle: { fontSize: 18, fontWeight: "800" },
-    lookupItem: { paddingVertical: 15, borderBottomWidth: 1 },
-    lookupText: { fontSize: 16, fontWeight: "600" },
+    lookupItem: { paddingVertical: 14, borderBottomWidth: 1 },
+    lookupText: { fontSize: 15, fontWeight: "600" },
 });

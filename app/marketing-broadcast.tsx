@@ -9,37 +9,49 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import api from '@/services/api';
 import { getDealById } from '@/services/deals.service';
+import { getMatchingLeads } from '@/services/leads.service';
 import { getCompanyGroups, type CompanyGroup } from '@/services/companyGroups.service';
 import * as Haptics from 'expo-haptics';
+import FormHeroHeader from '@/components/form/FormHeroHeader';
+import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from '@/components/form/FormPrimitives';
 
 export default function MarketingBroadcastScreen() {
     const { dealId } = useLocalSearchParams<{ dealId: string }>();
     const router = useRouter();
-    const { theme } = useTheme();
-    const isDark = theme.background === '#0F172A';
+    const ft = useFormTheme();
+    const isDark = ft.isDark;
 
     const [loading, setLoading] = useState(true);
     const [sending, setSending] = useState(false);
     const [deal, setDeal] = useState<any>(null);
     const [groups, setGroups] = useState<CompanyGroup[]>([]);
+    const [matchedLeads, setMatchedLeads] = useState<any[]>([]);
+    const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
     const [templates, setTemplates] = useState<any[]>([]);
     const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
     const [registry, setRegistry] = useState<any>({});
     const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
-    const [channels, setChannels] = useState({ whatsapp: true, email: false });
+    const [channels, setChannels] = useState({ whatsapp: true, email: false, sms: false });
 
     useEffect(() => {
         const fetchData = async () => {
             try {
-                const [dealRes, groupsRes, templatesRes, registryRes] = await Promise.all([
+                const [dealRes, groupsRes, templatesRes, registryRes, leadsRes] = await Promise.all([
                     getDealById(dealId as string),
                     getCompanyGroups(),
                     api.get('/marketing/whatsapp/templates'),
-                    api.get('/marketing/whatsapp/variable-registry').catch(() => ({ data: { data: { "1": "customer_name", "2": "property_list_default" } } }))
+                    api.get('/marketing/whatsapp/variable-registry').catch(() => ({ data: { data: { "1": "customer_name", "2": "property_list_default" } } })),
+                    getMatchingLeads(dealId as string).catch(() => ({ data: [] })),
                 ]);
                 
                 setDeal(dealRes.data.data || dealRes.data || dealRes);
                 setGroups(groupsRes.data.data || []);
+                const leadsList = Array.isArray(leadsRes?.matchingLeads)
+                    ? leadsRes.matchingLeads
+                    : Array.isArray(leadsRes?.data)
+                    ? leadsRes.data
+                    : (Array.isArray(leadsRes) ? leadsRes : []);
+                setMatchedLeads(leadsList);
                 
                 const approved = (templatesRes.data.templates || []).filter((t: any) => t.status === 'APPROVED');
                 setTemplates(approved);
@@ -62,8 +74,8 @@ export default function MarketingBroadcastScreen() {
     };
 
     const handleLaunch = async () => {
-        if (selectedGroups.length === 0) {
-            Alert.alert("Target Missing", "Please select at least one broker group.");
+        if (selectedGroups.length === 0 && selectedLeadIds.length === 0) {
+            Alert.alert("Target Missing", "Please select at least one broker group or matched lead.");
             return;
         }
 
@@ -72,7 +84,7 @@ export default function MarketingBroadcastScreen() {
             .map(([key]) => key);
 
         if (selectedChannels.length === 0) {
-            Alert.alert("Channel Missing", "Please select at least one channel (WhatsApp/Email).");
+            Alert.alert("Channel Missing", "Please select at least one channel (WhatsApp/Email/SMS).");
             return;
         }
 
@@ -88,6 +100,7 @@ export default function MarketingBroadcastScreen() {
             const res = await api.post('/marketing/broadcast/bna', {
                 dealId,
                 groupIds: selectedGroups,
+                leadIds: selectedLeadIds,
                 channels: selectedChannels,
                 templateId: selectedTemplate?.name,
                 language: selectedTemplate?.language
@@ -107,118 +120,169 @@ export default function MarketingBroadcastScreen() {
         }
     };
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: ft.pageBg }]}><ActivityIndicator size="large" color={ft.accentBlue} /></View>;
 
     const meta = deal?.broadcastMetadata;
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            {/* Header */}
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/deals')} style={styles.backBtn}>
-                    <Ionicons name="chevron-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Broadcast Deal</Text>
-                <View style={{ width: 40 }} />
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Broadcast Deal"
+                subtitle={meta?.title || deal?.unitNo || "Broker Network Distribution"}
+                badgeLabel="BNA"
+                onBack={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/deals')}
+            />
 
-            <ScrollView contentContainerStyle={styles.scroll}>
+            <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: 110 }]}>
                 {/* Deal Summary Card */}
-                <View style={[styles.dealCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <Text style={[styles.dealTitle, { color: theme.text }]}>{meta?.title || deal?.unitNo}</Text>
-                    <Text style={[styles.dealPrice, { color: theme.primary }]}>{meta?.price || 'Price TBA'}</Text>
+                <FormCard>
+                    <Text style={[styles.dealTitle, { color: ft.primaryText }]}>{meta?.title || deal?.unitNo}</Text>
+                    <Text style={[styles.dealPrice, { color: ft.accentBlue }]}>{meta?.price || 'Price TBA'}</Text>
                     <View style={styles.locRow}>
-                        <Ionicons name="location" size={14} color={theme.textLight} />
-                        <Text style={[styles.locText, { color: theme.textLight }]}>{meta?.location}</Text>
+                        <Ionicons name="location" size={14} color={ft.mutedText} />
+                        <Text style={[styles.locText, { color: ft.mutedText }]}>{meta?.location}</Text>
                     </View>
-                </View>
+                </FormCard>
 
                 {/* Group Selector */}
-                <View style={styles.section}>
-                    <Text style={[styles.sectionTitle, { color: theme.textLight }]}>SELECT BROKER GROUPS</Text>
+                <FormCard>
+                    <FormSectionHeader title="Select Broker Groups" icon="people-outline" color="#2563EB" />
                     {groups.length === 0 ? (
-                        <Text style={{ color: theme.textLight, fontStyle: 'italic' }}>No groups found. Create one in Companies tab.</Text>
+                        <Text style={{ color: ft.mutedText, fontStyle: 'italic' }}>No groups found. Create one in Companies tab.</Text>
                     ) : (
                         <View style={styles.groupsContainer}>
-                            {groups.map(group => (
-                                <TouchableOpacity 
-                                    key={group._id}
-                                    style={[
-                                        styles.groupBtn, 
-                                        { backgroundColor: selectedGroups.includes(group._id) ? theme.primary : (isDark ? 'rgba(255,255,255,0.05)' : '#f8fafc') },
-                                        { borderColor: selectedGroups.includes(group._id) ? theme.primary : theme.border }
-                                    ]}
-                                    onPress={() => toggleGroup(group._id)}
-                                >
-                                    <Ionicons 
-                                        name={selectedGroups.includes(group._id) ? "checkbox" : "square-outline"} 
-                                        size={20} 
-                                        color={selectedGroups.includes(group._id) ? "#fff" : theme.textLight} 
-                                    />
-                                    <Text style={[styles.groupName, { color: selectedGroups.includes(group._id) ? "#fff" : theme.text }]}>{group.name}</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {groups.map(group => {
+                                const selected = selectedGroups.includes(group._id);
+                                return (
+                                    <TouchableOpacity 
+                                        key={group._id}
+                                        style={[
+                                            styles.groupBtn, 
+                                            {
+                                                backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg,
+                                                borderColor: selected ? ft.accentBlueSolid : ft.cardBorder,
+                                            }
+                                        ]}
+                                        onPress={() => toggleGroup(group._id)}
+                                    >
+                                        <Ionicons 
+                                            name={selected ? "checkbox" : "square-outline"} 
+                                            size={20} 
+                                            color={selected ? "#fff" : ft.mutedText} 
+                                        />
+                                        <Text style={[styles.groupName, { color: selected ? "#fff" : ft.primaryText }]}>{group.name}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     )}
-                </View>
+                </FormCard>
+
+                {/* Matched Leads Selector */}
+                {matchedLeads.length > 0 && (
+                    <FormCard>
+                        <FormSectionHeader title={`Matched Leads (${matchedLeads.length})`} icon="sparkles-outline" color="#10B981" />
+                        <View style={styles.groupsContainer}>
+                            {matchedLeads.slice(0, 12).map((m: any, idx: number) => {
+                                const l = m.lead || m;
+                                const lId = String(l._id || idx);
+                                const selected = selectedLeadIds.includes(lId);
+                                const lName = [l.firstName, l.lastName].filter(Boolean).join(' ') || l.name || 'Prospect';
+                                return (
+                                    <TouchableOpacity
+                                        key={lId}
+                                        style={[
+                                            styles.groupBtn,
+                                            {
+                                                backgroundColor: selected ? '#10B981' : ft.subBoxBg,
+                                                borderColor: selected ? '#10B981' : ft.cardBorder,
+                                            }
+                                        ]}
+                                        onPress={() => setSelectedLeadIds(prev => prev.includes(lId) ? prev.filter(x => x !== lId) : [...prev, lId])}
+                                    >
+                                        <Ionicons name={selected ? "checkbox" : "square-outline"} size={20} color={selected ? "#fff" : ft.mutedText} />
+                                        <Text style={[styles.groupName, { color: selected ? "#fff" : ft.primaryText }]}>{lName}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </FormCard>
+                )}
 
                 {/* Channel Selector */}
-                <View style={styles.section}>
-                    <Text style={[styles.sectionTitle, { color: theme.textLight }]}>DISTRIBUTION CHANNELS</Text>
-                    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                <FormCard>
+                    <FormSectionHeader title="Distribution Channels" icon="megaphone-outline" color="#7C3AED" />
+                    <View style={[styles.card, { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder }]}>
                         <View style={styles.channelRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                                 <Ionicons name="logo-whatsapp" size={24} color="#128C7E" />
-                                <Text style={[styles.channelLabel, { color: theme.text }]}>WhatsApp Business</Text>
+                                <Text style={[styles.channelLabel, { color: ft.primaryText }]}>WhatsApp Business</Text>
                             </View>
                             <Switch 
                                 value={channels.whatsapp} 
                                 onValueChange={(val) => setChannels({ ...channels, whatsapp: val })}
-                                trackColor={{ false: "#767577", true: theme.primary }}
+                                trackColor={{ false: "#767577", true: ft.accentBlueSolid }}
                             />
                         </View>
-                        <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                        <View style={[styles.divider, { backgroundColor: ft.cardBorder }]} />
                         <View style={styles.channelRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                                 <Ionicons name="mail" size={24} color="#EF4444" />
-                                <Text style={[styles.channelLabel, { color: theme.text }]}>Professional Email</Text>
+                                <Text style={[styles.channelLabel, { color: ft.primaryText }]}>Professional Email</Text>
                             </View>
                             <Switch 
                                 value={channels.email} 
                                 onValueChange={(val) => setChannels({ ...channels, email: val })}
-                                trackColor={{ false: "#767577", true: theme.primary }}
+                                trackColor={{ false: "#767577", true: ft.accentBlueSolid }}
+                            />
+                        </View>
+                        <View style={[styles.divider, { backgroundColor: ft.cardBorder }]} />
+                        <View style={styles.channelRow}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                                <Ionicons name="chatbubble-ellipses" size={24} color="#F59E0B" />
+                                <Text style={[styles.channelLabel, { color: ft.primaryText }]}>SMS (DLT)</Text>
+                            </View>
+                            <Switch 
+                                value={channels.sms} 
+                                onValueChange={(val) => setChannels({ ...channels, sms: val })}
+                                trackColor={{ false: "#767577", true: ft.accentBlueSolid }}
                             />
                         </View>
                     </View>
-                </View>
+                </FormCard>
 
                 {/* Template Selection */}
                 {channels.whatsapp && templates.length > 0 && (
-                    <View style={styles.section}>
-                        <Text style={[styles.sectionTitle, { color: theme.textLight }]}>WHATSAPP TEMPLATE</Text>
+                    <FormCard>
+                        <FormSectionHeader title="WhatsApp Template" icon="chatbubbles-outline" color="#22C55E" />
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.templatesScroll}>
-                            {templates.map(t => (
-                                <TouchableOpacity 
-                                    key={t.id || t.name}
-                                    style={[
-                                        styles.templateTab,
-                                        { backgroundColor: (selectedTemplate?.id || selectedTemplate?.name) === (t.id || t.name) ? theme.primary : (isDark ? 'rgba(255,255,255,0.05)' : '#fff') },
-                                        { borderColor: (selectedTemplate?.id || selectedTemplate?.name) === (t.id || t.name) ? theme.primary : theme.border }
-                                    ]}
-                                    onPress={() => setSelectedTemplate(t)}
-                                >
-                                    <Text style={[styles.templateTabText, { color: (selectedTemplate?.id || selectedTemplate?.name) === (t.id || t.name) ? '#fff' : theme.text }]}>
-                                        {t.name.replace(/_/g, ' ')}
-                                    </Text>
-                                </TouchableOpacity>
-                            ))}
+                            {templates.map(t => {
+                                const selected = (selectedTemplate?.id || selectedTemplate?.name) === (t.id || t.name);
+                                return (
+                                    <TouchableOpacity 
+                                        key={t.id || t.name}
+                                        style={[
+                                            styles.templateTab,
+                                            {
+                                                backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg,
+                                                borderColor: selected ? ft.accentBlueSolid : ft.cardBorder,
+                                            }
+                                        ]}
+                                        onPress={() => setSelectedTemplate(t)}
+                                    >
+                                        <Text style={[styles.templateTabText, { color: selected ? '#fff' : ft.primaryText }]}>
+                                            {t.name.replace(/_/g, ' ')}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </ScrollView>
-                    </View>
+                    </FormCard>
                 )}
 
                 {/* Message Preview */}
-                <View style={styles.section}>
-                    <Text style={[styles.sectionTitle, { color: theme.textLight }]}>LIVE PREVIEW</Text>
+                <FormCard>
+                    <FormSectionHeader title="Live Preview" icon="eye-outline" color="#0EA5E9" />
                     <View style={[styles.previewBox, { backgroundColor: isDark ? '#1E293B' : '#DCF8C6', borderLeftWidth: 4, borderLeftColor: '#25D366' }]}>
                         <Text style={[styles.previewText, { color: isDark ? '#CBD5E1' : '#075E54' }]}>
                             {selectedTemplate ? (
@@ -256,26 +320,17 @@ export default function MarketingBroadcastScreen() {
                             </View>
                         )}
                     </View>
-                </View>
+                </FormCard>
             </ScrollView>
 
-            <View style={[styles.footer, { borderTopColor: theme.border }]}>
-                <TouchableOpacity 
-                    style={[styles.launchBtn, { backgroundColor: theme.primary }]}
-                    onPress={handleLaunch}
-                    disabled={sending}
-                >
-                    {sending ? (
-                        <ActivityIndicator color="#fff" />
-                    ) : (
-                        <>
-                            <Ionicons name="rocket" size={20} color="#fff" />
-                            <Text style={styles.launchBtnText}>Launch Broadcast</Text>
-                        </>
-                    )}
-                </TouchableOpacity>
-            </View>
-        </SafeAreaView>
+            <FormStickyFooter
+                primaryLabel="Launch Broadcast"
+                onPrimaryPress={handleLaunch}
+                primaryLoading={sending}
+                primaryDisabled={sending}
+                primaryIcon="rocket"
+            />
+        </View>
     );
 }
 

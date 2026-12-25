@@ -7,6 +7,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
 
 export default function ManageTagsScreen() {
     const { id } = useLocalSearchParams<{ id: string }>();
@@ -81,23 +82,26 @@ export default function ManageTagsScreen() {
 
     if (loading) {
         return (
-            <View style={styles.center}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <ActivityIndicator size="large" color="#2563EB" />
             </View>
         );
     }
 
+    const accentBlue = theme.background === '#121212' || theme.background === '#0F172A' ? '#60A5FA' : '#2563EB';
+
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Manage Tags</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveBtn, { color: theme.primary }]}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <FormHeroHeader
+                title="Manage Tags"
+                subtitle="Inventory Labels & Filters"
+                badgeLabel="TAGS"
+                onBack={() => router.back()}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <View style={styles.content}>
                 <View style={[styles.inputContainer, { borderColor: theme.border, backgroundColor: theme.card }]}>
@@ -109,7 +113,7 @@ export default function ManageTagsScreen() {
                         onChangeText={setNewTag}
                         onSubmitEditing={handleAddTag}
                     />
-                    <TouchableOpacity onPress={handleAddTag} style={[styles.addBtn, { backgroundColor: theme.primary }]}>
+                    <TouchableOpacity onPress={handleAddTag} style={[styles.addBtn, { backgroundColor: "#0B1E3D" }]}>
                         <Ionicons name="add" size={24} color="#fff" />
                     </TouchableOpacity>
                 </View>
@@ -121,10 +125,10 @@ export default function ManageTagsScreen() {
                             <Text style={[styles.emptyText, { color: theme.textLight }]}>No tags added yet.</Text>
                         ) : (
                             tags.map(tag => (
-                                <View key={tag} style={[styles.tagChip, { backgroundColor: theme.primary + '15', borderColor: theme.primary + '30' }]}>
-                                    <Text style={[styles.tagText, { color: theme.primary }]}>{tag}</Text>
+                                <View key={tag} style={[styles.tagChip, { backgroundColor: '#2563EB18', borderColor: '#2563EB35' }]}>
+                                    <Text style={[styles.tagText, { color: accentBlue }]}>{tag}</Text>
                                     <TouchableOpacity onPress={() => handleRemoveTag(tag)} style={styles.removeTag}>
-                                        <Ionicons name="close-circle" size={18} color={theme.primary} />
+                                        <Ionicons name="close-circle" size={18} color={accentBlue} />
                                     </TouchableOpacity>
                                 </View>
                             ))
@@ -132,7 +136,7 @@ export default function ManageTagsScreen() {
                     </ScrollView>
                 </View>
             </View>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -143,14 +147,14 @@ const styles = StyleSheet.create({
     backBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
     headerTitle: { fontSize: 18, fontWeight: '800' },
     saveBtn: { fontSize: 16, fontWeight: '800' },
-    content: { padding: 20 },
-    inputContainer: { flexDirection: 'row', alignItems: 'center', borderRadius: 16, borderWidth: 1, paddingLeft: 15, overflow: 'hidden', marginBottom: 30 },
-    input: { flex: 1, height: 50, fontSize: 15, fontWeight: '600' },
-    addBtn: { width: 50, height: 50, alignItems: 'center', justifyContent: 'center' },
+    content: { padding: 16 },
+    inputContainer: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, borderWidth: 1, paddingLeft: 14, overflow: 'hidden', marginBottom: 22 },
+    input: { flex: 1, height: 48, fontSize: 15, fontWeight: '600' },
+    addBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
     tagsContainer: { flex: 1 },
-    sectionLabel: { fontSize: 11, fontWeight: '800', marginBottom: 15, letterSpacing: 1 },
+    sectionLabel: { fontSize: 11, fontWeight: '800', marginBottom: 12, letterSpacing: 1 },
     tagsInner: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-    tagChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, borderWidth: 1 },
+    tagChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, borderWidth: 1 },
     tagText: { fontSize: 14, fontWeight: '700' },
     removeTag: { marginLeft: 8 },
     emptyText: { fontSize: 14, fontStyle: 'italic', marginTop: 10 },
