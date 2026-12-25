@@ -97,12 +97,13 @@ function extractLookupLabel(value: any): string {
         return value.map((item) => extractLookupLabel(item)).filter(Boolean).join(", ");
     }
     if (typeof value === "object") {
-        return String(
+        const raw = String(
             value.lookup_value || value.fullName || value.name || value.label || value.text || value.title || ""
         ).trim();
+        return /^[a-f0-9]{24}$/i.test(raw) ? "" : raw;
     }
     const clean = String(value).trim();
-    if (!clean || clean === "undefined" || clean === "null" || clean === "—") return "";
+    if (!clean || clean === "undefined" || clean === "null" || clean === "—" || /^[a-f0-9]{24}$/i.test(clean)) return "";
     return clean;
 }
 
