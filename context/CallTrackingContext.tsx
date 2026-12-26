@@ -6,10 +6,16 @@ import { safeApiCall, extractList } from "@/services/api.helpers";
 import { lookupCallerInfo, CallerInfo } from "@/services/contacts.service";
 import CallBanner from "@/components/CallBanner";
 
+export interface ActiveCallBannerInfo extends CallerInfo {
+    direction?: 'Incoming Call' | 'Outgoing Call';
+    isIncoming?: boolean;
+    autoDial?: boolean;
+}
+
 interface CallTrackingContextType {
     trackCall: (mobile: string, entityId: string, entityType: string, entityName: string) => void;
     simulateIncomingCall: (mobile: string) => void;
-    activeBanner: CallerInfo | null;
+    activeBanner: ActiveCallBannerInfo | null;
     closeBanner: () => void;
     initiateDial: (mobile: string) => void;
 }
@@ -18,7 +24,8 @@ const CallTrackingContext = createContext<CallTrackingContextType | undefined>(u
 
 export function CallTrackingProvider({ children }: { children: React.ReactNode }) {
     const router = useRouter();
-    const [activeBanner, setActiveBanner] = useState<CallerInfo | null>(null);
+    const [activeBanner, setActiveBanner] = useState<ActiveCallBannerInfo | null>(null);
+    const lookupAbortRef = useRef<AbortController | null>(null);
     const lastCallRef = useRef<{
         mobile: string;
         entityId: string;
@@ -56,41 +63,71 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
             entityId?: string;
             entityType?: string;
             entityName?: string;
-            direction?: string;
+            direction?: 'Incoming Call' | 'Outgoing Call';
             startTime?: number;
         }
     ) => {
-        let info = await lookupCallerInfo(mobile);
-        
+        if (lookupAbortRef.current) {
+            lookupAbortRef.current.abort();
+        }
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        lookupAbortRef.current = controller;
+
+        let info = await lookupCallerInfo(mobile, controller?.signal);
+        if (controller?.signal.aborted) return;
+
+        const isIncomingCall = !overrideCall || overrideCall.direction === 'Incoming Call';
+
         if (!info) {
-            // Fallback for unidentified numbers or testing
+            const hasExplicitTarget = Boolean(overrideCall?.entityId && overrideCall?.entityType);
             info = {
-                name: "Unidentified Caller",
-                mobile: mobile,
-                type: 'Anonymous',
-                entityId: 'anonymous',
-                intent: 'Incoming Inquiry',
-                status: 'Potential Lead',
-                contexts: {}
+                name: overrideCall?.entityName || "Unknown Caller",
+                mobile,
+                type: (hasExplicitTarget ? (overrideCall?.entityType as any) : 'Anonymous'),
+                entityId: overrideCall?.entityId || '',
+                isMatched: hasExplicitTarget,
+                intent: isIncomingCall ? 'Incoming Inquiry' : 'Outgoing Follow-up',
+                status: hasExplicitTarget ? 'Active' : 'Unsaved Number',
+                contexts: {},
             };
         }
 
-        // Check for pending activities for this entity to show in banner
-        if (info.entityId !== 'anonymous') {
-            const activityRes = await safeApiCall(() => getActivities({
-                entityId: info!.entityId,
-                status: 'Pending',
-                limit: '1'
-            }));
-            const pending = extractList(activityRes.data);
-            if (pending.length > 0) {
-                (info as any).activity = `Next: ${pending[0].title || pending[0].type}`;
+        // Attach pending Call activity briefing when entity is matched and not already present
+        if (info.entityId && !info.contexts?.Activity) {
+            try {
+                const activityRes = await safeApiCall(() => getActivities({
+                    entityId: info!.entityId,
+                    status: 'Pending',
+                    limit: '1'
+                }));
+                if (controller?.signal.aborted) return;
+                const pending = extractList(activityRes.data);
+                if (pending.length > 0) {
+                    info.pendingActivityId = info.pendingActivityId || pending[0]._id;
+                    info.contexts = {
+                        ...info.contexts,
+                        Activity: {
+                            name: pending[0].subject || pending[0].title || pending[0].type,
+                            entityId: pending[0]._id,
+                            intent: pending[0].type || 'Call',
+                            status: pending[0].status || 'Pending',
+                            subCategory: pending[0].dueDate ? new Date(pending[0].dueDate).toLocaleDateString('en-IN') : undefined,
+                            projectName: pending[0].description || pending[0].subject,
+                        },
+                    };
+                }
+            } catch {
+                // Best-effort briefing enrichment
             }
-        } else {
-            (info as any).activity = "New Prospect Detection";
         }
-        
-        setActiveBanner(info);
+
+        const bannerPayload: ActiveCallBannerInfo = {
+            ...info,
+            direction: overrideCall?.direction || 'Incoming Call',
+            isIncoming: isIncomingCall,
+            autoDial: false,
+        };
+        setActiveBanner(bannerPayload);
 
         // Preserve explicit Outgoing Call context if lookup completes after dial starts
         const activeCall = lastCallRef.current;
