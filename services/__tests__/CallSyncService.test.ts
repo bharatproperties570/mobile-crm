@@ -1,7 +1,9 @@
 import { PermissionsAndroid, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import api from '../api';
 import CallSyncService, {
+  CALL_SYNC_PERMISSION_PROMPTED_KEY,
   LEGACY_GLOBAL_CALL_SYNC_KEY,
   buildCallSyncCursorKey,
 } from '../CallSyncService';
@@ -50,6 +52,7 @@ describe('CallSyncService Telephony Reliability, Account Isolation & In-Flight S
     jest.clearAllMocks();
     mockLoad.mockReset();
     (Platform as any).OS = 'android';
+    jest.spyOn(PermissionsAndroid, 'check').mockResolvedValue(false);
     jest.spyOn(PermissionsAndroid, 'requestMultiple').mockResolvedValue({
       'android.permission.READ_CALL_LOG': PermissionsAndroid.RESULTS.GRANTED,
       'android.permission.READ_PHONE_STATE': PermissionsAndroid.RESULTS.GRANTED,
@@ -60,6 +63,7 @@ describe('CallSyncService Telephony Reliability, Account Isolation & In-Flight S
     await SecureStore.deleteItemAsync('authToken');
     await SecureStore.deleteItemAsync('refreshToken');
     await SecureStore.deleteItemAsync('userData');
+    await AsyncStorage.removeItem(CALL_SYNC_PERMISSION_PROMPTED_KEY);
     await SecureStore.deleteItemAsync(LEGACY_GLOBAL_CALL_SYNC_KEY);
     await SecureStore.deleteItemAsync(buildCallSyncCursorKey('user-a'));
     await SecureStore.deleteItemAsync(buildCallSyncCursorKey('user-b'));
@@ -415,5 +419,26 @@ describe('CallSyncService Telephony Reliability, Account Isolation & In-Flight S
     expect(refreshedRes.success).toBe(true);
     expect(refreshedRes.count).toBe(1);
     expect(await SecureStore.getItemAsync(buildCallSyncCursorKey('user-a'))).toBe('6100');
+  });
+
+  it('skips repeated Android permission prompts after decline while honoring already-granted permissions', async () => {
+    const checkSpy = jest.spyOn(PermissionsAndroid, 'check').mockResolvedValue(false);
+    const reqMultipleSpy = jest.spyOn(PermissionsAndroid, 'requestMultiple').mockResolvedValueOnce({
+      'android.permission.READ_CALL_LOG': PermissionsAndroid.RESULTS.DENIED,
+      'android.permission.READ_PHONE_STATE': PermissionsAndroid.RESULTS.DENIED,
+    } as any);
+
+    // First automatic check prompts once and records dismissal
+    expect(await CallSyncService.requestPermissions(false)).toBe(false);
+    expect(reqMultipleSpy).toHaveBeenCalledTimes(1);
+
+    // Second automatic check must NOT re-prompt
+    expect(await CallSyncService.requestPermissions(false)).toBe(false);
+    expect(reqMultipleSpy).toHaveBeenCalledTimes(1);
+
+    // When OS permissions are already granted, returns true without requesting again
+    checkSpy.mockResolvedValue(true);
+    expect(await CallSyncService.requestPermissions(false)).toBe(true);
+    expect(reqMultipleSpy).toHaveBeenCalledTimes(1);
   });
 });

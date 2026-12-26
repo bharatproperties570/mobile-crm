@@ -1,9 +1,11 @@
 import { PermissionsAndroid, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from './api';
 import { storage } from './storage';
 
 export const LEGACY_GLOBAL_CALL_SYNC_KEY = 'last_call_sync_ts';
 export const CALL_SYNC_CURSOR_PREFIX = 'last_call_sync_ts_u_';
+export const CALL_SYNC_PERMISSION_PROMPTED_KEY = '@call_sync_permission_prompted';
 
 let CallLog: any = null;
 const loadCallLogModule = () => {
@@ -371,21 +373,50 @@ class CallSyncService {
     }
 
     /**
-     * Request necessary permissions for call log access on Android.
+     * Request necessary permissions for call log access on Android without
+     * repeatedly prompting during background syncs if the user declined.
      */
-    public async requestPermissions(): Promise<boolean> {
+    public async requestPermissions(forcePrompt = false): Promise<boolean> {
         if (Platform.OS !== 'android') return false;
 
         try {
+            if (typeof PermissionsAndroid.check === 'function') {
+                try {
+                    const [hasCallLog, hasPhoneState] = await Promise.all([
+                        PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG),
+                        PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE),
+                    ]);
+                    if (hasCallLog && hasPhoneState) {
+                        return true;
+                    }
+                } catch {
+                    // Fall through to prompted-guard + requestMultiple when native module is unmocked in tests
+                }
+            }
+
+            if (!forcePrompt) {
+                const alreadyDeclined = await AsyncStorage.getItem(CALL_SYNC_PERMISSION_PROMPTED_KEY).catch(() => null);
+                if (alreadyDeclined === 'true') {
+                    return false;
+                }
+            }
+
             const granted = await PermissionsAndroid.requestMultiple([
                 PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
                 PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
             ]);
 
-            return (
+            const isGranted =
                 granted['android.permission.READ_CALL_LOG'] === PermissionsAndroid.RESULTS.GRANTED &&
-                granted['android.permission.READ_PHONE_STATE'] === PermissionsAndroid.RESULTS.GRANTED
-            );
+                granted['android.permission.READ_PHONE_STATE'] === PermissionsAndroid.RESULTS.GRANTED;
+
+            if (isGranted) {
+                await AsyncStorage.removeItem(CALL_SYNC_PERMISSION_PROMPTED_KEY).catch(() => {});
+                return true;
+            }
+
+            await AsyncStorage.setItem(CALL_SYNC_PERMISSION_PROMPTED_KEY, 'true').catch(() => {});
+            return false;
         } catch (err) {
             console.error('[CallSync] Permission error:', err);
             return false;
