@@ -168,12 +168,25 @@ describe('LeadsScreen Lead-Style UI & Full Field Preservation', () => {
     expect(queryByText('Fresh')).toBeNull();
     expect(queryByText('Hot')).toBeNull();
 
-    // Live backend counts & percentages in arrow stage tabs
-    expect(getByText('100%')).toBeTruthy();
-    expect(getByText('8')).toBeTruthy();
-    expect(getByText('33%')).toBeTruthy();
-    expect(getByText('6')).toBeTruthy();
-    expect(getByText('25%')).toBeTruthy();
+    // Live backend counts & percentages in JourneyIntel-style arrow stage tabs (no "All" box)
+    expect(queryByText('All')).toBeNull();
+    expect(queryByText('100%')).toBeNull();
+    expect(getByText('8 · 33%')).toBeTruthy();
+    expect(getByText('6 · 25%')).toBeTruthy();
+
+    // Tapping a stage filters by that stage; tapping the same active stage again resets back to all leads
+    fireEvent.press(getByText('Incoming'));
+    await waitFor(() => {
+      const lastCall = (getLeads as jest.Mock).mock.calls.at(-1)?.[0];
+      expect(lastCall).toMatchObject({ status: 'incoming' });
+    });
+
+    fireEvent.press(getByText('Incoming'));
+    await waitFor(() => {
+      const lastCall = (getLeads as jest.Mock).mock.calls.at(-1)?.[0];
+      expect(lastCall?.status).toBeUndefined();
+      expect(lastCall?.stage).toBeUndefined();
+    });
 
     // Preserved LeadCard fields
     expect(getByText('88')).toBeTruthy();

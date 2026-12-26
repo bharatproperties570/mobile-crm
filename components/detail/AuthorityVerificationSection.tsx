@@ -151,8 +151,12 @@ export const AuthorityVerificationSection: React.FC<AuthorityVerificationSection
 
     const [activeRun, setActiveRun] = useState<any>(null);
     const [runItem, setRunItem] = useState<any>(null);
+    const [quotaCooldownSecs, setQuotaCooldownSecs] = useState(0);
+    const [quotaAutoRetry, setQuotaAutoRetry] = useState(false);
     const [selectedFields, setSelectedFields] = useState<Record<string, boolean>>({});
     const [showHistoryModal, setShowHistoryModal] = useState(false);
+
+    const handleRunVerificationRef = useRef<((linkOverride?: Partial<typeof linkData>) => Promise<void>) | null>(null);
 
     const inventoryRef = useRef(inventory);
     inventoryRef.current = inventory;
@@ -227,8 +231,66 @@ export const AuthorityVerificationSection: React.FC<AuthorityVerificationSection
     }, [inventoryId, selectedAuthority]);
 
     useEffect(() => {
+        setQuotaAutoRetry(false);
+        setQuotaCooldownSecs(0);
         loadData();
     }, [loadData]);
+
+    useEffect(() => {
+        const isQuotaBlocked =
+            runItem?.status === 'FAILED' &&
+            (runItem?.errorDetails?.code === 'PORTAL_AUTHORITY_QUOTA_BLOCKED' ||
+                /request quota or interval/i.test(String(runItem?.errorMessage || '')));
+        if (!isQuotaBlocked) {
+            setQuotaCooldownSecs(0);
+            setQuotaAutoRetry(false);
+            return;
+        }
+        const details = runItem.errorDetails?.details || {};
+        const computeRemaining = () => {
+            if (details.nextAllowedAt) {
+                const diff = Math.ceil((new Date(details.nextAllowedAt).getTime() - Date.now()) / 1000);
+                if (Number.isFinite(diff)) return Math.max(0, diff);
+            }
+            if (Number.isFinite(Number(details.retryAfterMs)) && Number(details.retryAfterMs) > 0) {
+                return Math.max(0, Math.ceil(Number(details.retryAfterMs) / 1000));
+            }
+            return 60;
+        };
+
+        const initial = computeRemaining();
+        setQuotaCooldownSecs(initial);
+        if (initial <= 0) return;
+
+        const timer = setInterval(() => {
+            setQuotaCooldownSecs((prev) => {
+                if (prev <= 1) {
+                    clearInterval(timer);
+                    return 0;
+                }
+                return prev - 1;
+            });
+        }, 1000);
+
+        return () => clearInterval(timer);
+    }, [runItem?._id, runItem?.status, runItem?.errorDetails, runItem?.errorMessage]);
+
+    useEffect(() => {
+        const isQuotaBlocked =
+            runItem?.status === 'FAILED' &&
+            (runItem?.errorDetails?.code === 'PORTAL_AUTHORITY_QUOTA_BLOCKED' ||
+                /request quota or interval/i.test(String(runItem?.errorMessage || '')));
+        if (
+            quotaAutoRetry &&
+            quotaCooldownSecs === 0 &&
+            !isRunningVerification &&
+            isQuotaBlocked &&
+            typeof handleRunVerificationRef.current === 'function'
+        ) {
+            setQuotaAutoRetry(false);
+            handleRunVerificationRef.current();
+        }
+    }, [quotaAutoRetry, quotaCooldownSecs, isRunningVerification, runItem?.status, runItem?.errorDetails, runItem?.errorMessage]);
 
     const liveData = useMemo(
         () => extractLatestLiveVerification(authorityHistoryRaw, inventory),
@@ -306,6 +368,8 @@ export const AuthorityVerificationSection: React.FC<AuthorityVerificationSection
         const effectiveLinkData = linkOverride ? { ...linkData, ...linkOverride } : linkData;
         if (linkOverride) setLinkData(effectiveLinkData);
 
+        setQuotaAutoRetry(false);
+        setQuotaCooldownSecs(0);
         setIsRunningVerification(true);
         try {
             const isLive = verificationMode === 'live';
@@ -387,6 +451,7 @@ export const AuthorityVerificationSection: React.FC<AuthorityVerificationSection
             setIsRunningVerification(false);
         }
     };
+    handleRunVerificationRef.current = handleRunVerification;
 
     const handleSubmitReview = async (decision: 'APPROVE' | 'REJECT') => {
         if (!runItem?._id) return;
@@ -1088,6 +1153,63 @@ export const AuthorityVerificationSection: React.FC<AuthorityVerificationSection
                                         <Text style={[styles.metaLine, { color: theme.textSecondary }]}>
                                             {runItem.errorMessage || `Status: ${runItem.status}`}
                                         </Text>
+                                        {runItem.status === 'FAILED' &&
+                                        (runItem.errorDetails?.code === 'PORTAL_AUTHORITY_QUOTA_BLOCKED' ||
+                                            /request quota or interval/i.test(String(runItem.errorMessage || ''))) &&
+                                        (() => {
+                                            const qDetails = runItem.errorDetails?.details || {};
+                                            const qReason = qDetails.reason || '';
+                                            const isShortCooldown =
+                                                !qReason ||
+                                                qReason === 'MINIMUM_INTERVAL_VIOLATED' ||
+                                                qReason === 'PER_MINUTE_LIMIT_EXCEEDED';
+                                            const canRetryNow = !isRunningVerification && (!isShortCooldown || quotaCooldownSecs === 0);
+                                            return (
+                                                <View style={styles.quotaCooldownBox}>
+                                                    <Text style={[styles.quotaCooldownText, { color: theme.text }]}>
+                                                        {quotaCooldownSecs > 0
+                                                            ? `Cooldown active: retry in ${quotaCooldownSecs}s`
+                                                            : 'Portal cooldown complete — ready to verify'}
+                                                    </Text>
+                                                    <View style={styles.quotaActionRow}>
+                                                        {isShortCooldown && quotaCooldownSecs > 0 ? (
+                                                            <TouchableOpacity
+                                                                onPress={() => setQuotaAutoRetry((prev) => !prev)}
+                                                                style={[
+                                                                    styles.quotaAutoBtn,
+                                                                    quotaAutoRetry && { backgroundColor: '#D97706' },
+                                                                ]}
+                                                            >
+                                                                <Text
+                                                                    style={[
+                                                                        styles.quotaAutoBtnText,
+                                                                        quotaAutoRetry && { color: '#FFFFFF' },
+                                                                    ]}
+                                                                >
+                                                                    {quotaAutoRetry
+                                                                        ? `Auto-Retry Armed (${quotaCooldownSecs}s) · Cancel`
+                                                                        : `Auto-Retry in ${quotaCooldownSecs}s`}
+                                                                </Text>
+                                                            </TouchableOpacity>
+                                                        ) : null}
+                                                        <TouchableOpacity
+                                                            disabled={!canRetryNow}
+                                                            onPress={() => handleRunVerification()}
+                                                            style={[
+                                                                styles.quotaRetryBtn,
+                                                                { backgroundColor: canRetryNow ? '#0284C7' : '#94A3B8' },
+                                                            ]}
+                                                        >
+                                                            <Text style={styles.quotaRetryBtnText}>
+                                                                {quotaCooldownSecs > 0 && isShortCooldown
+                                                                    ? `Wait ${quotaCooldownSecs}s`
+                                                                    : 'Retry Verification'}
+                                                            </Text>
+                                                        </TouchableOpacity>
+                                                    </View>
+                                                </View>
+                                            );
+                                        })()}
                                         {runItem.status === 'AMBIGUOUS' &&
                                         Array.isArray(runItem.ambiguousCandidates) &&
                                         runItem.ambiguousCandidates.length > 0 ? (
@@ -1661,6 +1783,46 @@ const styles = StyleSheet.create({
     ambiguousTitle: {
         fontSize: 12.5,
         fontWeight: '800',
+    },
+    quotaCooldownBox: {
+        marginTop: 8,
+        padding: 10,
+        borderRadius: 10,
+        backgroundColor: 'rgba(217, 119, 6, 0.10)',
+        borderWidth: 1,
+        borderColor: 'rgba(217, 119, 6, 0.25)',
+        gap: 8,
+    },
+    quotaCooldownText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    quotaActionRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+    },
+    quotaAutoBtn: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: '#D97706',
+    },
+    quotaAutoBtnText: {
+        fontSize: 11.5,
+        fontWeight: '800',
+        color: '#D97706',
+    },
+    quotaRetryBtn: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+    },
+    quotaRetryBtnText: {
+        fontSize: 11.5,
+        fontWeight: '800',
+        color: '#FFFFFF',
     },
     candidateCard: {
         flexDirection: 'row',

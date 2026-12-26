@@ -87,7 +87,11 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 setProjectIndex(index);
             }
         } catch (error: any) {
-            if (error?.response?.status === 401) {
+            if (
+                error?.response?.status === 401 ||
+                error?.message === 'SESSION_EXPIRED' ||
+                error?.code === 'SESSION_EXPIRED'
+            ) {
                 console.warn('[ProjectContext] Session expired or unauthorized. Global handler will manage logout.');
             } else {
                 console.error('[ProjectContext] Failed to fetch projects:', error.message || error);

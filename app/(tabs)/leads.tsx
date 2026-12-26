@@ -46,7 +46,6 @@ const STAGE_CONFIG: Record<string, { color: string; icon: any }> = {
 };
 
 const DEFAULT_TABS = [
-    { id: 'all', label: 'All', icon: 'list' },
     { id: 'incoming', label: 'Incoming', icon: 'star' },
     { id: 'prospect', label: 'Prospect', icon: 'people' },
     { id: 'opportunity', label: 'Opportunity', icon: 'trending-up' },
@@ -604,13 +603,10 @@ export default function LeadsScreen() {
     const dynamicTabs = useMemo(() => {
         const statuses = getLookupsByType('Lead Status');
         if (!statuses || statuses.length === 0) return DEFAULT_TABS;
-        
-        const activeTabs = [{ id: 'all', label: 'All' }];
-        statuses.forEach(l => {
-            activeTabs.push({ id: l._id, label: l.lookup_value });
-        });
 
-        return activeTabs;
+        return statuses
+            .filter((l: any) => String(l?.lookup_value || '').trim().toLowerCase() !== 'all')
+            .map((l: any) => ({ id: l._id, label: l.lookup_value }));
     }, [getLookupsByType]);
 
     const terminalIds = useMemo(() => {
@@ -1041,13 +1037,12 @@ export default function LeadsScreen() {
                     const lowerLabel = String(tab.label || "").toLowerCase();
                     const matchedStageCfg =
                         Object.entries(STAGE_CONFIG).find(([k]) => lowerLabel.includes(k.toLowerCase()))?.[1];
-                    const stageAccent =
-                        lowerLabel === "all" ? "#2563EB" : (matchedStageCfg?.color || "#2563EB");
+                    const stageAccent = matchedStageCfg?.color || "#2563EB";
                     const arrowBg = isActive ? stageAccent : "rgba(255, 255, 255, 0.13)";
                     const iconColor = isActive ? "#FFFFFF" : stageAccent;
                     const labelColor = isActive ? "#FFFFFF" : "#E2E8F0";
                     const { count: stageCount, pct: stagePct } = getLiveStageMetrics(tab.label);
-                    const stepHeight = 42 + Math.min(idx, 5) * 2;
+                    const stepHeight = 42 + Math.min(idx, 4) * 2;
                     const halfHeight = stepHeight / 2;
 
                     return (
@@ -1058,7 +1053,7 @@ export default function LeadsScreen() {
                             accessibilityState={{ selected: isActive }}
                             onPress={() => {
                                 Vibration.vibrate(10);
-                                setActiveTab(tab.id);
+                                setActiveTab((prev) => (prev === tab.id ? "all" : tab.id));
                             }}
                             style={[
                                 styles.stageArrowTouchable,
@@ -1087,13 +1082,14 @@ export default function LeadsScreen() {
                                         {
                                             borderTopWidth: halfHeight,
                                             borderBottomWidth: halfHeight,
+                                            borderLeftColor: accents.heroBg,
                                         },
                                     ]}
                                 />
                                 <View style={styles.stageArrowTopLine}>
                                     <Ionicons
                                         name={getStageIcon(tab.label) as any}
-                                        size={11}
+                                        size={12}
                                         color={iconColor}
                                     />
                                     <Text
@@ -1110,26 +1106,15 @@ export default function LeadsScreen() {
                                     </Text>
                                     {isActive && <View style={styles.stageActiveDot} />}
                                 </View>
-                                <View style={styles.stageArrowMetricsLine}>
-                                    <Text
-                                        style={[
-                                            styles.stageArrowCount,
-                                            { color: isActive ? "#FFFFFF" : stageAccent },
-                                        ]}
-                                        numberOfLines={1}
-                                    >
-                                        {stageCount}
-                                    </Text>
-                                    <Text
-                                        style={[
-                                            styles.stageArrowPct,
-                                            { color: isActive ? "rgba(255,255,255,0.85)" : "#94A3B8" },
-                                        ]}
-                                        numberOfLines={1}
-                                    >
-                                        {stagePct}%
-                                    </Text>
-                                </View>
+                                <Text
+                                    style={[
+                                        styles.stageArrowMetric,
+                                        { color: isActive ? "rgba(255, 255, 255, 0.94)" : "#94A3B8" },
+                                    ]}
+                                    numberOfLines={1}
+                                >
+                                    {stageCount} · {stagePct}%
+                                </Text>
                             </View>
                             <View
                                 style={[
@@ -1699,19 +1684,20 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
     },
     heroStageScroll: {
-        paddingHorizontal: 10,
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        gap: 2,
         alignItems: 'center',
     },
     stageArrowTouchable: {
         flexDirection: 'row',
         alignItems: 'center',
-        marginRight: -5,
     },
     stageArrowBody: {
-        paddingLeft: 17,
-        paddingRight: 8,
+        paddingLeft: 14,
+        paddingRight: 4,
         justifyContent: 'center',
-        minWidth: 86,
+        minWidth: 74,
         position: 'relative',
         overflow: 'hidden',
     },
@@ -1722,7 +1708,7 @@ const styles = StyleSheet.create({
         width: 0,
         height: 0,
         borderStyle: 'solid',
-        borderLeftWidth: 10,
+        borderLeftWidth: 8,
         borderLeftColor: '#0B1E3D',
         borderTopColor: 'transparent',
         borderBottomColor: 'transparent',
@@ -1730,25 +1716,16 @@ const styles = StyleSheet.create({
     stageArrowTopLine: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 5,
+        gap: 4,
     },
     stageArrowLabel: {
         fontSize: 11,
     },
-    stageArrowMetricsLine: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 6,
-        marginTop: 1,
-    },
-    stageArrowCount: {
-        fontSize: 11.5,
-        fontWeight: '900',
-    },
-    stageArrowPct: {
+    stageArrowMetric: {
         fontSize: 9.5,
-        fontWeight: '700',
+        fontWeight: '600',
+        marginTop: 1,
+        paddingLeft: 16,
     },
     stageActiveDot: {
         width: 5,
@@ -1761,7 +1738,7 @@ const styles = StyleSheet.create({
         width: 0,
         height: 0,
         borderStyle: 'solid',
-        borderLeftWidth: 10,
+        borderLeftWidth: 8,
         borderTopColor: 'transparent',
         borderBottomColor: 'transparent',
     },

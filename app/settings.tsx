@@ -1,11 +1,20 @@
 import React, { memo, useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator, Platform, Linking } from 'react-native';
 import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
+import { useNotificationsOptional } from "@/context/NotificationContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
+import {
+    getPushNotificationPreference,
+    isNativePushSupported,
+    requestNotificationPermissions,
+    setPushNotificationPreference,
+    syncPushPreferenceToServer,
+    unregisterDeviceForPushNotifications,
+    registerDeviceForPushNotifications,
+} from "@/services/notifications.service";
 import CallerOverlayService, { OverlayStatusSnapshot } from "@/services/CallerOverlayService";
 import {
     authenticateWithBiometrics,
@@ -54,6 +63,7 @@ export default function SettingsScreen() {
             : activePalette.name
     }`;
     const { user, logout, refreshSessionUser } = useAuth();
+    const notificationCtx = useNotificationsOptional();
     const { simulateIncomingCall } = useCallTracking();
     const {
         isConnected,
@@ -68,7 +78,10 @@ export default function SettingsScreen() {
         refreshQueueStats,
         clearConflicts,
     } = useOfflineSync();
-    const [notifications, setNotifications] = useState(true);
+    const [localNotifications, setLocalNotifications] = useState(true);
+    const [localUpdatingPush, setLocalUpdatingPush] = useState(false);
+    const notifications = notificationCtx ? notificationCtx.pushEnabled : localNotifications;
+    const updatingPush = notificationCtx ? notificationCtx.updatingPush : localUpdatingPush;
     const [biometrics, setBiometrics] = useState(false);
     const [biometricCap, setBiometricCap] = useState<BiometricCapability>({
         supported: false,
@@ -100,14 +113,14 @@ export default function SettingsScreen() {
     }, []);
 
     useEffect(() => {
-        AsyncStorage.getItem('@pref_push_notifications')
-            .catch(() => null)
-            .then((notifPref) => {
-                if (notifPref !== null) setNotifications(notifPref === 'true');
-            });
+        if (!notificationCtx) {
+            getPushNotificationPreference()
+                .then((enabled) => setLocalNotifications(enabled))
+                .catch(() => {});
+        }
         loadBiometricState();
         loadOverlayStatus();
-    }, [loadBiometricState, loadOverlayStatus]);
+    }, [notificationCtx, loadBiometricState, loadOverlayStatus]);
 
     const handleToggleCallerOverlay = async (val: boolean) => {
         const res = await CallerOverlayService.setOverlayEnabled(val);
@@ -127,9 +140,60 @@ export default function SettingsScreen() {
         }
     };
 
-    const handleToggleNotifications = (val: boolean) => {
-        setNotifications(val);
-        AsyncStorage.setItem('@pref_push_notifications', String(val)).catch(() => {});
+    const handleToggleNotifications = async (val: boolean) => {
+        let res: { ok: boolean; enabled: boolean; reason?: string; error?: string };
+        if (notificationCtx?.setPushEnabled) {
+            res = await notificationCtx.setPushEnabled(val);
+        } else {
+            setLocalUpdatingPush(true);
+            try {
+                if (val && isNativePushSupported()) {
+                    const granted = await requestNotificationPermissions();
+                    if (!granted) {
+                        setLocalNotifications(false);
+                        await setPushNotificationPreference(false);
+                        res = { ok: false, enabled: false, reason: 'permission_denied' };
+                    } else {
+                        setLocalNotifications(true);
+                        await setPushNotificationPreference(true);
+                        await Promise.allSettled([
+                            syncPushPreferenceToServer(true),
+                            registerDeviceForPushNotifications(),
+                        ]);
+                        res = { ok: true, enabled: true };
+                    }
+                } else {
+                    setLocalNotifications(val);
+                    await setPushNotificationPreference(val);
+                    if (val) {
+                        await syncPushPreferenceToServer(true);
+                    } else {
+                        await Promise.allSettled([
+                            unregisterDeviceForPushNotifications(),
+                            syncPushPreferenceToServer(false),
+                        ]);
+                    }
+                    res = { ok: true, enabled: val };
+                }
+            } catch (err: any) {
+                res = { ok: false, enabled: !val, reason: 'error', error: err?.message };
+            } finally {
+                setLocalUpdatingPush(false);
+            }
+        }
+
+        if (!res.ok && res.reason === 'permission_denied') {
+            Alert.alert(
+                "Notifications Permission Required",
+                "Allow notifications in your device Settings to receive lead and activity alerts.",
+                [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Open Settings", onPress: () => Linking.openSettings?.().catch(() => {}) },
+                ]
+            );
+        } else if (!res.ok && res.error) {
+            Alert.alert("Push Notifications", res.error);
+        }
     };
 
     const handleToggleBiometrics = async (val: boolean) => {
@@ -276,9 +340,23 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="notifications-outline"
                         label="Push Notifications"
-                        sublabel="Critical alerts and lead updates"
+                        sublabel={
+                            updatingPush
+                                ? "Updating push settings..."
+                                : Platform.OS === 'web'
+                                  ? (notifications ? "In-app alerts & sound active (synced to mobile)" : "Push & in-app alert sounds paused")
+                                  : (notifications ? "Device push, reminders & sound active" : "Push alerts & reminders paused")
+                        }
                         color={theme.primary || '#2563EB'}
-                        rightElement={<Switch value={notifications} onValueChange={handleToggleNotifications} trackColor={{ true: theme.primary || '#2563EB', false: theme.borderStrong }} />}
+                        rightElement={
+                            <Switch
+                                value={notifications}
+                                disabled={updatingPush}
+                                onValueChange={handleToggleNotifications}
+                                trackColor={{ true: theme.primary || '#2563EB', false: theme.borderStrong }}
+                                accessibilityLabel="Push Notifications"
+                            />
+                        }
                     />
                     <SettingsItem
                         icon="color-palette-outline"

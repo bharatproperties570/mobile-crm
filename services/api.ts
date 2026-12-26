@@ -14,7 +14,7 @@ import { recordEvent, reportError, sanitizeUrlPath, trackApiMetric } from "./obs
 const MACHINE_IP = "192.168.1.13";
 const BACKEND_PORT = "4000";
 
-const WEB_URL = `http://localhost:${BACKEND_PORT}/api`;
+const WEB_URL = process.env.EXPO_PUBLIC_API_BASE_URL || `http://localhost:${BACKEND_PORT}/api`;
 export const PROD_URL = "https://api.bharatproperties.co/api";
 export const TUNNEL_URL = "https://bharat-properties-crm-v3.loca.lt/api";
 const LAN_URL = `http://${MACHINE_IP}:${BACKEND_PORT}/api`;

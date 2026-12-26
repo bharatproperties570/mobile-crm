@@ -6,7 +6,13 @@ import api from '../services/api';
 import { useAuth } from './AuthContext';
 import {
   addNotificationResponseListener,
+  getStoredPushPreferenceRaw,
+  isNativePushSupported,
   registerDeviceForPushNotifications,
+  requestNotificationPermissions,
+  setPushNotificationPreference,
+  syncPushPreferenceToServer,
+  unregisterDeviceForPushNotifications,
 } from '../services/notifications.service';
 
 interface Notification {
@@ -20,10 +26,20 @@ interface Notification {
   metadata?: any;
 }
 
+export interface SetPushEnabledResult {
+  ok: boolean;
+  enabled: boolean;
+  reason?: 'permission_denied' | 'error';
+  error?: string;
+}
+
 interface NotificationContextType {
   notifications: Notification[];
   unreadCount: number;
   loading: boolean;
+  pushEnabled: boolean;
+  updatingPush: boolean;
+  setPushEnabled: (enabled: boolean) => Promise<SetPushEnabledResult>;
   fetchNotifications: () => Promise<void>;
   markAsRead: (id: string) => Promise<void>;
   markAllAsRead: () => Promise<void>;
@@ -38,13 +54,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
-  const { isAuthenticated } = useAuth();
+  const [pushEnabled, setPushEnabledState] = useState(true);
+  const [updatingPush, setUpdatingPush] = useState(false);
+  const { isAuthenticated, user } = useAuth();
   const router = useRouter();
   const soundRef = useRef<Audio.Sound | null>(null);
   const knownIdsRef = useRef<Set<string>>(new Set());
   const isInitialLoad = useRef(true);
   const appState = useRef(AppState.currentState);
   const pushRegisteredRef = useRef(false);
+  const pushEnabledRef = useRef(true);
+  pushEnabledRef.current = pushEnabled;
   const lastSignatureRef = useRef<string>('');
 
   const loadSound = async () => {
@@ -93,7 +113,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         const currentIds = newNotifs.map(n => n._id);
         const hasNewArrival = currentIds.some(id => !knownIdsRef.current.has(id));
 
-        if (!isInitialLoad.current && hasNewArrival && newCount > 0) {
+        if (!isInitialLoad.current && hasNewArrival && newCount > 0 && pushEnabledRef.current) {
           playNotificationSound();
         }
         
@@ -143,6 +163,62 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, []);
 
   useEffect(() => {
+    let active = true;
+    getStoredPushPreferenceRaw().then((raw) => {
+      if (!active) return;
+      if (raw !== null) {
+        setPushEnabledState(raw === 'true');
+      } else if (typeof user?.notifications?.push === 'boolean') {
+        setPushEnabledState(user.notifications.push);
+      } else {
+        setPushEnabledState(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user?._id, user?.notifications?.push]);
+
+  const setPushEnabled = useCallback(async (enabled: boolean): Promise<SetPushEnabledResult> => {
+    setUpdatingPush(true);
+    try {
+      if (enabled) {
+        if (isNativePushSupported()) {
+          const granted = await requestNotificationPermissions();
+          if (!granted) {
+            setPushEnabledState(false);
+            await setPushNotificationPreference(false);
+            return { ok: false, enabled: false, reason: 'permission_denied' };
+          }
+        }
+        setPushEnabledState(true);
+        await setPushNotificationPreference(true);
+        await Promise.allSettled([
+          isAuthenticated ? syncPushPreferenceToServer(true) : Promise.resolve(true),
+          isAuthenticated ? registerDeviceForPushNotifications() : Promise.resolve(null),
+        ]);
+        if (isAuthenticated && isNativePushSupported()) {
+          pushRegisteredRef.current = true;
+        }
+        return { ok: true, enabled: true };
+      }
+
+      setPushEnabledState(false);
+      pushRegisteredRef.current = false;
+      await setPushNotificationPreference(false);
+      await Promise.allSettled([
+        unregisterDeviceForPushNotifications(),
+        isAuthenticated ? syncPushPreferenceToServer(false) : Promise.resolve(true),
+      ]);
+      return { ok: true, enabled: false };
+    } catch (err: any) {
+      return { ok: false, enabled: pushEnabledRef.current, reason: 'error', error: err?.message || 'Failed to update push notification preference' };
+    } finally {
+      setUpdatingPush(false);
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
     const subscription = AppState.addEventListener('change', nextAppState => {
         if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
             fetchNotifications(true);
@@ -151,9 +227,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     });
 
     if (isAuthenticated) {
-      if (!pushRegisteredRef.current) {
-        pushRegisteredRef.current = true;
-        registerDeviceForPushNotifications().catch(() => {});
+      if (pushEnabled) {
+        if (!pushRegisteredRef.current) {
+          pushRegisteredRef.current = true;
+          registerDeviceForPushNotifications().catch(() => {});
+        }
+      } else {
+        pushRegisteredRef.current = false;
       }
 
       const responseSub = addNotificationResponseListener((data) => {
@@ -209,16 +289,19 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         isInitialLoad.current = true;
         return () => subscription.remove();
     }
-  }, [isAuthenticated, fetchNotifications, router]);
+  }, [isAuthenticated, pushEnabled, fetchNotifications, router]);
 
   const contextValue = useMemo(() => ({
     notifications,
     unreadCount,
     loading,
+    pushEnabled,
+    updatingPush,
+    setPushEnabled,
     fetchNotifications,
     markAsRead,
     markAllAsRead,
-  }), [notifications, unreadCount, loading, fetchNotifications, markAsRead, markAllAsRead]);
+  }), [notifications, unreadCount, loading, pushEnabled, updatingPush, setPushEnabled, fetchNotifications, markAsRead, markAllAsRead]);
 
   return (
     <NotificationContext.Provider value={contextValue}>
@@ -226,6 +309,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     </NotificationContext.Provider>
   );
 };
+
+export const useNotificationsOptional = () => useContext(NotificationContext);
 
 export const useNotifications = () => {
   const context = useContext(NotificationContext);

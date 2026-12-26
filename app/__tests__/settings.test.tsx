@@ -49,6 +49,17 @@ jest.mock('@/context/AuthContext', () => ({
   }),
 }));
 
+const mockSetPushEnabled = jest.fn().mockResolvedValue({ ok: true, enabled: false });
+const mockUseNotificationsOptional = jest.fn(() => ({
+  pushEnabled: true,
+  updatingPush: false,
+  setPushEnabled: mockSetPushEnabled,
+}));
+
+jest.mock('@/context/NotificationContext', () => ({
+  useNotificationsOptional: () => mockUseNotificationsOptional(),
+}));
+
 jest.mock('@/context/CallTrackingContext', () => ({
   useCallTracking: () => ({
     simulateIncomingCall: jest.fn(),
@@ -239,5 +250,30 @@ describe('SettingsScreen — Permission Refresh & Conflict Clearing (M16-R2.6)',
 
     expect(mockAuthWithBiometrics).toHaveBeenCalledWith('Verify Fingerprint to enable Biometric Lock');
     expect(mockSetBiometricPref).toHaveBeenCalledWith(true);
+  });
+
+  it('wires Push Notifications switch to NotificationContext.setPushEnabled and surfaces OS permission alert if denied', async () => {
+    const { getByLabelText, getByText } = render(<SettingsScreen />);
+    expect(getByText('Device push, reminders & sound active')).toBeTruthy();
+
+    const pushSwitch = getByLabelText('Push Notifications');
+    await act(async () => {
+      fireEvent(pushSwitch, 'valueChange', false);
+    });
+    expect(mockSetPushEnabled).toHaveBeenCalledWith(false);
+
+    mockSetPushEnabled.mockResolvedValueOnce({
+      ok: false,
+      enabled: false,
+      reason: 'permission_denied',
+    });
+    await act(async () => {
+      fireEvent(pushSwitch, 'valueChange', true);
+    });
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Notifications Permission Required',
+      'Allow notifications in your device Settings to receive lead and activity alerts.',
+      expect.any(Array)
+    );
   });
 });
