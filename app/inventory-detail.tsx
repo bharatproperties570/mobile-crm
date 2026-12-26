@@ -33,6 +33,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import Toast from "react-native-toast-message";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import {
@@ -96,7 +97,13 @@ export default function InventoryDetailScreen() {
     const [authorityLinks, setAuthorityLinks] = useState<any[]>([]);
     const [matchedLeads, setMatchedLeads] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
-    const [activeTab, setActiveTab] = useState(0);
+    const {
+        activeTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const { documents: allDocs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
@@ -167,8 +174,6 @@ export default function InventoryDetailScreen() {
         await shareContent({ title: "Property Details", message: generateShareText() });
     };
 
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
     const fetchData = useCallback(
@@ -240,19 +245,6 @@ export default function InventoryDetailScreen() {
         },
         [id, loading, fadeAnim]
     );
-
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
-    };
-
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / appWidth);
-        if (index !== activeTab && index >= 0 && index < TABS.length) {
-            setActiveTab(index);
-        }
-    };
 
     useFocusEffect(
         useCallback(() => {
@@ -440,7 +432,7 @@ export default function InventoryDetailScreen() {
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onMomentumScrollEnd={onScroll}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
                 {/* 0. Activities */}

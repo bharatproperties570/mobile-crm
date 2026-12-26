@@ -10,6 +10,7 @@ import { getProjects, updateProject, type Project } from "@/services/projects.se
 import { lookupVal, safeApiCall, extractList } from "@/services/api.helpers";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import ProjectFilterModal from "@/components/filter/ProjectFilterModal";
 import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
@@ -36,42 +37,29 @@ function getStatusProgress(status: string, isDark: boolean) {
     return { percent: 0.2, color: isDark ? '#818CF8' : "#6366F1", label: "PLANNED" };
 }
 
-const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project; onPress: () => void; onMenuPress: () => void }) => {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project; onPress: (project: Project) => void; onMenuPress: (project: Project) => void }) => {
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const { getLookupValue } = useLookup();
     const statusLabel = getLookupValue('ProjectStatus', project.status);
     const progress = getStatusProgress(statusLabel, isDark);
     const categories = getLookupValue('Category', project.category);
     const location = project.locationSearch || project.address?.location || project.address?.city || "No Location";
 
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
-
     return (
         <Pressable
-            onPressIn={() => animatePress(0.985)}
-            onPressOut={() => animatePress(1)}
-            onPress={onPress}
+            onPress={() => onPress(project)}
+            style={({ pressed }) => [
+                styles.card,
+                {
+                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                    borderColor: theme.border,
+                },
+                pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+            ]}
         >
-            <Animated.View
-                style={[
-                    styles.card,
-                    {
-                        backgroundColor: isDark ? theme.card : "#FFFFFF",
-                        borderColor: theme.border,
-                        transform: [{ scale: scaleAnim }],
-                    },
-                ]}
-            >
                 <View style={styles.cardTopRow}>
                     <View style={[styles.projectBadgeIcon, { backgroundColor: progress.color + (isDark ? "24" : "15") }]}>
                         <Ionicons name="business" size={18} color={progress.color} />
@@ -80,8 +68,8 @@ const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project;
 
                     <View style={styles.identityGroup}>
                         <View style={styles.codePillRow}>
-                            <View style={[styles.projectIdPill, { backgroundColor: isDark ? "rgba(96, 165, 250, 0.16)" : "#EFF6FF" }]}>
-                                <Text style={[styles.projectId, { color: isDark ? "#93C5FD" : "#2563EB" }]}>
+                            <View style={[styles.projectIdPill, { backgroundColor: accents.primaryTint }]}>
+                                <Text style={[styles.projectId, { color: accents.primary }]}>
                                     PRJ-{project._id.substring(0, 6).toUpperCase()}
                                 </Text>
                             </View>
@@ -103,7 +91,7 @@ const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project;
                         style={styles.menuTrigger}
                         onPress={(e) => {
                             e?.stopPropagation?.();
-                            onMenuPress();
+                            onMenuPress(project);
                         }}
                         accessibilityRole="button"
                         accessibilityLabel={`Actions for ${project.name}`}
@@ -133,14 +121,15 @@ const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project;
                         </View>
                     </View>
                 </View>
-            </Animated.View>
         </Pressable>
     );
 });
 
 export default function ProjectsScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const router = useRouter();
     const { getLookupValue } = useLookup();
     const [filters, setFilters] = useState<ProjectFilters>(EMPTY_PROJECT_FILTERS);
@@ -410,21 +399,29 @@ export default function ProjectsScreen() {
         }));
     }, [filteredProjects]);
 
+    const handleProjectPress = useCallback((item: Project) => {
+        router.push(`/project-detail?id=${item._id}`);
+    }, [router]);
+
+    const handleProjectMenuPress = useCallback((item: Project) => {
+        openHub(item);
+    }, []);
+
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead/Contact Details Page */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={["top", "left", "right"]}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={["top", "left", "right"]}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.headerTop}>
                         <View style={styles.headerTitleCol}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.headerTitle}>Projects</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{filteredProjects.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{filteredProjects.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.headerSubtitle}>{projects.length} development sites</Text>
@@ -442,7 +439,7 @@ export default function ProjectsScreen() {
                             <TouchableOpacity
                                 style={[
                                     styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: "#2563EB" },
+                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
                                 ]}
                                 onPress={() => setShowFilterModal(true)}
                                 accessibilityRole="button"
@@ -451,12 +448,12 @@ export default function ProjectsScreen() {
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                                 {activeFilterCount > 0 && (
                                     <View style={styles.filterBadge}>
-                                        <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
                                     </View>
                                 )}
                             </TouchableOpacity>
                             <TouchableOpacity
-                                style={[styles.heroIconBtn, { backgroundColor: "#2563EB" }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-project")}
                                 accessibilityRole="button"
                                 accessibilityLabel="Add project"
@@ -476,7 +473,7 @@ export default function ProjectsScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || (loading && projects.length > 0)) && (
-                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -504,7 +501,7 @@ export default function ProjectsScreen() {
                             { key: "building", label: "In Progress" },
                         ].map((tab) => {
                             const isActive = activeTab === tab.key;
-                            const activeColor = isDark ? "#60A5FA" : "#2563EB";
+                            const activeColor = accents.primary;
                             const inactiveColor = isDark ? theme.textSecondary : "#475569";
                             return (
                                 <TouchableOpacity
@@ -538,7 +535,7 @@ export default function ProjectsScreen() {
             <ActiveFilterChipsBar chips={projectFilterChips} onClearAll={() => setFilters(EMPTY_PROJECT_FILTERS)} />
 
             {loading && projects.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
+                <View style={styles.center}><ActivityIndicator color={accents.primary} size="large" /></View>
             ) : (
                 <SectionList
                     sections={sections}
@@ -546,14 +543,14 @@ export default function ProjectsScreen() {
                     renderItem={({ item }) => (
                         <ProjectCard
                             project={item}
-                            onPress={() => router.push(`/project-detail?id=${item._id}`)}
-                            onMenuPress={() => openHub(item)}
+                            onPress={handleProjectPress}
+                            onMenuPress={handleProjectMenuPress}
                         />
                     )}
                     renderSectionHeader={({ section: { title, data } }) => (
                         <View style={[styles.sectionHeader, { backgroundColor: theme.background }]}>
-                            <View style={styles.sectionHeaderBadge}>
-                                <Text style={styles.sectionTitle}>{title.toUpperCase()}</Text>
+                            <View style={[styles.sectionHeaderBadge, { backgroundColor: accents.primary + "15" }]}>
+                                <Text style={[styles.sectionTitle, { color: accents.primary }]}>{title.toUpperCase()}</Text>
                             </View>
                             <Text style={[styles.sectionCount, { color: theme.textLight }]}>
                                 {data.length}
@@ -567,8 +564,8 @@ export default function ProjectsScreen() {
                     contentContainerStyle={styles.list}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                    ListFooterComponent={loadingMore ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
                     ListEmptyComponent={
                         <View style={styles.empty}>
                             <Ionicons name="business-outline" size={64} color={theme.border} />
@@ -594,7 +591,7 @@ export default function ProjectsScreen() {
                         <ActionSheetHeader
                             title="Sort Projects"
                             subtitle="Order projects by date or name"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort modal"
@@ -609,7 +606,7 @@ export default function ProjectsScreen() {
                                 { label: 'By Status', by: 'status', order: 1, icon: 'layers-outline' },
                             ].map((opt: any) => {
                                 const selected = sortConfig.label === opt.label;
-                                const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                                const activeColor = accents.primary;
                                 return (
                                     <TouchableOpacity
                                         key={opt.label}
@@ -620,7 +617,7 @@ export default function ProjectsScreen() {
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                backgroundColor: selected ? accents.primaryTint : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
                                                 borderColor: selected ? activeColor : theme.border,
                                             },
                                         ]}

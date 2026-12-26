@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { InteractionManager } from 'react-native';
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
@@ -38,6 +39,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const refreshUsers = useCallback(async () => {
         if (inFlightRef.current) return;
         inFlightRef.current = true;
+        let hydratedFromCache = false;
         // 1. Try to load from cache first
         try {
             const [cachedUsers, cachedTeams] = await Promise.all([
@@ -56,6 +58,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     });
                     setUserIndex(newUIndex);
                     setLoading(false);
+                    hydratedFromCache = true;
                 }
             }
             if (cachedTeams) {
@@ -76,6 +79,16 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
             inFlightRef.current = false;
             setLoading(false);
             return;
+        }
+
+        if (hydratedFromCache) {
+            await new Promise<void>((resolve) => {
+                if (typeof InteractionManager?.runAfterInteractions === 'function') {
+                    InteractionManager.runAfterInteractions(() => resolve());
+                } else {
+                    resolve();
+                }
+            });
         }
 
         try {

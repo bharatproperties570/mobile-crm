@@ -20,6 +20,7 @@ import api from "@/services/api";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { getActivities } from "@/services/activities.service";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import {
@@ -93,7 +94,13 @@ export default function CompanyDetailScreen() {
     const [loading, setLoading] = useState(true);
     const [company, setCompany] = useState<any>(null);
     const [stats, setStats] = useState({ projects: 0, inventory: 0, deals: 0, revenue: 0 });
-    const [activeTab, setActiveTab] = useState(0);
+    const {
+        activeTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const [projects, setProjects] = useState<any[]>([]);
@@ -103,8 +110,8 @@ export default function CompanyDetailScreen() {
     const [employees, setEmployees] = useState<any[]>([]);
     const [activities, setActivities] = useState<any[]>([]);
 
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
+    const lastFetchRef = useRef<number>(0);
+    const lastFetchedIdRef = useRef<string | null>(null);
 
     const fetchAssociatedData = async (comp: any) => {
         try {
@@ -203,15 +210,25 @@ export default function CompanyDetailScreen() {
         }
     };
 
-    const fetchData = useCallback(async () => {
+    const fetchData = useCallback(async (isRefresh = false) => {
         if (!id) return;
-        setLoading(true);
+        const idStr = String(id);
+        const now = Date.now();
+        if (!isRefresh && lastFetchedIdRef.current === idStr && lastFetchRef.current && now - lastFetchRef.current < 120000) {
+            setLoading(false);
+            return;
+        }
+        if (lastFetchedIdRef.current !== idStr) {
+            setLoading(true);
+        }
         try {
             const res = await api.get(`/companies/${id}`);
             if (res.data?.success) {
                 const compData = res.data.data;
                 setCompany(compData);
                 await fetchAssociatedData(compData);
+                lastFetchedIdRef.current = idStr;
+                lastFetchRef.current = Date.now();
             } else {
                 Alert.alert("Error", "Company details not found");
             }
@@ -228,19 +245,6 @@ export default function CompanyDetailScreen() {
             fetchData();
         }, [fetchData])
     );
-
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
-    };
-
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / appWidth);
-        if (index !== activeTab && index >= 0 && index < TABS.length) {
-            setActiveTab(index);
-        }
-    };
 
     if (loading) {
         return (
@@ -391,7 +395,7 @@ export default function CompanyDetailScreen() {
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onMomentumScrollEnd={onScroll}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
                 {/* 0. Activities */}

@@ -1,11 +1,13 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
 import {
     View, Text, StyleSheet, TouchableOpacity, Pressable,
     TextInput, RefreshControl, ActivityIndicator, Animated, ScrollView, Platform, Modal, KeyboardAvoidingView, Alert, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
@@ -91,7 +93,7 @@ function KpiCard({ title, value, icon, color, isDark, cardBg, cardBorder, primar
 // ==========================================
 // BOOKING CARD COMPONENT
 // ==========================================
-function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, isDark, cardBg, cardBorder, subBoxBg, primaryText, mutedText, accentBlue }: { booking: any; onPress: () => void, onQuickAction: () => void, onOpenDocs: () => void, isDark: boolean, cardBg: string, cardBorder: string, subBoxBg: string, primaryText: string, mutedText: string, accentBlue: string }) {
+const BookingCard = memo(({ booking, onPress, onQuickAction, onOpenDocs, isDark, cardBg, cardBorder, subBoxBg, primaryText, mutedText, accentBlue }: { booking: any; onPress: (b: any) => void, onQuickAction: (b: any) => void, onOpenDocs: (b: any) => void, isDark: boolean, cardBg: string, cardBorder: string, subBoxBg: string, primaryText: string, mutedText: string, accentBlue: string }) => {
     const status = booking.status || booking.stage || 'Pending';
     const color = STATUS_COLORS[status] || '#2563EB';
 
@@ -133,7 +135,7 @@ function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, isDark, card
     return (
         <TouchableOpacity
             style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}
-            onPress={onPress}
+            onPress={() => onPress(booking)}
             activeOpacity={0.82}
         >
             <View style={styles.cardTop}>
@@ -162,7 +164,7 @@ function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, isDark, card
             <View style={[styles.divider, { backgroundColor: cardBorder }]} />
 
             <View style={styles.clientRow}>
-                <View style={[styles.avatarBox, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF', borderColor: isDark ? 'rgba(96, 165, 250, 0.30)' : '#DBEAFE', borderWidth: 1 }]}>
+                <View style={[styles.avatarBox, { backgroundColor: accentBlue + (isDark ? '28' : '15'), borderColor: accentBlue + '40', borderWidth: 1 }]}>
                     <Text style={[styles.avatarText, { color: accentBlue }]}>{clientName.substring(0, 2).toUpperCase()}</Text>
                 </View>
                 <View style={{ flex: 1 }}>
@@ -171,11 +173,11 @@ function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, isDark, card
                 </View>
 
                 <View style={{ flexDirection: 'row', gap: 6 }}>
-                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]} onPress={onOpenDocs}>
+                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]} onPress={() => onOpenDocs(booking)}>
                         <Ionicons name="document-text" size={14} color={primaryText} />
                         <Text style={{ color: primaryText, fontSize: 11, fontWeight: '700' }}>DOCS</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: '#2563EB' }]} onPress={onQuickAction}>
+                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: accentBlue }]} onPress={() => onQuickAction(booking)}>
                         <Ionicons name="add" size={14} color="#fff" />
                         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>PAY</Text>
                     </TouchableOpacity>
@@ -190,7 +192,7 @@ function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, isDark, card
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                         <Text style={[styles.financeLabel, { color: mutedText }]}>Paid Amount</Text>
-                        <Text style={[styles.financeVal, { color: isDark ? '#60A5FA' : STATUS_COLORS['Booked'] }]}>{formatCurrency(paidAmount)}</Text>
+                        <Text style={[styles.financeVal, { color: accentBlue }]}>{formatCurrency(paidAmount)}</Text>
                     </View>
                 </View>
 
@@ -210,7 +212,7 @@ function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, isDark, card
             </View>
         </TouchableOpacity>
     );
-}
+});
 
 // ==========================================
 // FUNNEL BAR COMPONENT (Analytics)
@@ -234,10 +236,12 @@ function FunnelBar({ label, value, max, color, isDark, primaryText }: any) {
 // MAIN SCREEN
 // ==========================================
 export default function BookingsScreen() {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
     const { users, teams } = useUsers();
     const { projects } = useProjects();
-    const isDark = Boolean(isDarkMode) || theme?.background === '#121212' || theme?.background === '#0F172A';
+    const isDark = accents.isDark;
     const pageBg = isDark ? (theme?.background || '#121212') : '#F8FAFC';
     const cardBg = isDark ? (theme?.card || '#181818') : '#FFFFFF';
     const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
@@ -246,7 +250,7 @@ export default function BookingsScreen() {
     const primaryText = isDark ? (theme?.text || '#FFFFFF') : '#0F172A';
     const secondaryText = isDark ? (theme?.textSecondary || '#CBD5E1') : (theme?.textSecondary || '#475569');
     const mutedText = isDark ? (theme?.textMuted || theme?.textLight || '#94A3B8') : (theme?.textLight || theme?.textMuted || '#64748B');
-    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
+    const accentBlue = accents.primary;
 
     const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>('Deals');
     const [stats, setStats] = useState<any>(null);
@@ -306,6 +310,9 @@ export default function BookingsScreen() {
             ...buildBookingApiParams(f.activeFilters, f.sortConfig, q),
             page: String(pg),
             limit: String(lim),
+            view: 'compact',
+            includeStats: pg === 1 ? 'true' : 'false',
+            includeFacets: pg === 1 ? 'true' : 'false',
         }),
         onResponse: (resData, meta) => {
             if (resData?.facets) setFacets(resData.facets);
@@ -327,12 +334,19 @@ export default function BookingsScreen() {
         setHookFilters({ activeFilters, sortConfig });
     }, [activeFilters, sortConfig, setHookFilters]);
 
-    const fetchBookingStats = useCallback(async () => {
+    const lastStatsFetchRef = useRef<number>(0);
+
+    const fetchBookingStats = useCallback(async (force = false) => {
+        const now = Date.now();
+        if (!force && lastStatsFetchRef.current > 0 && now - lastStatsFetchRef.current < 60000) {
+            return;
+        }
         try {
             const statsResult = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
             if (!statsResult.error && statsResult.data) {
                 const sData: any = statsResult.data;
                 setStats(sData?.data || sData);
+                lastStatsFetchRef.current = Date.now();
             }
         } catch (e) {
             console.error("Failed to fetch booking stats:", e);
@@ -343,7 +357,7 @@ export default function BookingsScreen() {
 
     const fetchData = useCallback(() => {
         reloadBookings(1);
-        fetchBookingStats();
+        fetchBookingStats(true);
     }, [reloadBookings, fetchBookingStats]);
 
     const fetchLedger = async (bookingId: string) => {
@@ -484,21 +498,36 @@ export default function BookingsScreen() {
 
     const maxFunnel = stats ? Math.max(stats.pendingCount || 0, stats.bookedCount || 0, stats.agreementCount || 0, stats.registryCount || 0) : 1;
 
+    const handleBookingPress = useCallback((item: any) => {
+        setSelectedBookingForLedger(item);
+        fetchLedger(item._id || item.id);
+    }, []);
+
+    const handleBookingQuickAction = useCallback((item: any) => {
+        setSelectedBookingForDrawer(item);
+        setDrawerVisible(true);
+    }, []);
+
+    const handleBookingOpenDocs = useCallback((item: any) => {
+        setSelectedBookingForLedger(item);
+        setDocModalVisible(true);
+    }, []);
+
     return (
         <View style={[styles.container, { backgroundColor: pageBg }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.headerTopRow}>
                         <View style={{ flex: 1 }}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.title}>Command Centre</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{serverTotalCount ?? filtered.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{serverTotalCount ?? filtered.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>Bookings, Collections & Ledger</Text>
@@ -507,7 +536,7 @@ export default function BookingsScreen() {
                             <TouchableOpacity
                                 style={[
                                     styles.heroIconBtn,
-                                    isCustomSort && { backgroundColor: '#2563EB' },
+                                    isCustomSort && { backgroundColor: accents.primary },
                                 ]}
                                 onPress={() => setSortModalVisible(true)}
                                 accessibilityRole="button"
@@ -518,7 +547,7 @@ export default function BookingsScreen() {
                             <TouchableOpacity
                                 style={[
                                     styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: '#2563EB' },
+                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
                                 ]}
                                 onPress={() => setFilterModalVisible(true)}
                                 accessibilityRole="button"
@@ -526,8 +555,8 @@ export default function BookingsScreen() {
                             >
                                 <Ionicons name="options-outline" size={19} color="#FFFFFF" />
                                 {activeFilterCount > 0 && (
-                                    <View style={styles.filterBadgeDot}>
-                                        <Text style={styles.filterBadgeDotText}>{activeFilterCount}</Text>
+                                    <View style={[styles.filterBadgeDot, { borderColor: accents.heroBg }]}>
+                                        <Text style={[styles.filterBadgeDotText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
                                     </View>
                                 )}
                             </TouchableOpacity>
@@ -545,7 +574,7 @@ export default function BookingsScreen() {
                                 onChangeText={setSearch}
                             />
                             {(searching || (loading && bookings.length > 0)) && (
-                                <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                                <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                             )}
                             {search.length > 0 && (
                                 <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
@@ -589,8 +618,8 @@ export default function BookingsScreen() {
                                     style={[
                                         styles.quickViewPill,
                                         {
-                                            backgroundColor: isSelected ? '#2563EB' : cardBg,
-                                            borderColor: isSelected ? '#2563EB' : cardBorder,
+                                            backgroundColor: isSelected ? accents.primary : cardBg,
+                                            borderColor: isSelected ? accents.primary : cardBorder,
                                         },
                                     ]}
                                 >
@@ -629,8 +658,8 @@ export default function BookingsScreen() {
                                     style={[
                                         styles.activeChip,
                                         {
-                                            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.20)' : '#EFF6FF',
-                                            borderColor: isDark ? 'rgba(96, 165, 250, 0.35)' : '#BFDBFE',
+                                            backgroundColor: accents.primaryTint,
+                                            borderColor: accents.borderFocus,
                                         },
                                     ]}
                                 >
@@ -650,7 +679,7 @@ export default function BookingsScreen() {
             {viewState === 'Deals' && stats && (
                 <View style={{ backgroundColor: pageBg, borderBottomWidth: 1, borderBottomColor: cardBorder }}>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
-                        <KpiCard title="Total Value" value={formatCurrency(stats.totalDealValue || 0)} icon="briefcase" color="#2563EB" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Total Value" value={formatCurrency(stats.totalDealValue || 0)} icon="briefcase" color={accentBlue} isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
                         <KpiCard title="Collected" value={formatCurrency(stats.totalPaidValue || 0)} icon="cash" color="#10B981" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
                         <KpiCard title="Pending" value={formatCurrency(stats.totalBalanceValue || 0)} icon="alert-circle" color="#F59E0B" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
                         <KpiCard title="Total Deals" value={(stats.totalCount || 0).toString()} icon="document-text" color="#8B5CF6" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
@@ -662,43 +691,44 @@ export default function BookingsScreen() {
             {loading && bookings.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color={accentBlue} /></View>
             ) : viewState === 'Deals' ? (
-                <Animated.FlatList
-                    data={filtered}
-                    keyExtractor={(item, index) => item._id || item.id || index.toString()}
-                    style={{ opacity: fadeAnim }}
-                    renderItem={({ item }) => (
-                        <BookingCard
-                            booking={item}
-                            isDark={isDark}
-                            cardBg={cardBg}
-                            cardBorder={cardBorder}
-                            subBoxBg={subBoxBg}
-                            primaryText={primaryText}
-                            mutedText={mutedText}
-                            accentBlue={accentBlue}
-                            onPress={() => { setSelectedBookingForLedger(item); fetchLedger(item._id || item.id); }}
-                            onQuickAction={() => { setSelectedBookingForDrawer(item); setDrawerVisible(true); }}
-                            onOpenDocs={() => { setSelectedBookingForLedger(item); setDocModalVisible(true); }}
-                        />
-                    )}
-                    contentContainerStyle={styles.list}
-                    onEndReached={loadMore}
-                    onEndReachedThreshold={0.5}
-                    ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 18 }} /> : null}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefreshBookings(); fetchBookingStats(); }} tintColor={accentBlue} />}
-                    ListEmptyComponent={
-                        <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Ionicons name="document-text-outline" size={48} color={accentBlue} />
-                            <Text style={[styles.emptyText, { color: mutedText }]}>No bookings found</Text>
-                        </View>
-                    }
-                />
+                <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
+                    <FlashList
+                        data={filtered}
+                        keyExtractor={(item: any, index: number) => item._id || item.id || index.toString()}
+                        renderItem={({ item }) => (
+                            <BookingCard
+                                booking={item}
+                                isDark={isDark}
+                                cardBg={cardBg}
+                                cardBorder={cardBorder}
+                                subBoxBg={subBoxBg}
+                                primaryText={primaryText}
+                                mutedText={mutedText}
+                                accentBlue={accentBlue}
+                                onPress={handleBookingPress}
+                                onQuickAction={handleBookingQuickAction}
+                                onOpenDocs={handleBookingOpenDocs}
+                            />
+                        )}
+                        contentContainerStyle={styles.list}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.5}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 18 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefreshBookings(); fetchBookingStats(true); }} tintColor={accentBlue} />}
+                        ListEmptyComponent={
+                            <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                <Ionicons name="document-text-outline" size={48} color={accentBlue} />
+                                <Text style={[styles.emptyText, { color: mutedText }]}>No bookings found</Text>
+                            </View>
+                        }
+                    />
+                </Animated.View>
             ) : viewState === 'Analytics' ? (
                 <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 100 }}>
                     <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                         <Text style={{ fontSize: 17, fontWeight: '800', color: primaryText, marginBottom: 18 }}>Conversion Pipeline</Text>
                         <FunnelBar label="Pending" value={stats?.pendingCount || 0} max={maxFunnel} color="#64748B" isDark={isDark} primaryText={primaryText} />
-                        <FunnelBar label="Booked" value={stats?.bookedCount || 0} max={maxFunnel} color="#2563EB" isDark={isDark} primaryText={primaryText} />
+                        <FunnelBar label="Booked" value={stats?.bookedCount || 0} max={maxFunnel} color={accentBlue} isDark={isDark} primaryText={primaryText} />
                         <FunnelBar label="Agreement" value={stats?.agreementCount || 0} max={maxFunnel} color="#8B5CF6" isDark={isDark} primaryText={primaryText} />
                         <FunnelBar label="Registry" value={stats?.registryCount || 0} max={maxFunnel} color="#10B981" isDark={isDark} primaryText={primaryText} />
                     </View>
@@ -724,7 +754,7 @@ export default function BookingsScreen() {
                                 <Ionicons name="list-circle-outline" size={50} color={accentBlue} />
                                 <Text style={[styles.emptyText, { color: primaryText, marginTop: 12 }]}>Select a Deal to view Ledger</Text>
                                 <TouchableOpacity
-                                    style={{ marginTop: 18, paddingHorizontal: 18, paddingVertical: 11, backgroundColor: '#2563EB', borderRadius: 12 }}
+                                    style={{ marginTop: 18, paddingHorizontal: 18, paddingVertical: 11, backgroundColor: accents.primary, borderRadius: 12 }}
                                     onPress={() => setViewState('Deals')}
                                 >
                                     <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>Browse Deals</Text>
@@ -773,7 +803,7 @@ export default function BookingsScreen() {
                                         <Ionicons name="document-text" size={16} color={primaryText} />
                                         <Text style={{ color: primaryText, fontSize: 11, fontWeight: '700' }}>DOCS</Text>
                                     </TouchableOpacity>
-                                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: '#2563EB' }]} onPress={() => setPaymentModalVisible(true)}>
+                                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: accents.primary }]} onPress={() => setPaymentModalVisible(true)}>
                                         <Ionicons name="add" size={16} color="#fff" />
                                         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>ADD</Text>
                                     </TouchableOpacity>
@@ -825,7 +855,7 @@ export default function BookingsScreen() {
                         <ActionSheetHeader
                             title="Generate Documents"
                             subtitle={selectedBookingForLedger?.id || selectedBookingForLedger?.applicationNo || "Booking Documents"}
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="document-text"
                             onClose={() => setDocModalVisible(false)}
                             accessibilityLabel="Close documents modal"
@@ -911,7 +941,7 @@ export default function BookingsScreen() {
                                     <TouchableOpacity
                                         key={p}
                                         onPress={() => setPaymentPurpose(p)}
-                                        style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: paymentPurpose === p ? '#2563EB' : subBoxBg, borderWidth: 1, borderColor: paymentPurpose === p ? '#2563EB' : cardBorder }}
+                                        style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: paymentPurpose === p ? accents.primary : subBoxBg, borderWidth: 1, borderColor: paymentPurpose === p ? accents.primary : cardBorder }}
                                     >
                                         <Text style={{ color: paymentPurpose === p ? '#fff' : primaryText, fontSize: 13, fontWeight: '700' }}>{p}</Text>
                                     </TouchableOpacity>
@@ -924,7 +954,7 @@ export default function BookingsScreen() {
                                     <TouchableOpacity
                                         key={m}
                                         onPress={() => setPaymentMode(m)}
-                                        style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: paymentMode === m ? '#2563EB' : subBoxBg, borderWidth: 1, borderColor: paymentMode === m ? '#2563EB' : cardBorder }}
+                                        style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: paymentMode === m ? accents.primary : subBoxBg, borderWidth: 1, borderColor: paymentMode === m ? accents.primary : cardBorder }}
                                     >
                                         <Text style={{ color: paymentMode === m ? '#fff' : primaryText, fontSize: 13, fontWeight: '700' }}>{m}</Text>
                                     </TouchableOpacity>
@@ -932,7 +962,7 @@ export default function BookingsScreen() {
                             </View>
 
                             <TouchableOpacity
-                                style={[{ backgroundColor: '#2563EB', padding: 15, borderRadius: 14, alignItems: 'center' }, isSubmitting && { opacity: 0.7 }]}
+                                style={[{ backgroundColor: accents.primary, padding: 15, borderRadius: 14, alignItems: 'center' }, isSubmitting && { opacity: 0.7 }]}
                                 onPress={handleAddPayment}
                                 disabled={isSubmitting}
                             >
@@ -973,7 +1003,7 @@ export default function BookingsScreen() {
                         <ActionSheetHeader
                             title="Sort Bookings"
                             subtitle="Order by date, deal value, balance & health"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortModalVisible(false)}
                             accessibilityLabel="Close sort modal"
@@ -992,7 +1022,7 @@ export default function BookingsScreen() {
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: isSelected ? (isDark ? 'rgba(37, 99, 235, 0.20)' : '#EFF6FF') : subBoxBg,
+                                                backgroundColor: isSelected ? accents.primaryTint : subBoxBg,
                                                 borderColor: isSelected ? accentBlue : cardBorder,
                                             },
                                         ]}

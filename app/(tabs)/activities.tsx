@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
+    View, Text, StyleSheet, TouchableOpacity,
     ActivityIndicator, RefreshControl, TextInput, Alert, Vibration, Linking, Modal, Pressable, Animated, StatusBar, ScrollView
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Audio } from 'expo-av';
@@ -12,6 +13,7 @@ import { Swipeable } from "react-native-gesture-handler";
 import { useUsers } from "@/context/UserContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
@@ -60,7 +62,7 @@ const STATUS_TABS = ["Pending", "Today", "Overdue", "Completed", "All"];
 
 const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
     item: Activity;
-    onPress: () => void;
+    onPress: (item: Activity) => void;
     onDelete: (id: string) => void;
     onEdit: (id: string | undefined) => void;
     onReschedule: (item: Activity) => void;
@@ -72,28 +74,21 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
     findUser: (id: string) => any;
     onSwipeWillOpen?: (ref: any) => void;
 }) => {
-    const { theme: cardTheme, isDarkMode: cardIsDark } = useTheme();
+    const cardThemeCtx = useTheme() as any;
+    const cardTheme = cardThemeCtx.theme;
+    const cardAccents = resolveThemeAccents(cardThemeCtx);
     const { findTeam } = useUsers();
-    const darkModeActive = Boolean(cardIsDark) || cardTheme.background === '#121212' || cardTheme.background === '#0F172A';
+    const darkModeActive = cardAccents.isDark;
     const cBg = darkModeActive ? (cardTheme.card || '#181818') : '#FFFFFF';
     const cBorder = darkModeActive ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
     const cSubBg = darkModeActive ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC';
     const cText = darkModeActive ? (cardTheme.text || '#FFFFFF') : '#0F172A';
     const cSecondary = darkModeActive ? (cardTheme.textSecondary || '#CBD5E1') : (cardTheme.textSecondary || '#475569');
     const cMuted = darkModeActive ? (cardTheme.textMuted || cardTheme.textLight || '#94A3B8') : (cardTheme.textMuted || cardTheme.textLight || '#64748B');
-    const cAccent = darkModeActive ? '#60A5FA' : '#2563EB';
+    const cAccent = cardAccents.primary;
     const swipeableRef = useRef<any>(null);
 
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
+    const cardAccent = cardAccents.primary;
     const metaMap = darkModeActive ? TYPE_META_DARK : TYPE_META_LIGHT;
     const meta = metaMap[item.type] || { color: darkModeActive ? "#94A3B8" : "#64748B", icon: "list-outline", emoji: "📌" };
     const statusStyle = darkModeActive
@@ -175,18 +170,17 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
             <Pressable
-                onPressIn={() => animatePress(0.98)}
-                onPressOut={() => animatePress(1)}
-                onPress={onPress}
-            >
-                <Animated.View style={[
+                onPress={() => onPress(item)}
+                style={({ pressed }) => [
                     styles.card,
-                    { backgroundColor: cBg, borderColor: cBorder, transform: [{ scale: scaleAnim }] },
+                    { backgroundColor: cBg, borderColor: cBorder },
                     isOverdue && {
                         borderColor: darkModeActive ? 'rgba(248, 113, 113, 0.45)' : '#FCA5A5',
                         backgroundColor: darkModeActive ? 'rgba(239, 68, 68, 0.08)' : '#FFFBFB',
-                    }
-                ]}>
+                    },
+                    pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+                ]}
+            >
                     <View style={styles.cardTopRow}>
                         <View style={[styles.cardIconBox, { backgroundColor: meta.color + (darkModeActive ? '24' : '15'), borderColor: meta.color + '40' }]}>
                             <Ionicons name={meta.icon as any} size={18} color={meta.color} />
@@ -248,8 +242,8 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
                                         style={[
                                             styles.playBadge,
                                             {
-                                                backgroundColor: isPlaying ? '#2563EB' : ('#2563EB' + (darkModeActive ? '24' : '15')),
-                                                borderColor: '#2563EB35',
+                                                backgroundColor: isPlaying ? cAccent : cardAccents.primaryTint,
+                                                borderColor: cAccent + '35',
                                             },
                                         ]}
                                         onPress={() => onPlayAudio(item._id!, item.details.audioUrl)}
@@ -280,22 +274,23 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
                             <View style={[styles.assigneeTextContent, { backgroundColor: cSubBg, borderColor: cBorder }]}>
                                 <Text style={[styles.assigneeName, { color: cSecondary }]} numberOfLines={1}>{assignedName}</Text>
                                 {teamBadgeLabel ? (
-                                    <View style={[styles.teamBadge, { backgroundColor: '#2563EB18', borderColor: '#2563EB35' }]}>
+                                    <View style={[styles.teamBadge, { backgroundColor: cAccent + '18', borderColor: cAccent + '35' }]}>
                                         <Text style={[styles.teamBadgeText, { color: cAccent }]}>{teamBadgeLabel}</Text>
                                     </View>
                                 ) : null}
                             </View>
                         </View>
                     </View>
-                </Animated.View>
             </Pressable>
         </Swipeable>
     );
 });
 
 export default function ActivitiesScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const pageBg = isDark ? (theme.background || '#121212') : '#F8FAFC';
     const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
     const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
@@ -303,7 +298,7 @@ export default function ActivitiesScreen() {
     const primaryText = isDark ? (theme.text || '#FFFFFF') : '#0F172A';
     const secondaryText = isDark ? (theme.textSecondary || '#CBD5E1') : (theme.textSecondary || '#475569');
     const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textMuted || theme.textLight || '#64748B');
-    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
+    const accentBlue = accents.primary;
     const router = useRouter();
     const { trackCall } = useCallTracking();
     const [typeFilter, setTypeFilter] = useState("All");
@@ -510,21 +505,70 @@ export default function ActivitiesScreen() {
         Linking.openURL(url).catch(() => Alert.alert("Error", "WhatsApp is not installed"));
     };
 
+    const handleActivityPress = useCallback((item: Activity) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        if (item.entityId && item.entityType) {
+            const type = item.entityType.toLowerCase();
+            let route = `/${type}-detail` as any;
+            if (type === 'developer' || type === 'company') route = '/company-detail';
+            else if (type === 'project') route = '/project-detail';
+            else if (type === 'inventory') route = '/inventory-detail';
+            else if (type === 'deal') route = '/deal-detail';
+            else if (type === 'lead') route = '/lead-detail';
+            router.push({ pathname: route, params: { id: item.entityId } });
+        }
+    }, [router]);
+
+    const handleActivityDelete = useCallback((id: string) => {
+        Alert.alert("Delete Activity", "Are you sure? This cannot be undone.", [
+            { text: "Cancel", style: "cancel" },
+            {
+                text: "Delete", style: "destructive", onPress: async () => {
+                    try {
+                        await deleteActivity(id);
+                        setActivities(prev => prev.filter(a => a._id !== id));
+                    } catch { Alert.alert("Error", "Failed to delete"); }
+                }
+            }
+        ]);
+    }, [setActivities]);
+
+    const handleActivityEdit = useCallback((id: string | undefined) => {
+        router.push({ pathname: "/add-activity", params: { id } } as any);
+    }, [router]);
+
+    const handleActivityReschedule = useCallback((act: Activity) => {
+        Alert.alert("Reschedule", "When would you like to move this to?", [
+            { text: "Tomorrow", onPress: () => handleReschedule(act, 'tomorrow') },
+            { text: "Next Week", onPress: () => handleReschedule(act, 'nextWeek') },
+            { text: "Custom", onPress: () => router.push({ pathname: "/add-activity", params: { id: act._id } } as any) },
+            { text: "Cancel", style: "cancel" }
+        ]);
+    }, [handleReschedule, router]);
+
+    const handleActivityComplete = useCallback((act: Activity) => {
+        router.push(`/outcome?id=${act._id}` as any);
+    }, [router]);
+
     return (
         <View style={[styles.container, { backgroundColor: pageBg }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.topRow}>
                         <View style={{ flex: 1 }}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.title}>Activities</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{activities.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{activities.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>
@@ -542,7 +586,7 @@ export default function ActivitiesScreen() {
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => router.push("/add-activity" as any)}
-                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Add activity"
                             >
@@ -566,11 +610,11 @@ export default function ActivitiesScreen() {
                             </View>
                         </TouchableOpacity>
                         <TouchableOpacity
-                            style={[styles.kpiItem, statusFilter === 'Today' && { borderColor: '#60A5FA', backgroundColor: 'rgba(96, 165, 250, 0.16)' }]}
+                            style={[styles.kpiItem, statusFilter === 'Today' && { borderColor: accents.primary, backgroundColor: accents.primaryTint }]}
                             onPress={() => setStatusFilter('Today')}
                         >
-                            <View style={[styles.kpiIcon, { backgroundColor: 'rgba(96, 165, 250, 0.22)' }]}>
-                                <Ionicons name="today" size={13} color="#60A5FA" />
+                            <View style={[styles.kpiIcon, { backgroundColor: accents.primaryTint }]}>
+                                <Ionicons name="today" size={13} color={accents.primary} />
                             </View>
                             <View>
                                 <Text style={styles.kpiValue}>{todayCount}</Text>
@@ -614,7 +658,7 @@ export default function ActivitiesScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || (loading && activities.length > 0)) && (
-                            <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear search">
@@ -632,7 +676,7 @@ export default function ActivitiesScreen() {
                         const active = typeFilter === t;
                         const metaMap = isDark ? TYPE_META_DARK : TYPE_META_LIGHT;
                         const meta = metaMap[t];
-                        const chipColor = meta ? meta.color : '#2563EB';
+                        const chipColor = meta ? meta.color : accents.primary;
                         return (
                             <TouchableOpacity
                                 key={t}
@@ -677,69 +721,23 @@ export default function ActivitiesScreen() {
                     <Text style={[styles.loadingText, { color: secondaryText }]}>Syncing Activities...</Text>
                 </View>
             ) : (
-                <FlatList
+                    <FlashList
                     data={filteredActivities}
-                    keyExtractor={item => item._id || Math.random().toString()}
-                    renderItem={({ item }) => (
+                    extraData={playingId}
+                    keyExtractor={(item: Activity, index: number) => item._id || String(index)}
+                    renderItem={({ item }: { item: Activity }) => (
                         <ActivityCard
                             item={item}
-                            onPress={() => {
-                                if (activeRowRef.current) { 
-                                    activeRowRef.current.close(); 
-                                    activeRowRef.current = null; 
-                                    return; 
-                                }
-                                if (item.entityId && item.entityType) {
-                                    const type = item.entityType.toLowerCase();
-                                    let route = `/${type}-detail` as any;
-                                    
-                                    // Map backend entity types to frontend file routes
-                                    if (type === 'developer' || type === 'company') {
-                                        route = '/company-detail';
-                                    } else if (type === 'project') {
-                                        route = '/project-detail';
-                                    } else if (type === 'inventory') {
-                                        route = '/inventory-detail';
-                                    } else if (type === 'deal') {
-                                        route = '/deal-detail';
-                                    } else if (type === 'lead') {
-                                        route = '/lead-detail';
-                                    }
-                                    
-                                    router.push({ pathname: route, params: { id: item.entityId } });
-                                }
-                            }}
+                            onPress={handleActivityPress}
                             onPlayAudio={handlePlayAudio}
                             isPlaying={playingId === item._id}
                             onCall={handleCall}
                             onWhatsApp={handleWhatsApp}
                             findUser={findUser}
-                            onDelete={(id) => {
-                                Alert.alert("Delete Activity", "Are you sure? This cannot be undone.", [
-                                    { text: "Cancel", style: "cancel" },
-                                    {
-                                        text: "Delete", style: "destructive", onPress: async () => {
-                                            try {
-                                                await deleteActivity(id);
-                                                setActivities(prev => prev.filter(a => a._id !== id));
-                                            } catch (e) { Alert.alert("Error", "Failed to delete"); }
-                                        }
-                                    }
-                                ]);
-                            }}
-                            onEdit={(id) => router.push({ pathname: "/add-activity", params: { id } } as any)}
-                            onReschedule={(act) => {
-                                Alert.alert("Reschedule", "When would you like to move this to?", [
-                                    { text: "Tomorrow", onPress: () => handleReschedule(act, 'tomorrow') },
-                                    { text: "Next Week", onPress: () => handleReschedule(act, 'nextWeek') },
-                                    { text: "Custom", onPress: () => router.push({ pathname: "/add-activity", params: { id: act._id } } as any) },
-                                    { text: "Cancel", style: "cancel" }
-                                ]);
-                            }}
-                            onComplete={(act) => {
-                                console.log("[Activities] complete pressed for", act._id);
-                                router.push(`/outcome?id=${act._id}` as any);
-                            }}
+                            onDelete={handleActivityDelete}
+                            onEdit={handleActivityEdit}
+                            onReschedule={handleActivityReschedule}
+                            onComplete={handleActivityComplete}
                             onSwipeWillOpen={onSwipeableWillOpen}
                         />
                     )}
@@ -750,17 +748,13 @@ export default function ActivitiesScreen() {
                         }
                     }}
                     contentContainerStyle={styles.list}
-                    initialNumToRender={10}
-                    maxToRenderPerBatch={10}
-                    windowSize={5}
-                    removeClippedSubviews={true}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accentBlue} />}
                     ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 20 }} /> : null}
                     ListEmptyComponent={
                         <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <View style={[styles.emptyIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF', borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE' }]}>
+                            <View style={[styles.emptyIconWrap, { backgroundColor: accents.primaryTint, borderColor: accents.borderFocus }]}>
                                 <Ionicons name="calendar-outline" size={40} color={accentBlue} />
                             </View>
                             <Text style={[styles.emptyText, { color: primaryText }]}>No activities scheduled</Text>
@@ -786,7 +780,7 @@ export default function ActivitiesScreen() {
                         <ActionSheetHeader
                             title="Sort Activities"
                             subtitle="Order interactions by recency, due date, or priority"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort activities"
@@ -809,14 +803,14 @@ export default function ActivitiesScreen() {
                                         style={[
                                             styles.sortItem,
                                             {
-                                                backgroundColor: selected ? '#2563EB18' : subBoxBg,
-                                                borderColor: selected ? '#2563EB' : cardBorder,
+                                                backgroundColor: selected ? accents.primaryTint : subBoxBg,
+                                                borderColor: selected ? accents.primary : cardBorder,
                                             },
                                         ]}
                                     >
-                                        <Ionicons name={opt.icon as any} size={20} color={selected ? '#2563EB' : mutedText} />
-                                        <Text style={{ flex: 1, color: selected ? '#2563EB' : primaryText, fontWeight: selected ? '800' : '600' }}>{opt.label}</Text>
-                                        {selected && <Ionicons name="checkmark-circle" size={20} color="#2563EB" />}
+                                        <Ionicons name={opt.icon as any} size={20} color={selected ? accents.primary : mutedText} />
+                                        <Text style={{ flex: 1, color: selected ? accents.primary : primaryText, fontWeight: selected ? '800' : '600' }}>{opt.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color={accents.primary} />}
                                     </TouchableOpacity>
                                 );
                             })}

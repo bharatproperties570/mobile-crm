@@ -43,6 +43,7 @@ import { safeApiCall } from "@/services/api.helpers";
 import DealPriceJourneyCard from "./components/DealPriceJourneyCard";
 import { shareContent } from "@/utils/share";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import JourneyIntel, {
     JourneyMilestoneDef,
@@ -285,7 +286,14 @@ export default function DealDetailScreen() {
     const [matchSuggestions, setMatchSuggestions] = useState<any[]>([]);
     const [matchLoading, setMatchLoading] = useState(false);
     const [loading, setLoading] = useState(!ghost_unitNo);
-    const [activeTab, setActiveTab] = useState(0);
+    const {
+        activeTab,
+        setActiveTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isActionModalVisible, setIsActionModalVisible] = useState(false);
     const [dealHealth, setDealHealth] = useState<{ score: number; label: string; color: string } | null>(null);
     const [valuation, setValuation] = useState<any>(null);
@@ -293,8 +301,6 @@ export default function DealDetailScreen() {
     const [selectedStageIntel, setSelectedStageIntel] = useState<SelectedStageIntelPayload | null>(null);
     const lastFetchRef = useRef<number>(0);
 
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const [stageHistory, setStageHistory] = useState<any[]>([]);
     const [generatingPdf, setGeneratingPdf] = useState(false);
@@ -526,11 +532,6 @@ export default function DealDetailScreen() {
         [id, loading, fadeAnim]
     );
 
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
-    };
-
     const refreshMatches = useCallback(async (tune?: MatchTuneParams) => {
         if (!id) return;
         setMatchLoading(true);
@@ -565,15 +566,7 @@ export default function DealDetailScreen() {
                 }, 50);
             }
         }
-    }, [tab, appWidth]);
-
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / appWidth);
-        if (index !== activeTab && index >= 0 && index < TABS.length) {
-            setActiveTab(index);
-        }
-    };
+    }, [tab, appWidth, setActiveTab, contentScrollViewRef]);
 
     useFocusEffect(
         useCallback(() => {
@@ -805,7 +798,7 @@ export default function DealDetailScreen() {
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onMomentumScrollEnd={onScroll}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
                 {/* 0. Activities */}

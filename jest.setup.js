@@ -108,3 +108,11 @@ jest.mock('expo-splash-screen', () => ({
 if (typeof global.__DEV__ === 'undefined') {
   global.__DEV__ = true;
 }
+
+jest.mock('@shopify/flash-list', () => {
+  const { FlatList } = require('react-native');
+  return {
+    FlashList: FlatList,
+    AnimatedFlashList: FlatList,
+  };
+});

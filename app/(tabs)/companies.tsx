@@ -1,8 +1,9 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
+    View, Text, StyleSheet, TouchableOpacity,
     TextInput, RefreshControl, ActivityIndicator, Linking, Animated, Modal, Pressable, Alert, Dimensions, ScrollView, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -81,7 +82,7 @@ function resolveCompanyField(
     return raw;
 }
 
-const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeWillOpen }: { company: Company, onPress: () => void, onMenuPress: () => void, idx: number, groups?: CompanyGroup[], onSwipeWillOpen?: (ref: any) => void }) => {
+const CompanyCard = memo(({ company, onPress, onMenuPress, idx, groups = [], onSwipeWillOpen }: { company: Company, onPress: (company: Company) => void, onMenuPress: (company: Company) => void, idx: number, groups?: CompanyGroup[], onSwipeWillOpen?: (ref: any) => void }) => {
     if (!company) return null;
     const { theme, isDarkMode } = useTheme();
     const lookupCtx = (useLookup() as any) || {};
@@ -96,26 +97,6 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
     const websiteUrl = company.website || (company as any).websiteUrl || "";
 
     const swipeableRef = useRef<any>(null);
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
-
-    useEffect(() => {
-        Animated.timing(fadeAnim, {
-            toValue: 1,
-            duration: 400,
-            delay: idx * 30,
-            useNativeDriver: true,
-        }).start();
-    }, [idx]);
 
     const openWhatsApp = () => {
         if (!phone) return;
@@ -162,31 +143,17 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
             <Pressable
-                onPressIn={() => animatePress(0.985)}
-                onPressOut={() => animatePress(1)}
                 unstable_pressDelay={50}
-                onPress={onPress}
+                onPress={() => onPress(company)}
+                style={({ pressed }) => [
+                    styles.card,
+                    {
+                        backgroundColor: isDark ? theme.card : "#FFFFFF",
+                        borderColor: theme.border,
+                    },
+                    pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+                ]}
             >
-                <Animated.View
-                    style={[
-                        {
-                            opacity: fadeAnim,
-                            transform: [
-                                { scale: scaleAnim },
-                                { translateY: fadeAnim.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) },
-                            ],
-                        },
-                    ]}
-                >
-                    <View
-                        style={[
-                            styles.card,
-                            {
-                                backgroundColor: isDark ? theme.card : "#FFFFFF",
-                                borderColor: theme.border,
-                            },
-                        ]}
-                    >
                         <View style={styles.cardHeader}>
                             <View style={[styles.companyBadgeIcon, { backgroundColor: color + (isDark ? "24" : "15") }]}>
                                 <Ionicons name="briefcase" size={18} color={color} />
@@ -229,7 +196,7 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
                                 style={styles.menuTrigger}
                                 onPress={(e) => {
                                     e?.stopPropagation?.();
-                                    onMenuPress();
+                                    onMenuPress(company);
                                 }}
                                 accessibilityRole="button"
                                 accessibilityLabel={`Actions for ${company.name}`}
@@ -303,12 +270,10 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
                                 </View>
                             );
                         })()}
-                    </View>
-                </Animated.View>
             </Pressable>
         </Swipeable>
     );
-};
+});
 
 export default function CompaniesScreen() {
     const themeCtx = useTheme() as any;
@@ -582,6 +547,19 @@ export default function CompaniesScreen() {
         [filters]
     );
 
+    const handleCompanyPress = useCallback((item: Company) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        router.push(`/company-detail?id=${item._id}`);
+    }, [router]);
+
+    const handleCompanyMenuPress = useCallback((item: Company) => {
+        openHub(item);
+    }, []);
+
     return (
         <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
             <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
@@ -720,37 +698,27 @@ export default function CompaniesScreen() {
             {loading && companies.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
             ) : (
-                    <FlatList
+                    <FlashList
                         data={filtered}
-                        keyExtractor={(item) => item._id}
+                        extraData={groups}
+                        keyExtractor={(item: Company) => item._id}
                         onScrollBeginDrag={() => {
                             if (activeRowRef.current) {
                                 activeRowRef.current.close();
                                 activeRowRef.current = null;
                             }
                         }}
-                        renderItem={({ item, index: idx }) => (
+                        renderItem={({ item, index: idx }: { item: Company; index: number }) => (
                             <CompanyCard
                                 company={item}
                                 idx={idx}
                                 groups={groups}
-                                onPress={() => {
-                                    if (activeRowRef.current) { 
-                                        activeRowRef.current.close(); 
-                                        activeRowRef.current = null; 
-                                        return; 
-                                    }
-                                    router.push(`/company-detail?id=${item._id}`);
-                                }}
-                                onMenuPress={() => openHub(item)}
+                                onPress={handleCompanyPress}
+                                onMenuPress={handleCompanyMenuPress}
                                 onSwipeWillOpen={onSwipeableWillOpen}
                             />
                         )}
                         contentContainerStyle={styles.list}
-                        initialNumToRender={8}
-                        maxToRenderPerBatch={10}
-                        windowSize={5}
-                        removeClippedSubviews={Platform.OS === 'android'}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}

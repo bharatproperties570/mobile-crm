@@ -1,33 +1,53 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect } from "react";
 import { Animated, Easing, StyleProp, StyleSheet, Text, View, ViewStyle } from "react-native";
 
-function usePulseOpacity(duration = 750) {
-    const opacity = useRef(new Animated.Value(1)).current;
+// Single shared global pulse driver so N live cards run 1 animation loop instead of N loops
+const sharedPulseOpacity = new Animated.Value(1);
+let sharedPulseSubscribers = 0;
+let sharedPulseAnimation: Animated.CompositeAnimation | null = null;
 
-    useEffect(() => {
-        const anim = Animated.loop(
+function subscribeSharedPulse(): Animated.Value {
+    sharedPulseSubscribers += 1;
+    if (sharedPulseSubscribers === 1) {
+        sharedPulseAnimation = Animated.loop(
             Animated.sequence([
-                Animated.timing(opacity, {
+                Animated.timing(sharedPulseOpacity, {
                     toValue: 0.2,
-                    duration,
+                    duration: 700,
                     easing: Easing.inOut(Easing.ease),
                     useNativeDriver: true,
                 }),
-                Animated.timing(opacity, {
+                Animated.timing(sharedPulseOpacity, {
                     toValue: 1,
-                    duration,
+                    duration: 700,
                     easing: Easing.inOut(Easing.ease),
                     useNativeDriver: true,
                 }),
             ])
         );
-        anim.start();
-        return () => {
-            anim.stop();
-        };
-    }, [opacity, duration]);
+        sharedPulseAnimation.start();
+    }
+    return sharedPulseOpacity;
+}
 
-    return opacity;
+function unsubscribeSharedPulse() {
+    sharedPulseSubscribers = Math.max(0, sharedPulseSubscribers - 1);
+    if (sharedPulseSubscribers === 0 && sharedPulseAnimation) {
+        sharedPulseAnimation.stop();
+        sharedPulseAnimation = null;
+        sharedPulseOpacity.setValue(1);
+    }
+}
+
+function usePulseOpacity() {
+    useEffect(() => {
+        subscribeSharedPulse();
+        return () => {
+            unsubscribeSharedPulse();
+        };
+    }, []);
+
+    return sharedPulseOpacity;
 }
 
 export interface LivePulseDotProps {
@@ -47,7 +67,7 @@ export function LivePulseDot({
     accessibilityLabel = "Live on website",
     testID,
 }: LivePulseDotProps) {
-    const opacity = usePulseOpacity(650);
+    const opacity = usePulseOpacity();
 
     return (
         <Animated.View
@@ -75,7 +95,7 @@ export interface LiveBlinkingPillProps {
 }
 
 export function LiveBlinkingPill({ label = "LIVE", testID }: LiveBlinkingPillProps) {
-    const opacity = usePulseOpacity(700);
+    const opacity = usePulseOpacity();
 
     return (
         <Animated.View

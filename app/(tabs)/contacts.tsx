@@ -97,8 +97,8 @@ const ContactCard = memo(
     }: {
         contact: Contact;
         idx: number;
-        onPress: () => void;
-        onMenuPress: () => void;
+        onPress: (contact: Contact) => void;
+        onMenuPress: (contact: Contact, accentColor: string) => void;
         onSwipeWillOpen?: (ref: any) => void;
     }) => {
         const { theme, isDarkMode } = useTheme();
@@ -115,26 +115,6 @@ const ContactCard = memo(
         const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
         const stageColor = stageColorMap[stageKey] ?? "#2563EB";
         const swipeableRef = useRef<any>(null);
-        const fadeAnim = useRef(new Animated.Value(0)).current;
-        const scaleAnim = useRef(new Animated.Value(1)).current;
-
-        useEffect(() => {
-            Animated.timing(fadeAnim, {
-                toValue: 1,
-                duration: 320,
-                delay: Math.min(idx, 10) * 25,
-                useNativeDriver: true,
-            }).start();
-        }, [idx, fadeAnim]);
-
-        const animatePress = (toValue: number) => {
-            Animated.spring(scaleAnim, {
-                toValue,
-                useNativeDriver: true,
-                tension: 100,
-                friction: 6,
-            }).start();
-        };
 
         const handleCall = () => {
             if (!phone) return Alert.alert("No Number", "Cannot initiate call without a phone number.");
@@ -237,34 +217,17 @@ const ContactCard = memo(
                 onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
             >
                 <Pressable
-                    onPressIn={() => animatePress(0.985)}
-                    onPressOut={() => animatePress(1)}
                     unstable_pressDelay={40}
-                    onPress={onPress}
+                    onPress={() => onPress(contact)}
+                    style={({ pressed }) => [
+                        styles.card,
+                        {
+                            backgroundColor: isDark ? theme.card : "#FFFFFF",
+                            borderColor: theme.border,
+                        },
+                        pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+                    ]}
                 >
-                    <Animated.View
-                        style={{
-                            opacity: fadeAnim,
-                            transform: [
-                                { scale: scaleAnim },
-                                {
-                                    translateY: fadeAnim.interpolate({
-                                        inputRange: [0, 1],
-                                        outputRange: [12, 0],
-                                    }),
-                                },
-                            ],
-                        }}
-                    >
-                        <View
-                            style={[
-                                styles.card,
-                                {
-                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
-                                    borderColor: theme.border,
-                                },
-                            ]}
-                        >
                             {/* Identity + Compact Meta Row */}
                             <View style={styles.cardTopRow}>
                                 <View style={[styles.avatar, { backgroundColor: color + (isDark ? "24" : "15") }]}>
@@ -319,7 +282,7 @@ const ContactCard = memo(
                                     style={styles.menuTrigger}
                                     onPress={(e) => {
                                         e?.stopPropagation?.();
-                                        onMenuPress();
+                                        onMenuPress(contact, color);
                                     }}
                                     accessibilityRole="button"
                                     accessibilityLabel={`Actions for ${name}`}
@@ -327,8 +290,6 @@ const ContactCard = memo(
                                     <Ionicons name="ellipsis-vertical" size={18} color={theme.textLight} />
                                 </TouchableOpacity>
                             </View>
-                        </View>
-                    </Animated.View>
                 </Pressable>
             </Swipeable>
         );
@@ -575,6 +536,19 @@ export default function ContactsScreen() {
         [filters]
     );
 
+    const handleContactPress = useCallback((item: Contact) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        router.push(`/contact-detail?id=${item._id}`);
+    }, [router]);
+
+    const handleContactMenuPress = useCallback((item: Contact, accentColor: string) => {
+        openHub(item, accentColor);
+    }, []);
+
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             {/* Deep Navy Hero Header matching Contact Details Page */}
@@ -728,15 +702,8 @@ export default function ContactsScreen() {
                             <ContactCard
                                 contact={item}
                                 idx={index}
-                                onPress={() => {
-                                    if (activeRowRef.current) {
-                                        activeRowRef.current.close();
-                                        activeRowRef.current = null;
-                                        return;
-                                    }
-                                    router.push(`/contact-detail?id=${item._id}`);
-                                }}
-                                onMenuPress={() => openHub(item, AVATAR_COLORS[index % AVATAR_COLORS.length])}
+                                onPress={handleContactPress}
+                                onMenuPress={handleContactMenuPress}
                                 onSwipeWillOpen={onSwipeableWillOpen}
                             />
                         )}
@@ -755,9 +722,9 @@ export default function ContactsScreen() {
                                 </Text>
                             </View>
                         )}
-                        initialNumToRender={25}
-                        maxToRenderPerBatch={30}
-                        windowSize={15}
+                        initialNumToRender={10}
+                        maxToRenderPerBatch={10}
+                        windowSize={5}
                         removeClippedSubviews={true}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.8}

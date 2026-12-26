@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { AppState } from 'react-native';
 import { Audio } from 'expo-av';
 import { useRouter } from 'expo-router';
@@ -45,6 +45,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const isInitialLoad = useRef(true);
   const appState = useRef(AppState.currentState);
   const pushRegisteredRef = useRef(false);
+  const lastSignatureRef = useRef<string>('');
 
   const loadSound = async () => {
     try {
@@ -101,8 +102,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
 
-        setNotifications(sortedNotifs);
-        setUnreadCount(newCount);
+        const signature = `${sortedNotifs.length}|${newCount}|${sortedNotifs.slice(0, 10).map((n) => `${n._id}:${n.isRead ? 1 : 0}`).join(',')}`;
+        if (signature !== lastSignatureRef.current) {
+          lastSignatureRef.current = signature;
+          setNotifications(sortedNotifs);
+          setUnreadCount(newCount);
+        }
         knownIdsRef.current = new Set(currentIds);
         isInitialLoad.current = false;
       }
@@ -113,27 +118,29 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [isAuthenticated]);
 
-  const markAsRead = async (id: string) => {
+  const markAsRead = useCallback(async (id: string) => {
     try {
       await api.put(`/notifications/${id}/read`);
       setNotifications(prev => 
         prev.map(n => n._id === id ? { ...n, isRead: true } : n)
       );
       setUnreadCount(prev => Math.max(0, prev - 1));
+      lastSignatureRef.current = '';
     } catch (error) {
       console.warn('Failed to mark notification as read', error);
     }
-  };
+  }, []);
 
-  const markAllAsRead = async () => {
+  const markAllAsRead = useCallback(async () => {
     try {
       await api.put('/notifications/read-all');
       setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
       setUnreadCount(0);
+      lastSignatureRef.current = '';
     } catch (error) {
       console.warn('Failed to mark all as read', error);
     }
-  };
+  }, []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextAppState => {
@@ -195,6 +202,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       };
     } else {
         pushRegisteredRef.current = false;
+        lastSignatureRef.current = '';
         setNotifications([]);
         setUnreadCount(0);
         knownIdsRef.current = new Set();
@@ -203,15 +211,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [isAuthenticated, fetchNotifications, router]);
 
+  const contextValue = useMemo(() => ({
+    notifications,
+    unreadCount,
+    loading,
+    fetchNotifications,
+    markAsRead,
+    markAllAsRead,
+  }), [notifications, unreadCount, loading, fetchNotifications, markAsRead, markAllAsRead]);
+
   return (
-    <NotificationContext.Provider value={{
-      notifications,
-      unreadCount,
-      loading,
-      fetchNotifications,
-      markAsRead,
-      markAllAsRead
-    }}>
+    <NotificationContext.Provider value={contextValue}>
       {children}
     </NotificationContext.Provider>
   );

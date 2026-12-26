@@ -471,6 +471,8 @@ export default function MissionControlScreen() {
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const rotateAnim = useRef(new Animated.Value(0)).current;
+    const lastFetchAtRef = useRef<number>(0);
+    const syncDirtyRef = useRef<boolean>(false);
 
     const fetchData = useCallback(async () => {
         if (!isAuthenticated) {
@@ -564,6 +566,8 @@ export default function MissionControlScreen() {
                 }));
             }
 
+            lastFetchAtRef.current = Date.now();
+            syncDirtyRef.current = false;
             Animated.timing(fadeAnim, {
                 toValue: 1,
                 duration: 800,
@@ -579,7 +583,14 @@ export default function MissionControlScreen() {
 
     useFocusEffect(
         useCallback(() => {
-            fetchData();
+            const now = Date.now();
+            if (
+                lastFetchAtRef.current === 0 ||
+                syncDirtyRef.current ||
+                now - lastFetchAtRef.current > 60000
+            ) {
+                fetchData();
+            }
         }, [fetchData])
     );
 
@@ -590,6 +601,7 @@ export default function MissionControlScreen() {
 
         const handleSync = (detail: any) => {
             console.log("[Dashboard] Sync event received, refreshing stats:", detail);
+            syncDirtyRef.current = true;
             fetchData();
         };
 

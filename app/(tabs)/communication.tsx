@@ -1,12 +1,14 @@
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { useState, useCallback, useEffect, useRef, useMemo, memo } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     Animated, ActivityIndicator, RefreshControl, TextInput,
-    Modal, Pressable, Alert, FlatList, StatusBar
+    Modal, Pressable, Alert, StatusBar
 } from 'react-native';
+import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useTheme } from '@/context/ThemeContext';
+import { resolveThemeAccents } from '@/utils/themeAccents';
 import { getMessagingStream } from '@/services/activities.service';
 import {
     getEmails,
@@ -64,16 +66,18 @@ function getInitials(n = '') {
 }
 
 export default function CommunicationHub() {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
     const router = useRouter();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const isDark = accents.isDark;
     const pageBg = isDark ? theme.background : '#F8FAFC';
     const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
     const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
     const primaryText = isDark ? (theme.text || '#FFFFFF') : '#0F172A';
     const secondaryText = isDark ? (theme.textSecondary || '#CBD5E1') : (theme.textSecondary || '#475569');
     const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textMuted || theme.textLight || '#64748B');
-    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
+    const accentBlue = accents.primary;
 
     const [channel, setChannel] = useState('all');
     const [subTab, setSubTab] = useState('all'); // all | unread | matched | unmatched | groups
@@ -461,21 +465,41 @@ export default function CommunicationHub() {
         failed: activities.filter(a => a.outcome === 'Failed').length
     }), [activities, emails, aiConvos]);
 
+    const handleInboxPress = useCallback((item: any) => {
+        router.push({
+            pathname: "/conversation",
+            params: {
+                id: item.id,
+                participant: item.participant,
+                phone: item.phone || '',
+                via: item.via,
+                ...(item.email ? { email: String(item.email) } : {}),
+                ...(item.status ? { status: String(item.status) } : {}),
+                ...(item.entityId ? { entityId: String(item.entityId) } : {}),
+                ...(item.entityType ? { entityType: String(item.entityType) } : {}),
+            }
+        });
+    }, [router]);
+
+    const handleInboxLongPress = useCallback((item: any) => {
+        setSelectedItem(item);
+    }, []);
+
     return (
         <View style={[styles.container, { backgroundColor: pageBg }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.topRow}>
                         <View style={{ flex: 1 }}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.title}>Communication Hub</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{displayItems.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{displayItems.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>Unified Enterprise Stream</Text>
@@ -491,14 +515,14 @@ export default function CommunicationHub() {
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => setFilterVisible(true)}
-                                style={[styles.heroIconBtn, activeCommFilterCount > 0 && { backgroundColor: '#2563EB' }]}
+                                style={[styles.heroIconBtn, activeCommFilterCount > 0 && { backgroundColor: accents.primary }]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Filter inbox"
                             >
                                 <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                                 {activeCommFilterCount > 0 && (
                                     <View style={styles.filterBadge}>
-                                        <Text style={styles.filterBadgeText}>{activeCommFilterCount}</Text>
+                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeCommFilterCount}</Text>
                                     </View>
                                 )}
                             </TouchableOpacity>
@@ -515,7 +539,7 @@ export default function CommunicationHub() {
 
                     {/* KPI Bar */}
                     <View style={styles.kpiRow}>
-                        <KPIItem label="Total" value={kpis.total} color="#60A5FA" icon="globe" />
+                        <KPIItem label="Total" value={kpis.total} color={accents.primary} icon="globe" />
                         <KPIItem label="Matched" value={kpis.matched} color="#34D399" icon="link" />
                         <KPIItem label="AI" value={kpis.ai} color="#A78BFA" icon="chatbox" />
                         <KPIItem label="Failed" value={kpis.failed} color="#F87171" icon="alert-circle" />
@@ -531,7 +555,7 @@ export default function CommunicationHub() {
                             placeholderTextColor="#94A3B8"
                             style={styles.searchInput}
                         />
-                        {searching && <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />}
+                        {searching && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
                         {searchQ.length > 0 && (
                             <TouchableOpacity onPress={() => setSearchQ('')} accessibilityLabel="Clear search">
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
@@ -546,6 +570,7 @@ export default function CommunicationHub() {
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.channelScroll}>
                     {CHANNELS.map(ch => {
                         const isActive = channel === ch.id;
+                        const chipColor = ch.id === 'all' ? accents.primary : ch.color;
                         return (
                             <TouchableOpacity
                                 key={ch.id}
@@ -553,7 +578,7 @@ export default function CommunicationHub() {
                                 style={[
                                     styles.channelTab,
                                     isActive
-                                        ? { backgroundColor: ch.color, borderColor: ch.color }
+                                        ? { backgroundColor: chipColor, borderColor: chipColor }
                                         : {
                                               backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : '#F8FAFC',
                                               borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0',
@@ -616,15 +641,15 @@ export default function CommunicationHub() {
                         </View>
                     )}
 
-                    <FlatList
+                    <FlashList
                         data={displayItems}
-                        keyExtractor={item => `${item.id}_${item.via}`}
+                        keyExtractor={(item: any) => `${item.id}_${item.via}`}
                         contentContainerStyle={styles.listContent}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
                         ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 18 }} /> : null}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => fetchAll(true, 1, false)} tintColor={accentBlue} />}
-                        renderItem={({ item }) => (
+                        renderItem={({ item }: { item: any }) => (
                             <InboxRow
                                 item={item}
                                 cardBg={cardBg}
@@ -633,22 +658,8 @@ export default function CommunicationHub() {
                                 secondaryText={secondaryText}
                                 mutedText={mutedText}
                                 isDark={isDark}
-                                onPress={() => {
-                                    router.push({
-                                        pathname: "/conversation",
-                                        params: {
-                                            id: item.id,
-                                            participant: item.participant,
-                                            phone: item.phone || '',
-                                            via: item.via,
-                                            ...(item.email ? { email: String(item.email) } : {}),
-                                            ...(item.status ? { status: String(item.status) } : {}),
-                                            ...(item.entityId ? { entityId: String(item.entityId) } : {}),
-                                            ...(item.entityType ? { entityType: String(item.entityType) } : {}),
-                                        }
-                                    });
-                                }}
-                                onLongPress={() => setSelectedItem(item)}
+                                onPress={handleInboxPress}
+                                onLongPress={handleInboxLongPress}
                             />
                         )}
                         ListEmptyComponent={
@@ -657,8 +668,8 @@ export default function CommunicationHub() {
                                     style={[
                                         styles.emptyIconWrap,
                                         {
-                                            backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF',
-                                            borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE',
+                                            backgroundColor: accents.primaryTint,
+                                            borderColor: accents.borderFocus,
                                         },
                                     ]}
                                 >
@@ -666,7 +677,7 @@ export default function CommunicationHub() {
                                 </View>
                                 <Text style={[styles.emptyTitle, { color: primaryText }]}>No Conversations</Text>
                                 <Text style={[styles.emptySub, { color: mutedText }]}>This channel is currently silent.</Text>
-                                <TouchableOpacity onPress={() => fetchAll(true)} style={[styles.refreshEmptyBtn, { backgroundColor: '#2563EB' }]}>
+                                <TouchableOpacity onPress={() => fetchAll(true)} style={[styles.refreshEmptyBtn, { backgroundColor: accents.primary }]}>
                                     <Text style={{ color: '#fff', fontWeight: '800' }}>Refresh Stream</Text>
                                 </TouchableOpacity>
                             </View>
@@ -974,7 +985,7 @@ export default function CommunicationHub() {
                         <ActionSheetHeader
                             title="Sort Inbox"
                             subtitle="Order conversations chronologically"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortVisible(false)}
                             accessibilityLabel="Close sort modal"
@@ -996,7 +1007,7 @@ export default function CommunicationHub() {
                                             styles.actionBtn,
                                             {
                                                 borderColor: selected ? accentBlue : cardBorder,
-                                                backgroundColor: selected ? (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF') : 'transparent',
+                                                backgroundColor: selected ? accents.primaryTint : 'transparent',
                                             },
                                         ]}
                                     >
@@ -1062,32 +1073,20 @@ function ActionBtn({ icon, label, onPress, color, isCancel, isDark, cardBorder, 
     );
 }
 
-function InboxRow({ item, cardBg, cardBorder, primaryText, secondaryText, mutedText, isDark, onPress, onLongPress }: any) {
+const InboxRow = memo(function InboxRow({ item, cardBg, cardBorder, primaryText, secondaryText, mutedText, isDark, onPress, onLongPress }: any) {
     const ch = CHANNELS.find(c => c.id === item.via) || CHANNELS[0];
     const outcomeColor = OUTCOME_COLOR[item.outcome] || '#64748B';
 
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
-
     return (
         <Pressable
-            onPressIn={() => animatePress(0.98)}
-            onPressOut={() => animatePress(1)}
-            onPress={onPress}
-            onLongPress={onLongPress}
-        >
-            <Animated.View style={[
+            onPress={() => onPress(item)}
+            onLongPress={() => onLongPress(item)}
+            style={({ pressed }) => [
                 styles.inboxRow,
-                { backgroundColor: cardBg, borderColor: cardBorder, transform: [{ scale: scaleAnim }] }
-            ]}>
+                { backgroundColor: cardBg, borderColor: cardBorder },
+                pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+            ]}
+        >
                 <View style={[styles.avatar, { backgroundColor: ch.color + (isDark ? '22' : '15'), borderColor: ch.color + '40' }]}>
                     <Text style={[styles.avatarText, { color: ch.color }]}>{getInitials(item.participant)}</Text>
                     <View style={[styles.channelIconSmall, { backgroundColor: ch.color, borderColor: cardBg }]}>
@@ -1134,7 +1133,7 @@ function InboxRow({ item, cardBg, cardBorder, primaryText, secondaryText, mutedT
                     </View>
                 </View>
                 <TouchableOpacity
-                    onPress={onLongPress}
+                    onPress={() => onLongPress(item)}
                     style={[styles.moreBtn, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#F8FAFC', borderColor: cardBorder }]}
                     accessibilityRole="button"
                     accessibilityLabel="Open conversation actions"
@@ -1142,10 +1141,9 @@ function InboxRow({ item, cardBg, cardBorder, primaryText, secondaryText, mutedT
                 >
                     <Ionicons name="ellipsis-vertical" size={16} color={mutedText} />
                 </TouchableOpacity>
-            </Animated.View>
         </Pressable>
     );
-}
+});
 
 const styles = StyleSheet.create({
     container: { flex: 1 },

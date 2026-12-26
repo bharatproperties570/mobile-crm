@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useMemo, memo, useRef } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView,
+    View, Text, StyleSheet, TouchableOpacity, ScrollView,
     TextInput, RefreshControl, ActivityIndicator, Dimensions, Alert, Linking, Animated, Modal, Pressable, Vibration, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -147,12 +148,12 @@ const TYPE_ICONS: Record<string, string> = {
 
 const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail, onMenuPress, viewMode, onSwipeWillOpen }: {
     item: Inventory;
-    onPress: () => void;
-    onCall: () => void;
-    onWhatsApp: () => void;
-    onSMS: () => void;
-    onEmail: () => void;
-    onMenuPress: () => void;
+    onPress: (item: Inventory) => void;
+    onCall: (item: Inventory) => void;
+    onWhatsApp: (item: Inventory) => void;
+    onSMS: (item: Inventory) => void;
+    onEmail: (item: Inventory) => void;
+    onMenuPress: (item: Inventory) => void;
     viewMode: 'list' | 'grid';
     onSwipeWillOpen?: (ref: any) => void;
 }) => {
@@ -163,17 +164,6 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
     const { findUser } = useUsers();
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const swipeableRef = useRef<any>(null);
-
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
 
     const statusColors = isDark ? STATUS_COLORS_DARK : STATUS_COLORS_LIGHT;
 
@@ -217,11 +207,11 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
 
     const renderRightActions = () => (
         <View style={styles.rightActions}>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#1E3A8A' : '#3B82F6' }]} onPress={() => { swipeableRef.current?.close(); onCall(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#1E3A8A' : '#3B82F6' }]} onPress={() => { swipeableRef.current?.close(); onCall(item); }}>
                 <Ionicons name="call" size={22} color="#fff" />
                 <Text style={styles.swipeLabel}>Call</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#1E293B' : '#64748B' }]} onPress={() => { swipeableRef.current?.close(); onSMS(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#1E293B' : '#64748B' }]} onPress={() => { swipeableRef.current?.close(); onSMS(item); }}>
                 <Ionicons name="chatbubble" size={20} color="#fff" />
                 <Text style={styles.swipeLabel}>SMS</Text>
             </TouchableOpacity>
@@ -230,11 +220,11 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
 
     const renderLeftActions = () => (
         <View style={styles.leftActions}>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#166534' : '#25D366' }]} onPress={() => { swipeableRef.current?.close(); onWhatsApp(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? '#166534' : '#25D366' }]} onPress={() => { swipeableRef.current?.close(); onWhatsApp(item); }}>
                 <Ionicons name="logo-whatsapp" size={22} color="#fff" />
                 <Text style={styles.swipeLabel}>WhatsApp</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? theme.success + '20' : '#BBF7D0' }]} onPress={() => { swipeableRef.current?.close(); onEmail(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: isDark ? theme.success + '20' : '#BBF7D0' }]} onPress={() => { swipeableRef.current?.close(); onEmail(item); }}>
                 <Ionicons name="mail" size={22} color={isDark ? theme.success : '#166534'} />
                 <Text style={[styles.swipeLabel, { color: isDark ? theme.success : '#166534' }]}>Email</Text>
             </TouchableOpacity>
@@ -243,27 +233,26 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
 
     if (viewMode === 'grid') {
         return (
-            <Pressable 
-                onPressIn={() => animatePress(0.97)}
-                onPressOut={() => animatePress(1)}
-                onPress={onPress}
-            >
-                <Animated.View style={[
-                    styles.gridCard, 
+            <Pressable
+                onPress={() => onPress(item)}
+                style={({ pressed }) => [
+                    styles.gridCard,
                     {
                         width: gridColumnWidth,
+                        marginHorizontal: 5,
                         backgroundColor: dealCardTheme.intent ? dealCardTheme.backgroundColor : theme.card,
                         borderColor: theme.border,
                         ...(dealCardTheme.borderLeftColor
                             ? { borderLeftColor: dealCardTheme.borderLeftColor, borderLeftWidth: 4 }
                             : {}),
-                        transform: [{ scale: scaleAnim }],
-                    }
-                ]}>
+                    },
+                    pressed && { opacity: 0.9, transform: [{ scale: 0.975 }] },
+                ]}
+            >
                 <View style={[styles.gridMediaSlot, { backgroundColor: statusColor + (isDark ? '20' : '10') }]}>
                     <Ionicons name={iconName as any} size={32} color={statusColor} />
                     <View style={[styles.gridStatusDot, { backgroundColor: statusColor }]} />
-                    <TouchableOpacity style={styles.gridMenuTrigger} onPress={onMenuPress}>
+                    <TouchableOpacity style={styles.gridMenuTrigger} onPress={() => onMenuPress(item)}>
                         <Ionicons name="ellipsis-horizontal" size={18} color={statusColor} />
                     </TouchableOpacity>
                 </View>
@@ -271,8 +260,7 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
                     <Text style={[styles.gridProject, { color: theme.text }]} numberOfLines={1}>{item.projectName}</Text>
                     <Text style={[styles.gridUnit, { color: theme.textSecondary }]}>{item.block} • {item.unitNumber || item.unitNo}</Text>
                 </View>
-            </Animated.View>
-        </Pressable>
+            </Pressable>
         );
     }
 
@@ -285,24 +273,20 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
             <Pressable
-                onPressIn={() => animatePress(0.985)}
-                onPressOut={() => animatePress(1)}
-                onPress={onPress}
+                testID={`inventory-card-${item._id}`}
+                onPress={() => onPress(item)}
+                style={({ pressed }) => [
+                    styles.listCard,
+                    {
+                        backgroundColor: dealCardTheme.backgroundColor,
+                        borderColor: theme.border,
+                        ...(dealCardTheme.borderLeftColor
+                            ? { borderLeftColor: dealCardTheme.borderLeftColor, borderLeftWidth: 4 }
+                            : {}),
+                    },
+                    pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+                ]}
             >
-                <Animated.View
-                    testID={`inventory-card-${item._id}`}
-                    style={[
-                        styles.listCard,
-                        {
-                            backgroundColor: dealCardTheme.backgroundColor,
-                            borderColor: theme.border,
-                            ...(dealCardTheme.borderLeftColor
-                                ? { borderLeftColor: dealCardTheme.borderLeftColor, borderLeftWidth: 4 }
-                                : {}),
-                            transform: [{ scale: scaleAnim }],
-                        },
-                    ]}
-                >
                     <View style={styles.listMain}>
                         <View style={styles.listHeader}>
                             <View style={styles.headerLeftWrap}>
@@ -336,7 +320,7 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
                                     style={styles.menuTrigger}
                                     onPress={(e) => {
                                         e?.stopPropagation?.();
-                                        onMenuPress();
+                                        onMenuPress(item);
                                     }}
                                     accessibilityRole="button"
                                     accessibilityLabel={`Actions for ${item.unitNumber || item.unitNo || 'unit'}`}
@@ -447,7 +431,6 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
                             })()}
                         </View>
                     </View>
-                </Animated.View>
             </Pressable>
         </Swipeable>
     );
@@ -455,10 +438,10 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
 
 // Senior Optimization: Memoize the card to prevent expensive re-renders during high-frequency events (like search typing)
 const MemoizedInventoryCard = memo(InventoryCard, (prev, next) => {
-    return prev.item._id === next.item._id && 
+    return prev.item === next.item &&
            prev.viewMode === next.viewMode &&
-           prev.item.status === next.item.status &&
-           prev.item.assignedTo === next.item.assignedTo;
+           prev.onPress === next.onPress &&
+           prev.onMenuPress === next.onMenuPress;
 });
 
 export default function InventoryScreen() {
@@ -723,6 +706,43 @@ export default function InventoryScreen() {
         }
     };
 
+    const handleInvPress = useCallback((item: Inventory) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        router.push({
+            pathname: "/inventory-detail",
+            params: {
+                id: item._id,
+                _unitNo: item.unitNumber || item.unitNo || "N/A",
+                _projectName: item.projectName || "N/A",
+                _status: typeof item.status === 'object' ? (item.status as any)._id : item.status
+            }
+        });
+    }, [router]);
+
+    const handleInvCall = useCallback((item: Inventory) => handleCommunicationAction(item, 'CALL'), [handleCommunicationAction]);
+    const handleInvWhatsApp = useCallback((item: Inventory) => handleCommunicationAction(item, 'WHATSAPP'), [handleCommunicationAction]);
+    const handleInvSMS = useCallback((item: Inventory) => handleCommunicationAction(item, 'SMS'), [handleCommunicationAction]);
+    const handleInvEmail = useCallback((item: Inventory) => handleCommunicationAction(item, 'EMAIL'), [handleCommunicationAction]);
+    const handleInvMenu = useCallback((item: Inventory) => openHub(item), []);
+
+    const renderInventoryItem = useCallback(({ item }: { item: Inventory }) => (
+        <MemoizedInventoryCard
+            item={item}
+            viewMode={viewMode}
+            onPress={handleInvPress}
+            onCall={handleInvCall}
+            onWhatsApp={handleInvWhatsApp}
+            onSMS={handleInvSMS}
+            onEmail={handleInvEmail}
+            onMenuPress={handleInvMenu}
+            onSwipeWillOpen={onSwipeableWillOpen}
+        />
+    ), [viewMode, handleInvPress, handleInvCall, handleInvWhatsApp, handleInvSMS, handleInvEmail, handleInvMenu, onSwipeableWillOpen]);
+
     const handleQuickFilter = (type: 'active' | 'inactive') => {
         const nextCat: 'Active' | 'InActive' = type === 'active' ? 'Active' : 'InActive';
         const isClearing = activeQuickFilter === nextCat;
@@ -947,53 +967,22 @@ export default function InventoryScreen() {
             {loading && inventory.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color={accents.primaryTint} /></View>
             ) : (
-                <FlatList
+                <FlashList
                     data={filtered}
                     key={viewMode}
-                    keyExtractor={(item) => item._id}
+                    extraData={viewMode}
+                    keyExtractor={(item: Inventory) => item._id}
                     numColumns={viewMode === 'grid' ? 2 : 1}
-                    columnWrapperStyle={viewMode === 'grid' ? styles.gridRow : undefined}
                     onScrollBeginDrag={() => {
                         if (activeRowRef.current) {
                             activeRowRef.current.close();
                             activeRowRef.current = null;
                         }
                     }}
-                    renderItem={({ item }) => (
-                            <MemoizedInventoryCard
-                            item={item}
-                            viewMode={viewMode}
-                            onPress={() => {
-                                if (activeRowRef.current) { 
-                                    activeRowRef.current.close(); 
-                                    activeRowRef.current = null; 
-                                    return; 
-                                }
-                                router.push({
-                                    pathname: "/inventory-detail",
-                                    params: { 
-                                        id: item._id,
-                                        _unitNo: item.unitNumber || item.unitNo || "N/A",
-                                        _projectName: item.projectName || "N/A",
-                                        _status: typeof item.status === 'object' ? (item.status as any)._id : item.status
-                                    }
-                                });
-                            }}
-                            onCall={() => handleCall(item)}
-                            onWhatsApp={() => handleWhatsApp(item)}
-                            onSMS={() => handleSMS(item)}
-                            onEmail={() => handleEmail(item)}
-                            onMenuPress={() => openHub(item)}
-                            onSwipeWillOpen={onSwipeableWillOpen}
-                        />
-                    )}
-                    contentContainerStyle={styles.list}
-                    initialNumToRender={10}
-                    maxToRenderPerBatch={10}
-                    windowSize={5}
+                    renderItem={renderInventoryItem}
+                    contentContainerStyle={viewMode === 'grid' ? { ...styles.list, paddingHorizontal: 5 } : styles.list}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
-                    removeClippedSubviews={true}
                     refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
                     ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={theme.primary} style={{ marginVertical: 10 }} /> : null}
                     ListEmptyComponent={

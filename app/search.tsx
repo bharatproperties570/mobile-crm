@@ -4,13 +4,13 @@ import {
     Text,
     StyleSheet,
     TextInput,
-    FlatList,
     ScrollView,
     TouchableOpacity,
     ActivityIndicator,
     SafeAreaView,
     Keyboard,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -63,7 +63,7 @@ const ResultItem = memo(
         mutedColor,
     }: {
         item: SearchResult;
-        onPress: () => void;
+        onPress: (item: SearchResult) => void;
         cardBg: string;
         borderColor: string;
         textColor: string;
@@ -71,7 +71,7 @@ const ResultItem = memo(
     }) => (
         <TouchableOpacity
             style={[styles.resultItem, { backgroundColor: cardBg, borderColor }]}
-            onPress={onPress}
+            onPress={() => onPress(item)}
             activeOpacity={0.75}
         >
             <View style={[styles.iconBox, { backgroundColor: item.color + "18" }]}>
@@ -296,6 +296,12 @@ export default function SearchScreen() {
         };
     }, []);
 
+    const handleResultPress = useCallback((item: SearchResult) => {
+        Keyboard.dismiss();
+        saveRecentSearch(query);
+        router.push(item.route as any);
+    }, [query, saveRecentSearch, router]);
+
     return (
         <SafeAreaView style={[styles.container, { backgroundColor: bg }]}>
             <View style={[styles.navyHeader, { backgroundColor: "#0B1E3D" }]}>
@@ -356,28 +362,20 @@ export default function SearchScreen() {
                 </ScrollView>
             </View>
 
-            <FlatList
+            <FlashList
                 data={results}
-                keyExtractor={(item) => `${item.type}-${item.id}`}
-                renderItem={({ item }) => (
+                keyExtractor={(item: SearchResult) => `${item.type}-${item.id}`}
+                renderItem={({ item }: { item: SearchResult }) => (
                     <ResultItem
                         item={item}
                         cardBg={cardBg}
                         borderColor={borderColor}
                         textColor={textColor}
                         mutedColor={mutedColor}
-                        onPress={() => {
-                            Keyboard.dismiss();
-                            saveRecentSearch(query);
-                            router.push(item.route as any);
-                        }}
+                        onPress={handleResultPress}
                     />
                 )}
                 contentContainerStyle={styles.list}
-                initialNumToRender={10}
-                maxToRenderPerBatch={10}
-                windowSize={5}
-                removeClippedSubviews={true}
                 ListEmptyComponent={
                     !loading && query.trim().length >= 2 ? (
                         <View style={styles.empty}>

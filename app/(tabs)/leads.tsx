@@ -1,9 +1,10 @@
 import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
+    View, Text, StyleSheet, TouchableOpacity,
     TextInput, RefreshControl, ActivityIndicator, Alert, Linking,
     Modal, Animated, Dimensions, Pressable, ScrollView, Vibration, Platform, SectionList, Switch, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { shareContent } from "@/utils/share";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -425,7 +426,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
             <TouchableOpacity 
                 activeOpacity={0.6}
                 style={[styles.swipeBtn, { backgroundColor: theme.primary }]} 
-                onPress={() => { swipeableRef.current?.close(); onAction('Call'); }}
+                onPress={() => { swipeableRef.current?.close(); onAction(lead, 'Call'); }}
             >
                 <View style={{ alignItems: 'center' }}>
                     <Ionicons name="call" size={20} color="#fff" />
@@ -435,7 +436,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
             <TouchableOpacity 
                 activeOpacity={0.6}
                 style={[styles.swipeBtn, { backgroundColor: '#25D366' }]} 
-                onPress={() => { swipeableRef.current?.close(); onAction('WhatsApp'); }}
+                onPress={() => { swipeableRef.current?.close(); onAction(lead, 'WhatsApp'); }}
             >
                 <View style={{ alignItems: 'center' }}>
                     <Ionicons name="logo-whatsapp" size={20} color="#fff" />
@@ -450,7 +451,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
             <TouchableOpacity 
                 activeOpacity={0.6}
                 style={[styles.swipeBtn, { backgroundColor: '#3B82F6' }]} 
-                onPress={() => { swipeableRef.current?.close(); onAction('SMS'); }}
+                onPress={() => { swipeableRef.current?.close(); onAction(lead, 'SMS'); }}
             >
                 <View style={{ alignItems: 'center' }}>
                     <Ionicons name="chatbubble-ellipses" size={20} color="#fff" />
@@ -460,7 +461,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
             <TouchableOpacity 
                 activeOpacity={0.6}
                 style={[styles.swipeBtn, { backgroundColor: '#F59E0B' }]} 
-                onPress={() => { swipeableRef.current?.close(); onAction('Email'); }}
+                onPress={() => { swipeableRef.current?.close(); onAction(lead, 'Email'); }}
             >
                 <View style={{ alignItems: 'center' }}>
                     <Ionicons name="mail" size={20} color="#fff" />
@@ -483,7 +484,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
             onSwipeableWillOpen={() => onSwipeWillOpen(swipeableRef.current)}
         >
             <Pressable
-                onPress={onPress}
+                onPress={() => onPress(lead)}
                 unstable_pressDelay={50}
                 style={({ pressed }) => [{ opacity: pressed ? 0.75 : 1 }]}
             >
@@ -520,7 +521,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
                                     <TouchableOpacity
                                         onPress={(e) => {
                                             e?.stopPropagation?.();
-                                            onMore();
+                                            onMore(lead);
                                         }}
                                         style={styles.moreBtn}
                                         accessibilityRole="button"
@@ -1220,45 +1221,53 @@ export default function LeadsScreen() {
         </View>
     );
 
+    const handleLeadPress = useCallback((item: any) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        router.push(`/lead-detail?id=${item._id}`);
+    }, [router]);
+
+    const handleLeadMore = useCallback((item: any) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        setSelectedLead(item);
+        setSheetVisible(true);
+    }, []);
+
+    const handleLeadAction = useCallback((item: any, type: string) => {
+        handleCommunicationAction(item, type);
+    }, [handleCommunicationAction]);
+
+    const renderLeadItem = useCallback(({ item, index }: { item: any; index: number }) => (
+        <LeadCard
+            lead={item}
+            index={index}
+            liveScore={liveScores[item._id]}
+            onPress={handleLeadPress}
+            onMore={handleLeadMore}
+            onAction={handleLeadAction}
+            onSwipeWillOpen={onSwipeableWillOpen}
+        />
+    ), [liveScores, handleLeadPress, handleLeadMore, handleLeadAction, onSwipeableWillOpen]);
+
     return (
         <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
             <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
             {renderHeader()}
             <ActiveFilterChipsBar chips={leadFilterChips} onClearAll={() => setAdvFilters(EMPTY_LEAD_FILTERS)} />
-            <FlatList
+            <FlashList
                 data={leads}
-                renderItem={({ item, index }) => (
-                    <LeadCard
-                        lead={item}
-                        index={index}
-                        liveScore={liveScores[item._id]}
-                        onPress={() => {
-                            if (activeRowRef.current) {
-                                activeRowRef.current.close();
-                                activeRowRef.current = null;
-                                return;
-                            }
-                            router.push(`/lead-detail?id=${item._id}`);
-                        }}
-                        onMore={() => {
-                            if (activeRowRef.current) {
-                                activeRowRef.current.close();
-                                activeRowRef.current = null;
-                                return;
-                            }
-                            setSelectedLead(item); setSheetVisible(true);
-                        }}
-                        onAction={(type: string) => handleCommunicationAction(item, type)}
-                        onSwipeWillOpen={onSwipeableWillOpen}
-                    />
-                )}
-                keyExtractor={(item) => item._id}
+                extraData={liveScores}
+                renderItem={renderLeadItem}
+                keyExtractor={(item: any) => item._id}
                 onEndReached={loadMore}
                 onEndReachedThreshold={0.5}
-                initialNumToRender={8}
-                maxToRenderPerBatch={10}
-                windowSize={5}
-                removeClippedSubviews={Platform.OS === 'android'}
                 onScrollBeginDrag={() => {
                     if (activeRowRef.current) {
                         activeRowRef.current.close();

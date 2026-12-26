@@ -1,5 +1,6 @@
 // v1.0.2 - Fixed 401 handling
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { InteractionManager } from 'react-native';
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
@@ -34,6 +35,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const refreshProjects = useCallback(async () => {
         if (inFlightRef.current) return;
         inFlightRef.current = true;
+        let hydratedFromCache = false;
         // 1. Try cache first
         try {
             const cached = await AsyncStorage.getItem("@cache_projects");
@@ -48,6 +50,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     });
                     setProjectIndex(index);
                     setLoading(false);
+                    hydratedFromCache = true;
                 }
             }
         } catch (e) { console.warn("[ProjectContext] Cache read failed", e); }
@@ -56,6 +59,16 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
             inFlightRef.current = false;
             setLoading(false);
             return;
+        }
+
+        if (hydratedFromCache) {
+            await new Promise<void>((resolve) => {
+                if (typeof InteractionManager?.runAfterInteractions === 'function') {
+                    InteractionManager.runAfterInteractions(() => resolve());
+                } else {
+                    resolve();
+                }
+            });
         }
 
         try {

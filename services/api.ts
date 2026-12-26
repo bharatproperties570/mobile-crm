@@ -196,22 +196,48 @@ function extractTargetFromCacheStorageKey(cacheKey: string): string | null {
   return null;
 }
 
-async function scrubForbiddenCacheEntries(legacyKey: string, scopedKey: string): Promise<void> {
-  await AsyncStorage.removeItem(legacyKey).catch(() => {});
-  await AsyncStorage.removeItem(scopedKey).catch(() => {});
-  try {
-    const allKeys = await AsyncStorage.getAllKeys();
-    const staleForbiddenKeys = allKeys.filter((k) => {
-      if (!k.startsWith(OFFLINE_CACHE_LEGACY_PREFIX)) return false;
-      const target = extractTargetFromCacheStorageKey(k);
-      return !target || !isEligibleOfflineGetCacheUrl(target);
-    });
-    if (staleForbiddenKeys.length > 0) {
-      await AsyncStorage.multiRemove(staleForbiddenKeys);
+let legacyCacheScrubDone = false;
+let legacyCacheScrubPromise: Promise<void> | null = null;
+const scrubbedForbiddenKeyPairSet = new Set<string>();
+
+function runLegacyForbiddenCacheSweepOnce(): Promise<void> {
+  if (legacyCacheScrubDone) return Promise.resolve();
+  if (legacyCacheScrubPromise) return legacyCacheScrubPromise;
+  legacyCacheScrubPromise = (async () => {
+    try {
+      const allKeys = await AsyncStorage.getAllKeys();
+      const staleForbiddenKeys = allKeys.filter((k) => {
+        if (!k.startsWith(OFFLINE_CACHE_LEGACY_PREFIX)) return false;
+        const target = extractTargetFromCacheStorageKey(k);
+        return !target || !isEligibleOfflineGetCacheUrl(target);
+      });
+      if (staleForbiddenKeys.length > 0) {
+        await AsyncStorage.multiRemove(staleForbiddenKeys);
+      }
+      legacyCacheScrubDone = true;
+    } catch {
+      // Non-fatal cache cleanup best effort
+    } finally {
+      legacyCacheScrubPromise = null;
     }
-  } catch {
-    // Non-fatal cache cleanup best effort
+  })();
+  return legacyCacheScrubPromise;
+}
+
+async function scrubForbiddenCacheEntries(
+  legacyKey: string,
+  scopedKey: string,
+  forceRemovePair = false
+): Promise<void> {
+  if (!forceRemovePair && legacyCacheScrubDone && scrubbedForbiddenKeyPairSet.has(scopedKey)) {
+    return;
   }
+  await AsyncStorage.multiRemove([legacyKey, scopedKey]).catch(() => {});
+  if (scrubbedForbiddenKeyPairSet.size >= 500) {
+    scrubbedForbiddenKeyPairSet.clear();
+  }
+  scrubbedForbiddenKeyPairSet.add(scopedKey);
+  await runLegacyForbiddenCacheSweepOnce();
 }
 
 function decodeBase64UrlToJson(segment: string): Record<string, any> | null {
@@ -512,8 +538,17 @@ const api = axios.create({
   },
 });
 
-// Safe Retry Predicate: never retry auth loops, binary uploads, or non-idempotent POST/PATCH without X-Idempotency-Key
+// Safe Retry Predicate: never retry canceled requests, auth loops, binary uploads, or non-idempotent POST/PATCH without X-Idempotency-Key
 export const shouldRetryRequest = (error: any): boolean => {
+  if (
+    error?.code === 'ERR_CANCELED' ||
+    error?.name === 'CanceledError' ||
+    error?.name === 'AbortError' ||
+    Boolean(error?.config?.signal?.aborted)
+  ) {
+    return false;
+  }
+
   const isTransient =
     error?.code === 'ECONNABORTED' ||
     (!error?.response && Boolean(error?.request)) ||
@@ -639,6 +674,9 @@ export const set401Callback = (callback: () => void) => {
 export const __resetAuthRefreshStateForTests = () => {
   isRefreshing = false;
   refreshSubscribers = [];
+  legacyCacheScrubDone = false;
+  legacyCacheScrubPromise = null;
+  scrubbedForbiddenKeyPairSet.clear();
 };
 
 
@@ -706,7 +744,7 @@ api.interceptors.response.use(
 
       if (!isEligibleOfflineGetCacheUrl(targetUrl)) {
         // Never serve previously cached forbidden entries; remove stale legacy and v2 keys safely
-        await scrubForbiddenCacheEntries(legacyKey, scopedKey);
+        await scrubForbiddenCacheEntries(legacyKey, scopedKey, true);
       } else {
         try {
           const cachedPayload = await AsyncStorage.getItem(scopedKey);

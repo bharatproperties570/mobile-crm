@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState, useRef, useMemo, memo, Fragment } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, ScrollView,
+    View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView,
     RefreshControl, ActivityIndicator, Alert, Linking, Modal, Pressable, Animated,
     Dimensions, Vibration, Platform, UIManager, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -303,13 +304,13 @@ const DealCard = memo(({
 }: {
     deal: Deal;
     idx: number;
-    onPress: () => void;
-    onLongPress: () => void;
-    onCall: () => void;
-    onWhatsApp: () => void;
-    onSMS: () => void;
-    onEmail: () => void;
-    onMenuPress: () => void;
+    onPress: (deal: Deal) => void;
+    onLongPress: (deal: Deal) => void;
+    onCall: (deal: Deal) => void;
+    onWhatsApp: (deal: Deal) => void;
+    onSMS: (deal: Deal) => void;
+    onEmail: (deal: Deal) => void;
+    onMenuPress: (deal: Deal) => void;
     getLookupValue: (type: string, id: any) => string;
     findUser?: (id: string) => any;
     liveScore?: { score: number; color: string; label: string };
@@ -336,11 +337,11 @@ const DealCard = memo(({
 
     const renderRightActions = () => (
         <View style={styles.rightActions}>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.primary }]} onPress={() => { swipeableRef.current?.close(); onCall(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.primary }]} onPress={() => { swipeableRef.current?.close(); onCall(deal); }}>
                 <Ionicons name="call" size={20} color="#fff" />
                 <Text style={styles.swipeLabel}>Call</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.textSecondary }]} onPress={() => { swipeableRef.current?.close(); onSMS(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.textSecondary }]} onPress={() => { swipeableRef.current?.close(); onSMS(deal); }}>
                 <Ionicons name="chatbubble" size={20} color="#fff" />
                 <Text style={styles.swipeLabel}>SMS</Text>
             </TouchableOpacity>
@@ -349,7 +350,7 @@ const DealCard = memo(({
 
     const renderLeftActions = () => (
         <View style={styles.leftActions}>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.success }]} onPress={() => { swipeableRef.current?.close(); onWhatsApp(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.success }]} onPress={() => { swipeableRef.current?.close(); onWhatsApp(deal); }}>
                 <Ionicons name="logo-whatsapp" size={22} color="#fff" />
                 <Text style={styles.swipeLabel}>WhatsApp</Text>
             </TouchableOpacity>
@@ -367,17 +368,6 @@ const DealCard = memo(({
         </View>
     );
 
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
-
     return (
         <Swipeable 
             ref={swipeableRef} 
@@ -388,22 +378,18 @@ const DealCard = memo(({
         >
             <Pressable
                 unstable_pressDelay={50}
-                onPressIn={() => !isNonActionable && animatePress(0.985)}
-                onPressOut={() => !isNonActionable && animatePress(1)}
-                onPress={onPress}
-                onLongPress={onLongPress}
+                onPress={() => onPress(deal)}
+                onLongPress={() => onLongPress(deal)}
+                style={({ pressed }) => [
+                    styles.card,
+                    {
+                        backgroundColor: cardBg,
+                        borderColor: theme.border,
+                        opacity: isNonActionable ? 0.8 : pressed ? 0.9 : 1,
+                        transform: pressed && !isNonActionable ? [{ scale: 0.988 }] : [],
+                    },
+                ]}
             >
-                <Animated.View
-                    style={[
-                        styles.card,
-                        {
-                            backgroundColor: cardBg,
-                            borderColor: theme.border,
-                            transform: [{ scale: scaleAnim }],
-                            opacity: isNonActionable ? 0.8 : 1,
-                        },
-                    ]}
-                >
                     <View style={styles.cardMain}>
                         <View style={styles.cardHeader}>
                             <View style={styles.headerLeftWrap}>
@@ -463,7 +449,7 @@ const DealCard = memo(({
                                         style={styles.menuTrigger}
                                         onPress={(e) => {
                                             e?.stopPropagation?.();
-                                            onMenuPress();
+                                            onMenuPress(deal);
                                         }}
                                         accessibilityRole="button"
                                         accessibilityLabel={`Actions for ${deal.unitNo || deal.unitNumber || deal.dealId || 'deal'}`}
@@ -598,7 +584,6 @@ const DealCard = memo(({
                             </View>
                         </View>
                     </View>
-                </Animated.View>
             </Pressable>
         </Swipeable>
     );
@@ -1092,10 +1077,57 @@ export default function DealsScreen() {
         }
     };
 
-    const handleCall = (deal: Deal) => handleCommunicationAction(deal, 'CALL');
-    const handleWhatsApp = (deal: Deal) => handleCommunicationAction(deal, 'WHATSAPP');
-    const handleSMS = (deal: Deal) => handleCommunicationAction(deal, 'SMS');
-    const handleEmail = (deal: Deal) => handleCommunicationAction(deal, 'EMAIL');
+    const handleCall = useCallback((deal: Deal) => handleCommunicationAction(deal, 'CALL'), [handleCommunicationAction]);
+    const handleWhatsApp = useCallback((deal: Deal) => handleCommunicationAction(deal, 'WHATSAPP'), [handleCommunicationAction]);
+    const handleSMS = useCallback((deal: Deal) => handleCommunicationAction(deal, 'SMS'), [handleCommunicationAction]);
+    const handleEmail = useCallback((deal: Deal) => handleCommunicationAction(deal, 'EMAIL'), [handleCommunicationAction]);
+
+    const handleDealPress = useCallback((item: Deal) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        const unitNo = item.unitNo || item.unitNumber || (typeof item.inventoryId === 'object' ? (item.inventoryId?.unitNo || item.inventoryId?.unitNumber) : "") || "N/A";
+        const projectName = item.projectName || (item.projectId && typeof item.projectId === 'object' ? (item.projectId as any).name : "") || "Unnamed Project";
+        const stage = resolveName(item.stage, getLookupValue, findUser);
+        const amount = item.price || item.amount || 0;
+        const associate = resolveName(item.associatedContact, getLookupValue, findUser);
+
+        router.push({
+            pathname: "/deal-detail",
+            params: {
+                id: item._id,
+                ghost_unitNo: unitNo,
+                ghost_projectName: projectName,
+                ghost_stage: stage,
+                ghost_amount: amount.toString(),
+                ghost_associate: associate
+            }
+        });
+    }, [getLookupValue, findUser, router]);
+
+    const handleDealMenuPress = useCallback((item: Deal) => {
+        openHub(item);
+    }, []);
+
+    const renderDealItem = useCallback(({ item, index }: { item: Deal; index: number }) => (
+        <DealCard
+            deal={item}
+            idx={index}
+            onPress={handleDealPress}
+            onLongPress={handleDealMenuPress}
+            onCall={handleCall}
+            onWhatsApp={handleWhatsApp}
+            onSMS={handleSMS}
+            onEmail={handleEmail}
+            onMenuPress={handleDealMenuPress}
+            getLookupValue={getLookupValue}
+            findUser={findUser}
+            liveScore={dealScores[item._id]}
+            onSwipeWillOpen={onSwipeableWillOpen}
+        />
+    ), [handleDealPress, handleDealMenuPress, handleCall, handleWhatsApp, handleSMS, handleEmail, getLookupValue, findUser, dealScores, onSwipeableWillOpen]);
 
     // Action Grid Handlers
     const handleReassign = async (userId: string) => {
@@ -1393,67 +1425,18 @@ export default function DealsScreen() {
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
                     <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
-                    <FlatList
+                    <FlashList
                         data={filteredDeals}
-                        keyExtractor={(item) => item._id}
+                        extraData={dealScores}
+                        keyExtractor={(item: any) => item._id}
                         onScrollBeginDrag={() => {
                             if (activeRowRef.current) {
                                 activeRowRef.current.close();
                                 activeRowRef.current = null;
                             }
                         }}
-                        renderItem={({ item, index }) => (
-                            <DealCard
-                                deal={item}
-                                idx={index}
-                                onPress={() => {
-                                    if (activeRowRef.current) { 
-                                        activeRowRef.current.close(); 
-                                        activeRowRef.current = null; 
-                                        return; 
-                                    }
-                                    const unitNo = item.unitNo || item.unitNumber || (typeof item.inventoryId === 'object' ? (item.inventoryId?.unitNo || item.inventoryId?.unitNumber) : "") || "N/A";
-                                    const projectName = item.projectName || (item.projectId && typeof item.projectId === 'object' ? (item.projectId as any).name : "") || "Unnamed Project";
-                                    const stage = resolveName(item.stage, getLookupValue, findUser);
-                                    const amount = item.price || item.amount || 0;
-                                    const associate = resolveName(item.associatedContact, getLookupValue, findUser);
-                                    
-                                    router.push({
-                                        pathname: "/deal-detail",
-                                        params: { 
-                                            id: item._id,
-                                            ghost_unitNo: unitNo,
-                                            ghost_projectName: projectName,
-                                            ghost_stage: stage,
-                                            ghost_amount: amount.toString(),
-                                            ghost_associate: associate
-                                        }
-                                    });
-                                }}
-                                onLongPress={() => openHub(item)}
-                                onCall={() => {
-                                    const contacts = getContactsForDeal(item);
-                                    if (contacts.length > 0) {
-                                        trackCall(contacts[0].phone || "", item._id, "Deal", getDealTitle(item, getLookupValue, findUser));
-                                    } else {
-                                        Alert.alert("No Contact", "No phone number linked to this deal.");
-                                    }
-                                }}
-                                onWhatsApp={() => handleWhatsApp(item)}
-                                onSMS={() => handleSMS(item)}
-                                onEmail={() => handleEmail(item)}
-                                onMenuPress={() => openHub(item)}
-                                getLookupValue={getLookupValue}
-                                findUser={findUser}
-                                liveScore={dealScores[item._id]}
-                                onSwipeWillOpen={onSwipeableWillOpen}
-                            />
-                        )}
+                        renderItem={renderDealItem}
                         contentContainerStyle={styles.list}
-                        initialNumToRender={8}
-                        maxToRenderPerBatch={10}
-                        windowSize={7}
-                        removeClippedSubviews={Platform.OS === 'android'}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}

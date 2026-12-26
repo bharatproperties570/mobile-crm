@@ -37,6 +37,7 @@ import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useLeadIntelligence } from "@/hooks/useLeadIntelligence";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import JourneyIntel, { JourneyMilestoneDef } from "@/components/detail/JourneyIntel";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
@@ -246,7 +247,14 @@ export default function LeadDetailScreen() {
     const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
 
-    const [activeTab, setActiveTab] = useState(0);
+    const {
+        activeTab,
+        setActiveTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [selectedStageIntel, setSelectedStageIntel] = useState<{
         id: string;
         label: string;
@@ -257,8 +265,6 @@ export default function LeadDetailScreen() {
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
     const lastFetchRef = useRef<number>(0);
 
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
     const [stageHistory, setStageHistory] = useState<any[]>([]);
@@ -466,11 +472,6 @@ export default function LeadDetailScreen() {
         };
     }, [fetchData]);
 
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
-    };
-
     const refreshMatches = useCallback(async (tune?: MatchTuneParams) => {
         if (!id) return;
         setMatchLoading(true);
@@ -501,15 +502,7 @@ export default function LeadDetailScreen() {
                 }, 50);
             }
         }
-    }, [tab, appWidth]);
-
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / appWidth);
-        if (index !== activeTab && index >= 0 && index < TABS.length) {
-            setActiveTab(index);
-        }
-    };
+    }, [tab, appWidth, setActiveTab, contentScrollViewRef]);
 
     const intel = useLeadIntelligence(lead, activities, stageHistory, matchingDeals, leadScoreInfo);
 
@@ -780,7 +773,7 @@ export default function LeadDetailScreen() {
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onMomentumScrollEnd={onScroll}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
                 {/* 0. Activities */}

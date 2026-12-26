@@ -29,6 +29,7 @@ import {
     tagLegacyInventoryMedia,
 } from "@/utils/inventoryDocuments";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import {
@@ -70,6 +71,8 @@ export default function ProjectDetailScreen() {
     const [projectAnalytics, setProjectAnalytics] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const hasFocusedOnceRef = useRef<boolean>(false);
+    const lastFetchRef = useRef<number>(0);
+    const lastFetchedIdRef = useRef<string | null>(null);
 
     const legacyProjectResources = (() => {
         const tagged = [
@@ -94,16 +97,26 @@ export default function ProjectDetailScreen() {
     });
     const { displayDocs, displayMedia } = partitionInventoryDocuments(allDocs, getLookupValue);
     const [refreshing, setRefreshing] = useState(false);
-    const [activeTab, setActiveTab] = useState(0);
+    const {
+        activeTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
 
-    const fetchData = useCallback(async () => {
+    const fetchData = useCallback(async (isRefresh = false) => {
         if (!id) return;
-        setLoading(true);
+        const idStr = String(id);
+        const now = Date.now();
+        if (!isRefresh && lastFetchedIdRef.current === idStr && lastFetchRef.current && now - lastFetchRef.current < 120000) {
+            setLoading(false);
+            return;
+        }
+        if (lastFetchedIdRef.current !== idStr) setLoading(true);
         try {
             const [projRes, actRes] = await Promise.all([
                 getProjectById(id as string),
@@ -113,6 +126,8 @@ export default function ProjectDetailScreen() {
             const found = projRes.data || projRes.record || projRes;
             setProject(found || null);
             setActivities(Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : []);
+            lastFetchedIdRef.current = idStr;
+            lastFetchRef.current = Date.now();
 
             Promise.allSettled([
                 typeof getProjectLeads === "function" ? getProjectLeads(id as string).catch(() => null) : Promise.resolve(null),
@@ -152,19 +167,6 @@ export default function ProjectDetailScreen() {
             }
         }, [refreshDocuments])
     );
-
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * appWidth, animated: true });
-    };
-
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / appWidth);
-        if (index !== activeTab && index >= 0 && index < TABS.length) {
-            setActiveTab(index);
-        }
-    };
 
     const handleDelete = () => {
         Alert.alert("Delete Project", "Permanently remove this project?", [
@@ -306,7 +308,7 @@ export default function ProjectDetailScreen() {
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onMomentumScrollEnd={onScroll}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
                 {/* 0. Activities */}
@@ -328,7 +330,7 @@ export default function ProjectDetailScreen() {
                                 refreshing={refreshing}
                                 onRefresh={() => {
                                     setRefreshing(true);
-                                    fetchData();
+                                    fetchData(true);
                                 }}
                                 tintColor={theme.primary}
                             />
