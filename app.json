@@ -37,8 +37,8 @@
         "ACCESS_FINE_LOCATION"
       ],
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/custom-icon.png",
-        "backgroundColor": "#121212"
+        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "backgroundColor": "#FFFFFF"
       }
     },
     "web": {
