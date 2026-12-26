@@ -47,6 +47,12 @@ jest.mock('react-native-gesture-handler', () => {
   };
 });
 
+jest.mock('@/components/MapComponent', () => ({
+  MapView: () => null,
+  Marker: () => null,
+  Callout: () => null,
+}));
+
 jest.mock('@/context/ThemeContext', () => ({
   useTheme: () => ({
     isDarkMode: false,
@@ -277,5 +283,33 @@ describe('InventoryScreen Lead-Style UI & Full Field Preservation', () => {
     await waitFor(() => {
       expect(queryByText('Intent: For Sale')).toBeNull();
     });
+  });
+
+  it('switches to Inventory Map View cleanly and handles string/address coordinates without crashing', async () => {
+    (getInventory as jest.Mock).mockResolvedValueOnce({
+      data: [
+        {
+          _id: 'inv-map-1',
+          unitNo: 'E-31',
+          projectName: 'Sector 29 Green Homes',
+          block: 'E',
+          status: 'Available',
+          sizeLabel: '123 Sq Yd',
+          address: { latitude: '29.956128', longitude: '76.9013' },
+        },
+      ],
+      activeCount: 1,
+      inactiveCount: 0,
+    });
+
+    const { getByLabelText, getByText } = render(<InventoryScreen />);
+    await waitFor(() => expect(getByText('E-31')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByLabelText('Map view'));
+    await waitFor(() => expect(getByText('1 of 1 units mapped')).toBeTruthy());
+    expect(getByText('Sector 29 Green Homes · E')).toBeTruthy();
+
+    fireEvent.press(getByLabelText('List view'));
+    await waitFor(() => expect(getByText('E-31')).toBeTruthy());
   });
 });

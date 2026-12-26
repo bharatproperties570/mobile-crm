@@ -40,6 +40,7 @@ import { shareContent } from "@/utils/share";
 import { useAppWidth } from "@/utils/responsive";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import InventoryMapView from "@/components/InventoryMapView";
 
 // The list of filter fields is now generated inside the component to allow for dynamic project options.
 
@@ -458,7 +459,7 @@ export default function InventoryScreen() {
     const isDark = accents.isDark;
     const { trackCall } = useCallTracking();
     const router = useRouter();
-    const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
+    const [viewMode, setViewMode] = useState<'list' | 'grid' | 'map'>('list');
     const [filters, setFilters] = useState<InventoryFilters>(DEFAULT_INVENTORY_FILTERS);
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [activeCount, setActiveCount] = useState(0);
@@ -741,7 +742,7 @@ export default function InventoryScreen() {
     const renderInventoryItem = useCallback(({ item }: { item: Inventory }) => (
         <MemoizedInventoryCard
             item={item}
-            viewMode={viewMode}
+            viewMode={viewMode === 'grid' ? 'grid' : 'list'}
             themeKey={listThemeKey}
             onPress={handleInvPress}
             onCall={handleInvCall}
@@ -834,6 +835,24 @@ export default function InventoryScreen() {
                         </View>
 
                         <View style={styles.headerActions}>
+                            <View style={styles.viewModeToggle}>
+                                <TouchableOpacity
+                                    onPress={() => setViewMode('list')}
+                                    style={[styles.viewToggleBtn, viewMode !== 'map' && styles.viewToggleBtnActive]}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="List view"
+                                >
+                                    <Ionicons name="list" size={16} color={viewMode !== 'map' ? accents.heroBg : '#CBD5E1'} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    onPress={() => setViewMode('map')}
+                                    style={[styles.viewToggleBtn, viewMode === 'map' && styles.viewToggleBtnActive]}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Map view"
+                                >
+                                    <Ionicons name="map" size={16} color={viewMode === 'map' ? accents.heroBg : '#CBD5E1'} />
+                                </TouchableOpacity>
+                            </View>
                             <TouchableOpacity
                                 onPress={() => setSortVisible(true)}
                                 style={styles.heroIconBtn}
@@ -976,6 +995,17 @@ export default function InventoryScreen() {
 
             {(loading || filtering) && inventory.length === 0 ? (
                 <ListSkeleton count={6} variant={viewMode === 'grid' ? 'grid' : 'card'} />
+            ) : viewMode === 'map' ? (
+                <InventoryMapView
+                    items={filtered}
+                    projects={projects}
+                    theme={theme}
+                    isDark={isDark}
+                    accentColor={accents.primary}
+                    getLookupValue={getLookupValue}
+                    onOpenInventory={(item) => handleInvPress(item)}
+                    onSwitchToList={() => setViewMode('list')}
+                />
             ) : (
                 <FlashList
                     data={filtered}
@@ -1371,6 +1401,16 @@ const styles = StyleSheet.create({
     whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
     headerSubtitle: { fontSize: 12, color: '#94A3B8', fontWeight: '600', marginTop: 2 },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    viewModeToggle: {
+        flexDirection: 'row',
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        borderRadius: 10,
+        padding: 2,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+    },
+    viewToggleBtn: { paddingVertical: 5, paddingHorizontal: 8, borderRadius: 8 },
+    viewToggleBtnActive: { backgroundColor: '#FFFFFF' },
     heroIconBtn: {
         width: 36,
         height: 36,

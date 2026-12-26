@@ -24,6 +24,26 @@ describe('mapCoordinates', () => {
             latitude: 29.9695,
             longitude: 76.8783,
         });
+
+        // Falls back to Inventory address coordinates or Project context coordinates
+        expect(
+            parseDealCoordinates({
+                address: { latitude: '29.9701', longitude: '76.8812' },
+            })
+        ).toEqual({
+            latitude: 29.9701,
+            longitude: 76.8812,
+        });
+
+        expect(
+            parseDealCoordinates(
+                { projectName: 'Skyline Enclave' },
+                [{ _id: 'p1', name: 'Skyline Enclave', latitude: '30.650386', longitude: '76.736538' }]
+            )
+        ).toEqual({
+            latitude: 30.650386,
+            longitude: 76.736538,
+        });
     });
 
     it('rejects [0, 0], NaN, empty strings, and out-of-range coordinates', () => {

@@ -35,26 +35,45 @@ function fromGeoJsonPair(coords: unknown): LatLngPoint | null {
     return toValidCoordPair(coords[1], coords[0]);
 }
 
+function findProjectFallback(record: any, projects?: any[]): any | null {
+    if (!Array.isArray(projects) || projects.length === 0) return null;
+    const rawPid = typeof record.projectId === 'object' ? record.projectId?._id : record.projectId;
+    if (rawPid) {
+        const byId = projects.find((p) => String(p?._id) === String(rawPid));
+        if (byId) return byId;
+    }
+    const rawName = String(record.projectName || '').trim().toLowerCase();
+    if (rawName) {
+        return projects.find((p) => String(p?.name || p?.projectName || '').trim().toLowerCase() === rawName) || null;
+    }
+    return null;
+}
+
 /**
  * Extracts validated finite numeric coordinates from Deal, Inventory, or Project records.
  * Coerces MongoDB string coordinates safely and rejects NaN / [0, 0] / out-of-range points
  * so native MapView/Marker components never crash.
  */
-export function parseDealCoordinates(deal: any): LatLngPoint | null {
-    if (!deal || typeof deal !== 'object') return null;
+export function parseEntityCoordinates(record: any, projects?: any[]): LatLngPoint | null {
+    if (!record || typeof record !== 'object') return null;
 
-    const inv = typeof deal.inventoryId === 'object' && deal.inventoryId ? deal.inventoryId : null;
-    const proj = typeof deal.projectId === 'object' && deal.projectId ? deal.projectId : null;
+    const inv = typeof record.inventoryId === 'object' && record.inventoryId ? record.inventoryId : null;
+    const directProj = typeof record.projectId === 'object' && record.projectId ? record.projectId : null;
+    const contextProj = findProjectFallback(record, projects);
+    const proj = directProj || contextProj;
 
     const candidates: Array<LatLngPoint | null> = [
-        fromGeoJsonPair(deal.location?.coordinates),
-        fromGeoJsonPair(deal.locationCoordinates),
-        toValidCoordPair(deal.latitude ?? deal.lat, deal.longitude ?? deal.lng),
+        fromGeoJsonPair(record.location?.coordinates),
+        fromGeoJsonPair(record.locationCoordinates),
+        toValidCoordPair(record.latitude ?? record.lat, record.longitude ?? record.lng),
+        record.address ? toValidCoordPair(record.address.latitude ?? record.address.lat, record.address.longitude ?? record.address.lng) : null,
         inv ? fromGeoJsonPair(inv.location?.coordinates) : null,
         inv ? toValidCoordPair(inv.latitude ?? inv.lat, inv.longitude ?? inv.lng) : null,
         inv?.address ? toValidCoordPair(inv.address.latitude ?? inv.address.lat, inv.address.longitude ?? inv.address.lng) : null,
         proj ? fromGeoJsonPair(proj.location?.coordinates) : null,
         proj ? toValidCoordPair(proj.latitude ?? proj.lat, proj.longitude ?? proj.lng) : null,
+        contextProj ? fromGeoJsonPair(contextProj.location?.coordinates) : null,
+        contextProj ? toValidCoordPair(contextProj.latitude ?? contextProj.lat, contextProj.longitude ?? contextProj.lng) : null,
     ];
 
     for (const point of candidates) {
@@ -63,8 +82,12 @@ export function parseDealCoordinates(deal: any): LatLngPoint | null {
     return null;
 }
 
+export function parseDealCoordinates(deal: any, projects?: any[]): LatLngPoint | null {
+    return parseEntityCoordinates(deal, projects);
+}
+
 /**
- * Computes a bounded MapView region around all valid mapped deal coordinates.
+ * Computes a bounded MapView region around all valid mapped coordinates.
  */
 export function getMapRegion(points: LatLngPoint[]): MapRegion {
     if (!Array.isArray(points) || points.length === 0) {
