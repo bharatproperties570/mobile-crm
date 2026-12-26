@@ -5,6 +5,7 @@ import {
     countActiveActivityFilters,
     formatActivityFilterChipValue,
     getIstActivityPresetDateRange,
+    normalizeActivityTypeKey,
     sanitizeActivityFilters,
 } from '../activityFilterUtils';
 
@@ -100,5 +101,15 @@ describe('activityFilterUtils (Web CRM 1:1 parity)', () => {
         ).toBe('Suraj Kushwaha, Unassigned');
         expect(formatActivityFilterChipValue('sentiment', 'positive')).toBe('Positive Outcome');
         expect(formatActivityFilterChipValue('googleSyncedOnly', 'true')).toBe('Yes');
+    });
+
+    it('maps quick status "Today" to datePreset="today" and normalizes legacy activity types', () => {
+        const todayParams = buildActivityApiParams(EMPTY_ACTIVITY_FILTERS, { statusFilter: 'Today' });
+        expect(todayParams).toEqual({ datePreset: 'today' });
+
+        expect(normalizeActivityTypeKey('Followup')).toBe('follow up');
+        expect(normalizeActivityTypeKey('follow_up')).toBe('follow up');
+        expect(normalizeActivityTypeKey('site_visit')).toBe('site visit');
+        expect(normalizeActivityTypeKey('Callback')).toBe('call back');
     });
 });

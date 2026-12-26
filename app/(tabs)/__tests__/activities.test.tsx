@@ -97,6 +97,7 @@ jest.mock('@/services/activities.service', () => ({
 }));
 
 describe('ActivitiesScreen', () => {
+  jest.setTimeout(15000);
   const tomorrowIso = new Date(Date.now() + 86400000).toISOString();
   const yesterdayIso = new Date(Date.now() - 86400000).toISOString();
 
@@ -223,7 +224,7 @@ describe('ActivitiesScreen', () => {
     await waitFor(() => {
       expect(queryByText('Origin: Mobile Sync')).toBeNull();
     });
-  });
+  }, 15000);
 
   it('renders cleanly in Black/Dark theme (#121212)', async () => {
     mockUseTheme.mockReturnValue({

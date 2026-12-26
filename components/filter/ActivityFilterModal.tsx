@@ -89,16 +89,21 @@ function mergeFacetOptions(facetList: any[] = [], extraList: (string | FilterOpt
             typeof raw === 'object'
                 ? String(raw.label ?? raw.fullName ?? raw.name ?? raw.lookup_value ?? value)
                 : String(raw);
-        if (!value || !label) return;
-        const key = `${value.toLowerCase()}::${label.toLowerCase()}`;
-        if (!map.has(key)) {
-            const count = typeof raw === 'object' && typeof raw.count === 'number' ? raw.count : null;
+        if (!value || !label || value.toLowerCase() === 'unknown') return;
+        const key = value.toLowerCase();
+        const count = typeof raw === 'object' && typeof raw.count === 'number' ? raw.count : null;
+        const toneColor = typeof raw === 'object' ? raw.toneColor : undefined;
+        const existing = map.get(key);
+        if (!existing) {
             map.set(key, {
                 value,
                 label,
                 sublabel: count !== null ? `${count} records` : undefined,
-                toneColor: typeof raw === 'object' ? raw.toneColor : undefined,
+                toneColor,
             });
+        } else {
+            if (!existing.toneColor && toneColor) existing.toneColor = toneColor;
+            if (!existing.sublabel && count !== null) existing.sublabel = `${count} records`;
         }
     };
     (Array.isArray(facetList) ? facetList : []).forEach(put);
@@ -156,7 +161,7 @@ export default function ActivityFilterModal({
             getProjects({ view: 'compact', limit: '300' })
                 .then((res) => {
                     if (!active) return;
-                    const list = res?.records || res?.data || (Array.isArray(res) ? res : []);
+                    const list = res?.records || res?.data || res?.projects || (Array.isArray(res) ? res : []);
                     setProjectsList(Array.isArray(list) ? list : []);
                 })
                 .catch(() => {});
@@ -202,6 +207,20 @@ export default function ActivityFilterModal({
 
     const outcomeOptions = useMemo<FilterOption[]>(() => {
         const configured: string[] = [];
+        const masterActs =
+            lookupCtx?.propertyConfig?.activityMasterFields?.activities ||
+            lookupCtx?.masterFields?.activities ||
+            [];
+        if (Array.isArray(masterActs)) {
+            masterActs.forEach((act: any) => {
+                (act?.purposes || []).forEach((p: any) => {
+                    (p?.outcomes || []).forEach((o: any) => {
+                        const lbl = typeof o === 'string' ? o : o?.label || o?.name;
+                        if (lbl) configured.push(String(lbl));
+                    });
+                });
+            });
+        }
         const actMaster = lookupCtx?.propertyConfig?.activityOutcomes || lookupCtx?.masterFields?.outcomes;
         if (Array.isArray(actMaster)) {
             actMaster.forEach((o: any) => {
@@ -212,10 +231,22 @@ export default function ActivityFilterModal({
         return mergeFacetOptions(facets?.outcomes || [], [...configured, ...DEFAULT_OUTCOMES]);
     }, [facets?.outcomes, lookupCtx]);
 
-    const purposeOptions = useMemo<FilterOption[]>(
-        () => mergeFacetOptions(facets?.purposes || [], DEFAULT_PURPOSES),
-        [facets?.purposes]
-    );
+    const purposeOptions = useMemo<FilterOption[]>(() => {
+        const configured: string[] = [];
+        const masterActs =
+            lookupCtx?.propertyConfig?.activityMasterFields?.activities ||
+            lookupCtx?.masterFields?.activities ||
+            [];
+        if (Array.isArray(masterActs)) {
+            masterActs.forEach((act: any) => {
+                (act?.purposes || []).forEach((p: any) => {
+                    const name = typeof p === 'string' ? p : p?.name || p?.label;
+                    if (name) configured.push(String(name));
+                });
+            });
+        }
+        return mergeFacetOptions(facets?.purposes || [], [...configured, ...DEFAULT_PURPOSES]);
+    }, [facets?.purposes, lookupCtx]);
 
     const projectOptions = useMemo<FilterOption[]>(() => {
         const fromList = (Array.isArray(projectsList) ? projectsList : [])
@@ -225,22 +256,41 @@ export default function ActivityFilterModal({
         return mergeFacetOptions(facets?.projects || [], fromList);
     }, [facets?.projects, projectsList]);
 
-    const statusOptions = useMemo<FilterOption[]>(
-        () =>
-            showOmnichannelTypes
-                ? [...ACTIVITY_STATUS_OPTIONS, ...ACTIVITY_OMNICHANNEL_STATUS_OPTIONS]
-                : ACTIVITY_STATUS_OPTIONS,
-        [showOmnichannelTypes]
-    );
+    const includesOmnichannel = useMemo(() => {
+        const lower = (draft.origin || []).map((o) => String(o).toLowerCase());
+        return (
+            showOmnichannelTypes ||
+            lower.includes('all') ||
+            lower.includes('system automated') ||
+            lower.includes('mobile sync')
+        );
+    }, [draft.origin, showOmnichannelTypes]);
 
-    const activityTypeOptions = useMemo<FilterOption[]>(
-        () =>
-            (showOmnichannelTypes
-                ? [...DRAWER_ACTIONABLE_TYPES, ...DRAWER_OMNICHANNEL_TYPES]
-                : DRAWER_ACTIONABLE_TYPES
-            ).map((t) => ({ value: t, label: t })),
-        [showOmnichannelTypes]
-    );
+    const statusOptions = useMemo<FilterOption[]>(() => {
+        const base = includesOmnichannel
+            ? [...ACTIVITY_STATUS_OPTIONS, ...ACTIVITY_OMNICHANNEL_STATUS_OPTIONS]
+            : ACTIVITY_STATUS_OPTIONS;
+        return mergeFacetOptions(facets?.statuses || [], base);
+    }, [facets?.statuses, includesOmnichannel]);
+
+    const activityTypeOptions = useMemo<FilterOption[]>(() => {
+        const base = (includesOmnichannel
+            ? [...DRAWER_ACTIONABLE_TYPES, ...DRAWER_OMNICHANNEL_TYPES]
+            : DRAWER_ACTIONABLE_TYPES
+        ).map((t) => ({ value: t, label: t }));
+        return mergeFacetOptions(facets?.types || [], base);
+    }, [facets?.types, includesOmnichannel]);
+
+    const entityTypeOptions = useMemo<FilterOption[]>(() => {
+        const base = includesOmnichannel
+            ? [
+                  ...ACTIVITY_ENTITY_TYPE_OPTIONS,
+                  { value: 'WhatsAppGroup', label: 'WhatsApp Group' },
+                  { value: 'General', label: 'General' },
+              ]
+            : ACTIVITY_ENTITY_TYPE_OPTIONS;
+        return mergeFacetOptions(facets?.entityTypes || [], base);
+    }, [facets?.entityTypes, includesOmnichannel]);
 
     const activeCount = useMemo(() => countActiveActivityFilters(draft), [draft]);
 
@@ -262,6 +312,8 @@ export default function ActivityFilterModal({
             endDate: range.to || '',
         });
     };
+
+    if (!visible) return null;
 
     return (
         <FilterModalShell
@@ -292,7 +344,17 @@ export default function ActivityFilterModal({
                     options={ACTIVITY_ORIGIN_OPTIONS}
                     selected={draft.origin}
                     multi
-                    onChange={(next) => patch({ origin: next })}
+                    onChange={(next) => {
+                        const prevHasAll = draft.origin.includes('All');
+                        const nextHasAll = next.includes('All');
+                        if (nextHasAll && !prevHasAll) {
+                            patch({ origin: ['All'] });
+                        } else if (nextHasAll && next.length > 1) {
+                            patch({ origin: next.filter((v: string) => v !== 'All') });
+                        } else {
+                            patch({ origin: next });
+                        }
+                    }}
                 />
             </FilterSection>
 
@@ -342,7 +404,7 @@ export default function ActivityFilterModal({
             <FilterSection title="Related CRM Module & Project">
                 <FilterChipGroup
                     label="Related CRM Module"
-                    options={ACTIVITY_ENTITY_TYPE_OPTIONS}
+                    options={entityTypeOptions}
                     selected={draft.entityType}
                     multi
                     onChange={(next) => patch({ entityType: next })}

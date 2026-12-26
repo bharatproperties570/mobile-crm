@@ -32,6 +32,7 @@ import {
     buildActivityApiParams,
     countActiveActivityFilters,
     formatActivityFilterChipValue,
+    normalizeActivityTypeKey,
     sanitizeActivityFilters,
 } from "@/utils/activityFilterUtils";
 import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
@@ -45,6 +46,16 @@ const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: stri
     "Task": { color: "#D97706", icon: "checkbox-outline", emoji: "✅" },
     "Feedback": { color: "#EC4899", icon: "chatbubble-ellipses-outline", emoji: "💬" },
     "Follow Up": { color: "#6366F1", icon: "repeat-outline", emoji: "🔁" },
+    "Note": { color: "#64748B", icon: "document-text-outline", emoji: "📝" },
+    "WhatsApp": { color: "#16A34A", icon: "logo-whatsapp", emoji: "💬" },
+    "Marketing": { color: "#DB2777", icon: "megaphone-outline", emoji: "📣" },
+    "Social Post": { color: "#9333EA", icon: "share-social-outline", emoji: "📱" },
+    "System Event": { color: "#475569", icon: "hardware-chip-outline", emoji: "⚙️" },
+    "System": { color: "#475569", icon: "hardware-chip-outline", emoji: "⚙️" },
+    "Status Change": { color: "#0284C7", icon: "git-compare-outline", emoji: "🔄" },
+    "Portal Syndication": { color: "#0D9488", icon: "globe-outline", emoji: "🌐" },
+    "Messaging": { color: "#0284C7", icon: "chatbubbles-outline", emoji: "💬" },
+    "SMS": { color: "#0284C7", icon: "chatbox-outline", emoji: "💬" },
 };
 
 const TYPE_META_DARK: Record<string, { color: string; icon: string; emoji: string }> = {
@@ -56,22 +67,38 @@ const TYPE_META_DARK: Record<string, { color: string; icon: string; emoji: strin
     "Task": { color: "#FBBF24", icon: "checkbox-outline", emoji: "✅" },
     "Feedback": { color: "#F472B6", icon: "chatbubble-ellipses-outline", emoji: "💬" },
     "Follow Up": { color: "#818CF8", icon: "repeat-outline", emoji: "🔁" },
+    "Note": { color: "#94A3B8", icon: "document-text-outline", emoji: "📝" },
+    "WhatsApp": { color: "#4ADE80", icon: "logo-whatsapp", emoji: "💬" },
+    "Marketing": { color: "#F472B6", icon: "megaphone-outline", emoji: "📣" },
+    "Social Post": { color: "#C084FC", icon: "share-social-outline", emoji: "📱" },
+    "System Event": { color: "#94A3B8", icon: "hardware-chip-outline", emoji: "⚙️" },
+    "System": { color: "#94A3B8", icon: "hardware-chip-outline", emoji: "⚙️" },
+    "Status Change": { color: "#38BDF8", icon: "git-compare-outline", emoji: "🔄" },
+    "Portal Syndication": { color: "#2DD4BF", icon: "globe-outline", emoji: "🌐" },
+    "Messaging": { color: "#38BDF8", icon: "chatbubbles-outline", emoji: "💬" },
+    "SMS": { color: "#38BDF8", icon: "chatbox-outline", emoji: "💬" },
 };
 
 const STATUS_COLORS_LIGHT: Record<string, { bg: string; text: string; border: string }> = {
     "Pending": { bg: "#FEF3C7", text: "#92400E", border: "#FDE68A" },
+    "Upcoming": { bg: "#DBEAFE", text: "#1D4ED8", border: "#BFDBFE" },
     "In Progress": { bg: "#DBEAFE", text: "#1E40AF", border: "#BFDBFE" },
     "Completed": { bg: "#D1FAE5", text: "#065F46", border: "#A7F3D0" },
     "Deferred": { bg: "#F1F5F9", text: "#475569", border: "#E2E8F0" },
     "Overdue": { bg: "#FEE2E2", text: "#991B1B", border: "#FECACA" },
+    "Sent": { bg: "#E0F2FE", text: "#0369A1", border: "#BAE6FD" },
+    "Failed": { bg: "#FEE2E2", text: "#B91C1C", border: "#FECACA" },
 };
 
 const STATUS_COLORS_DARK: Record<string, { bg: string; text: string; border: string }> = {
     "Pending": { bg: "rgba(245, 158, 11, 0.16)", text: "#FBBF24", border: "rgba(251, 191, 36, 0.30)" },
+    "Upcoming": { bg: "rgba(59, 130, 246, 0.18)", text: "#60A5FA", border: "rgba(96, 165, 250, 0.30)" },
     "In Progress": { bg: "rgba(59, 130, 246, 0.18)", text: "#60A5FA", border: "rgba(96, 165, 250, 0.30)" },
     "Completed": { bg: "rgba(16, 185, 129, 0.16)", text: "#34D399", border: "rgba(52, 211, 153, 0.30)" },
     "Deferred": { bg: "rgba(148, 163, 184, 0.14)", text: "#94A3B8", border: "rgba(148, 163, 184, 0.25)" },
     "Overdue": { bg: "rgba(239, 68, 68, 0.18)", text: "#F87171", border: "rgba(248, 113, 113, 0.35)" },
+    "Sent": { bg: "rgba(14, 165, 233, 0.18)", text: "#38BDF8", border: "rgba(56, 189, 248, 0.30)" },
+    "Failed": { bg: "rgba(239, 68, 68, 0.18)", text: "#F87171", border: "rgba(248, 113, 113, 0.35)" },
 };
 
 const PRIORITY_META: Record<string, { color: string; emoji: string }> = {
@@ -449,7 +476,9 @@ export default function ActivitiesScreen() {
         }
     };
 
-    const pendingCount = summaryCounts?.pending ?? activities.filter(a => a.status === "Pending").length;
+    const pendingCount = summaryCounts
+        ? ((summaryCounts.overdue || 0) + (summaryCounts.upcoming || 0))
+        : activities.filter(a => ["Pending", "In Progress", "Overdue"].includes(a.status)).length;
     const todayCount = summaryCounts?.today ?? activities.filter(a => {
         if (!a.dueDate) return false;
         return new Date(a.dueDate).toDateString() === new Date().toDateString();
@@ -500,7 +529,9 @@ export default function ActivitiesScreen() {
                 if ((a.type === "Call" || a.type === "Email") && !isManual) return false;
             }
 
-            if (typeFilter !== "All" && a.type !== typeFilter) return false;
+            if (typeFilter !== "All" && normalizeActivityTypeKey(a.type) !== normalizeActivityTypeKey(typeFilter)) {
+                return false;
+            }
 
             if (!hasDrawerStatus) {
                 if (statusFilter === "Pending") return ["Pending", "In Progress", "Overdue"].includes(a.status);
@@ -910,6 +941,7 @@ export default function ActivitiesScreen() {
                     const cleaned = sanitizeActivityFilters(next);
                     setAdvFilters(cleaned);
                     if (cleaned.status.length > 0) setStatusFilter('All');
+                    if (cleaned.activityType.length > 0) setTypeFilter('All');
                 }}
                 onReset={() => {
                     setAdvFilters(EMPTY_ACTIVITY_FILTERS);

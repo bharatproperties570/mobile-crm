@@ -368,7 +368,9 @@ export function buildActivityApiParams(
         if (['Pending', 'Completed', 'In Progress', 'Overdue', 'Upcoming', 'Deferred'].includes(quickStatus)) {
             params.status = quickStatus;
         } else if (quickStatus === 'Today') {
-            params.dueFilter = 'today';
+            if (!params.datePreset && !params.startDate && !params.endDate) {
+                params.datePreset = 'today';
+            }
         }
     }
 
@@ -377,6 +379,14 @@ export function buildActivityApiParams(
     if (extras.search && extras.search.trim()) params.search = extras.search.trim();
 
     return params;
+}
+
+export function normalizeActivityTypeKey(rawType: unknown): string {
+    const clean = String(rawType ?? '').trim().toLowerCase();
+    if (clean === 'followup' || clean === 'follow_up' || clean === 'follow up') return 'follow up';
+    if (clean === 'site_visit' || clean === 'sitevisit' || clean === 'site visit') return 'site visit';
+    if (clean === 'call_back' || clean === 'callback' || clean === 'call back') return 'call back';
+    return clean;
 }
 
 const SENTIMENT_LABELS: Record<string, string> = {
