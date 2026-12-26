@@ -39,6 +39,7 @@ import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import ContactFilterModal from "@/components/filter/ContactFilterModal";
 import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import ListSkeleton from "@/components/common/ListSkeleton";
 import {
     ContactFilters,
     EMPTY_CONTACT_FILTERS,
@@ -211,6 +212,7 @@ const ContactCard = memo(
 
         return (
             <Swipeable
+                key={contact._id}
                 ref={swipeableRef}
                 renderRightActions={renderRightActions}
                 renderLeftActions={renderLeftActions}
@@ -326,6 +328,8 @@ export default function ContactsScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         total: totalContactsCount,
@@ -335,7 +339,7 @@ export default function ContactsScreen() {
     } = usePaginatedSearch<Contact, { activeFilter: string; sortBy: string; sortOrder: number; filters: ContactFilters }>({
         initialFilters: { activeFilter: "all", sortBy: "createdAt", sortOrder: -1, filters: EMPTY_CONTACT_FILTERS },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@contacts_list_default_v1",
         enabled: isAuthenticated,
         isDefaultFilterFn: (f) =>
@@ -350,12 +354,15 @@ export default function ContactsScreen() {
                 ...apiFilters,
                 page: String(pg),
                 limit: String(lim),
+                view: "compact",
+                includeFacets: "false",
+                includeStats: "false",
                 sortBy: f.sortBy,
                 sortOrder: String(f.sortOrder),
             };
             if (q) params.search = q;
-            if (f.activeFilter === "business") params.type = "business";
-            else if (f.activeFilter === "individual") params.type = "individual";
+            if (f.activeFilter === "business") params.contactType = "business";
+            else if (f.activeFilter === "individual") params.contactType = "individual";
             return params;
         },
         onResponse: (_res, meta) => {
@@ -616,7 +623,7 @@ export default function ContactsScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
-                        {(searching || (loading && contacts.length > 0)) && (
+                        {(searching || filtering || revalidating || (loading && contacts.length > 0)) && (
                             <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
@@ -678,8 +685,8 @@ export default function ContactsScreen() {
             {/* Body List */}
             <View style={{ flex: 1 }}>
                 <ActiveFilterChipsBar chips={contactFilterChips} onClearAll={() => setFilters(EMPTY_CONTACT_FILTERS)} />
-                {loading && contacts.length === 0 ? (
-                    <ActivityIndicator color={accents.primary} size="large" style={{ marginTop: 80 }} />
+                {(loading || filtering) && contacts.length === 0 ? (
+                    <ListSkeleton count={6} variant="contact" />
                 ) : (
                     <SectionList
                         ref={sectionListRef}
@@ -722,10 +729,9 @@ export default function ContactsScreen() {
                                 </Text>
                             </View>
                         )}
-                        initialNumToRender={10}
-                        maxToRenderPerBatch={10}
-                        windowSize={5}
-                        removeClippedSubviews={true}
+                        initialNumToRender={12}
+                        maxToRenderPerBatch={12}
+                        windowSize={7}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.8}
                         refreshControl={

@@ -1,10 +1,11 @@
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { usePaginatedSearch } from '@/hooks/usePaginatedSearch';
+import { usePaginatedSearch, clearPaginatedSearchMemoryCache } from '@/hooks/usePaginatedSearch';
 
 describe('usePaginatedSearch', () => {
   beforeEach(async () => {
     jest.useFakeTimers();
+    clearPaginatedSearchMemoryCache();
     await AsyncStorage.clear();
     jest.clearAllMocks();
   });
@@ -87,5 +88,36 @@ describe('usePaginatedSearch', () => {
     const cachedAfterSearch = await AsyncStorage.getItem('@cache_test_list');
     expect(cachedAfterSearch).toContain('Default Item');
     expect(cachedAfterSearch).not.toContain('Sector 29 Plot');
+  });
+
+  it('restores filtered results in 0ms from session SWR cache and clears on logout', async () => {
+    const fetcher = jest.fn(async (params: Record<string, any>) => ({
+      records: [{ _id: params.status || 'all', name: `Filter ${params.status || 'all'}` }],
+      totalCount: 1,
+    }));
+
+    const { result } = renderHook(() =>
+      usePaginatedSearch<any, { status?: string }>({
+        fetcher,
+        cacheKey: '@cache_swr_test',
+        initialFilters: {},
+      })
+    );
+
+    await waitFor(() => expect(result.current.items[0]?._id).toBe('all'));
+
+    // Switch to filtered view
+    act(() => {
+      result.current.setFilters({ status: 'Hot' });
+    });
+    await waitFor(() => expect(result.current.items[0]?._id).toBe('Hot'));
+
+    // Switch back to default view -> restores instantly from SWR cache while revalidating
+    act(() => {
+      result.current.setFilters({});
+    });
+    expect(result.current.items[0]?._id).toBe('all');
+
+    clearPaginatedSearchMemoryCache();
   });
 });

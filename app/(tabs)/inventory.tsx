@@ -39,6 +39,7 @@ import { formatSize, getSizeLabel } from "@/utils/format.utils";
 import { shareContent } from "@/utils/share";
 import { useAppWidth } from "@/utils/responsive";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 
 // The list of filter fields is now generated inside the component to allow for dynamic project options.
 
@@ -146,7 +147,7 @@ const TYPE_ICONS: Record<string, string> = {
     'Shop': 'cart'
 };
 
-const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail, onMenuPress, viewMode, onSwipeWillOpen }: {
+const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail, onMenuPress, viewMode, onSwipeWillOpen, themeKey }: {
     item: Inventory;
     onPress: (item: Inventory) => void;
     onCall: (item: Inventory) => void;
@@ -156,6 +157,7 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
     onMenuPress: (item: Inventory) => void;
     viewMode: 'list' | 'grid';
     onSwipeWillOpen?: (ref: any) => void;
+    themeKey?: string;
 }) => {
     const { theme, isDarkMode } = useTheme();
     const appWidth = useAppWidth();
@@ -266,6 +268,7 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
 
     return (
         <Swipeable
+            key={item._id}
             ref={swipeableRef}
             renderRightActions={renderRightActions}
             renderLeftActions={renderLeftActions}
@@ -436,10 +439,11 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
     );
 });
 
-// Senior Optimization: Memoize the card to prevent expensive re-renders during high-frequency events (like search typing)
+// Senior Optimization: Memoize the card while tracking viewMode and active theme state
 const MemoizedInventoryCard = memo(InventoryCard, (prev, next) => {
     return prev.item === next.item &&
            prev.viewMode === next.viewMode &&
+           prev.themeKey === next.themeKey &&
            prev.onPress === next.onPress &&
            prev.onMenuPress === next.onMenuPress;
 });
@@ -521,6 +525,8 @@ export default function InventoryScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         loadMore,
@@ -529,7 +535,7 @@ export default function InventoryScreen() {
     } = usePaginatedSearch<Inventory, { filters: InventoryFilters; sortBy: string; sortOrder: number; activeQuickFilter: 'Active' | 'InActive' | '' }>({
         initialFilters: { filters: DEFAULT_INVENTORY_FILTERS, sortBy: sortConfig.by, sortOrder: sortConfig.order, activeQuickFilter: '' },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@cache_inventory_list_default_v1",
         isDefaultFilterFn: (f) =>
             !f.activeQuickFilter &&
@@ -729,10 +735,14 @@ export default function InventoryScreen() {
     const handleInvEmail = useCallback((item: Inventory) => handleCommunicationAction(item, 'EMAIL'), [handleCommunicationAction]);
     const handleInvMenu = useCallback((item: Inventory) => openHub(item), []);
 
+    const listThemeKey = `${viewMode}:${isDark ? 'd' : 'l'}:${theme.background}`;
+    const listExtraData = `${listThemeKey}:${revalidating ? 'r' : 'i'}`;
+
     const renderInventoryItem = useCallback(({ item }: { item: Inventory }) => (
         <MemoizedInventoryCard
             item={item}
             viewMode={viewMode}
+            themeKey={listThemeKey}
             onPress={handleInvPress}
             onCall={handleInvCall}
             onWhatsApp={handleInvWhatsApp}
@@ -741,7 +751,7 @@ export default function InventoryScreen() {
             onMenuPress={handleInvMenu}
             onSwipeWillOpen={onSwipeableWillOpen}
         />
-    ), [viewMode, handleInvPress, handleInvCall, handleInvWhatsApp, handleInvSMS, handleInvEmail, handleInvMenu, onSwipeableWillOpen]);
+    ), [viewMode, listThemeKey, handleInvPress, handleInvCall, handleInvWhatsApp, handleInvSMS, handleInvEmail, handleInvMenu, onSwipeableWillOpen]);
 
     const handleQuickFilter = (type: 'active' | 'inactive') => {
         const nextCat: 'Active' | 'InActive' = type === 'active' ? 'Active' : 'InActive';
@@ -869,7 +879,7 @@ export default function InventoryScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
-                        {(searching || (loading && inventory.length > 0)) && (
+                        {(searching || filtering || revalidating || (loading && inventory.length > 0)) && (
                             <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
@@ -964,13 +974,13 @@ export default function InventoryScreen() {
                 </View>
             )}
 
-            {loading && inventory.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={accents.primaryTint} /></View>
+            {(loading || filtering) && inventory.length === 0 ? (
+                <ListSkeleton count={6} variant={viewMode === 'grid' ? 'grid' : 'card'} />
             ) : (
                 <FlashList
                     data={filtered}
                     key={viewMode}
-                    extraData={viewMode}
+                    extraData={listExtraData}
                     keyExtractor={(item: Inventory) => item._id}
                     numColumns={viewMode === 'grid' ? 2 : 1}
                     onScrollBeginDrag={() => {
@@ -1314,7 +1324,13 @@ export default function InventoryScreen() {
                 filters={filters}
                 statusCategory={activeQuickFilter}
                 onStatusCategoryChange={(cat) => setActiveQuickFilter(cat)}
-                onApply={(newFilters) => setFilters(sanitizeInventoryFilters(newFilters))}
+                onApply={(newFilters) => {
+                    const cleaned = sanitizeInventoryFilters(newFilters);
+                    setFilters(cleaned);
+                    if (cleaned.status?.length) {
+                        setActiveQuickFilter(inferInventoryStatsCategoryFromStatus(cleaned.status));
+                    }
+                }}
                 onReset={handleClearAllFilters}
                 projects={projects}
                 users={users}
@@ -1434,7 +1450,7 @@ const styles = StyleSheet.create({
         marginBottom: 6, borderRadius: 14,
         overflow: "hidden", borderWidth: 1,
     },
-    listMain: { flex: 1, paddingHorizontal: 11, paddingVertical: 9 },
+    listMain: { width: '100%', paddingHorizontal: 11, paddingVertical: 9 },
     listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 0 },
     headerLeftWrap: {
         flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, paddingRight: 6,

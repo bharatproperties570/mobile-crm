@@ -8,6 +8,7 @@ import jarvisService from "@/services/jarvis.service";
 import CallSyncService from "@/services/CallSyncService";
 import EncryptedCacheService from "@/services/encryptedCache.service";
 import { clearBiometricPreference } from "@/services/biometricAuth.service";
+import { clearPaginatedSearchMemoryCache } from "@/hooks/usePaginatedSearch";
 import * as SplashScreen from "expo-splash-screen";
 import {
     AUTH_ASYNC_DIRTY_KEY,
@@ -753,6 +754,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(userData);
         setSessionGeneration(activatedGen);
         CallSyncService.setActiveUserId(nextId);
+        clearPaginatedSearchMemoryCache();
     };
 
     const updateSessionTokens = async (newToken: string, newRefreshToken?: string) => {
@@ -790,6 +792,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             await CallSyncService.clearSyncCursor(priorUserId);
+            clearPaginatedSearchMemoryCache();
             await clearBiometricPreference().catch(() => {});
             setToken(null);
             setRefreshToken(null);

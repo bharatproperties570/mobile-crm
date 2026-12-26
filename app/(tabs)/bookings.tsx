@@ -14,6 +14,7 @@ import api from "@/services/api";
 import { closeBooking, getBookings } from "@/services/bookings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 import * as Print from "expo-print";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
@@ -291,6 +292,8 @@ export default function BookingsScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         loadMore,
@@ -299,7 +302,7 @@ export default function BookingsScreen() {
     } = usePaginatedSearch<any, { activeFilters: BookingFilters; sortConfig: BookingSortConfig }>({
         initialFilters: { activeFilters: { ...DEFAULT_BOOKING_FILTERS }, sortConfig: { ...DEFAULT_BOOKING_SORT } },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@cache_bookings_list_default_v1",
         isDefaultFilterFn: (f) =>
             countActiveBookingFilters(f.activeFilters) === 0 &&
@@ -573,7 +576,7 @@ export default function BookingsScreen() {
                                 value={search}
                                 onChangeText={setSearch}
                             />
-                            {(searching || (loading && bookings.length > 0)) && (
+                            {(searching || filtering || revalidating || (loading && bookings.length > 0)) && (
                                 <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                             )}
                             {search.length > 0 && (
@@ -688,8 +691,8 @@ export default function BookingsScreen() {
             )}
 
             {/* Main Content Area */}
-            {loading && bookings.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={accentBlue} /></View>
+            {(loading || filtering) && bookings.length === 0 ? (
+                <ListSkeleton count={5} variant="card" />
             ) : viewState === 'Deals' ? (
                 <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
                     <FlashList

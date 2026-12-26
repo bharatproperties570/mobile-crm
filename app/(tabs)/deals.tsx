@@ -35,6 +35,7 @@ import { getDealScores } from "@/services/stageEngine.service";
 import { formatSize, formatPrice, getSizeLabel } from "@/utils/format.utils";
 import { LivePulseDot } from "@/components/common/LivePulseDot";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 
 if (Platform.OS === 'android' && UIManager?.setLayoutAnimationEnabledExperimental) {
     try { UIManager.setLayoutAnimationEnabledExperimental(true); } catch (e) { }
@@ -370,6 +371,7 @@ const DealCard = memo(({
 
     return (
         <Swipeable 
+            key={deal._id}
             ref={swipeableRef} 
             renderRightActions={isNonActionable ? undefined : renderRightActions} 
             renderLeftActions={isNonActionable ? undefined : renderLeftActions} 
@@ -652,6 +654,8 @@ export default function DealsScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         page,
@@ -661,7 +665,7 @@ export default function DealsScreen() {
     } = usePaginatedSearch<Deal, { sortBy: string; filters: DealFilters; activePipelineStage: string | null }>({
         initialFilters: { sortBy: "newest", filters: EMPTY_DEAL_FILTERS, activePipelineStage: null },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@cache_deals_list_default_v1",
         enabled: isAuthenticated,
         isDefaultFilterFn: (f) =>
@@ -905,7 +909,7 @@ export default function DealsScreen() {
                         returnKeyType="search"
                         accessibilityLabel="Search deals"
                     />
-                    {(searching || (loading && deals.length > 0)) && (
+                    {(searching || filtering || revalidating || (loading && deals.length > 0)) && (
                         <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                     )}
                     {search.length > 0 && (
@@ -1346,10 +1350,11 @@ export default function DealsScreen() {
     return (
         <GestureHandlerRootView style={[styles.container, { backgroundColor: isDarkLayout ? theme.background : '#F8FAFC' }]}>
             <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
-            {loading && deals.length === 0 ? (
+            {(loading || filtering) && deals.length === 0 ? (
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
-                    <View style={styles.center}><ActivityIndicator color={accents.primary} size="large" /></View>
+                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
+                    <ListSkeleton count={6} variant="card" />
                 </View>
             ) : viewMode === 'map' ? (
                 <View style={{ flex: 1 }}>
@@ -2004,7 +2009,7 @@ const styles = StyleSheet.create({
     card: {
         marginBottom: 6, borderRadius: 14, overflow: "hidden", borderWidth: 1,
     },
-    cardMain: { flex: 1, paddingHorizontal: 11, paddingVertical: 9 },
+    cardMain: { width: '100%', paddingHorizontal: 11, paddingVertical: 9 },
     cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     headerLeftWrap: {
         flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, paddingRight: 6,

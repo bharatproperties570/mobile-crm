@@ -18,6 +18,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
+import ListSkeleton from "@/components/common/ListSkeleton";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
@@ -327,6 +328,8 @@ export default function ActivitiesScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         loadMore,
@@ -335,7 +338,7 @@ export default function ActivitiesScreen() {
     } = usePaginatedSearch<Activity, { typeFilter: string; statusFilter: string; sortBy: string; sortOrder: number }>({
         initialFilters: { typeFilter: "All", statusFilter: "Pending", sortBy: "createdAt", sortOrder: -1 },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@cache_activities_list_default_v1",
         isDefaultFilterFn: (f) =>
             f.typeFilter === "All" &&
@@ -657,7 +660,7 @@ export default function ActivitiesScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
-                        {(searching || (loading && activities.length > 0)) && (
+                        {(searching || filtering || revalidating || (loading && activities.length > 0)) && (
                             <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
@@ -715,11 +718,8 @@ export default function ActivitiesScreen() {
                 </View>
             </View>
 
-            {loading && activities.length === 0 ? (
-                <View style={styles.center}>
-                    <ActivityIndicator size="large" color={accentBlue} />
-                    <Text style={[styles.loadingText, { color: secondaryText }]}>Syncing Activities...</Text>
-                </View>
+            {(loading || filtering) && activities.length === 0 ? (
+                <ListSkeleton count={6} variant="compact" />
             ) : (
                     <FlashList
                     data={filteredActivities}

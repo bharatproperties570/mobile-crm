@@ -2,6 +2,67 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { extractList, extractTotal } from "@/services/api.helpers";
 
+interface SwrCacheEntry<T> {
+    items: T[];
+    total: number;
+    hasMore: boolean;
+    response: any;
+    cachedAt: number;
+}
+
+const MAX_SWR_CACHE_ENTRIES = 60;
+const SWR_TTL_MS = 180_000; // 3 minutes session SWR window
+const swrMemoryCache = new Map<string, SwrCacheEntry<any>>();
+const fetcherScopeIds = new WeakMap<Function, number>();
+let nextFetcherScopeId = 1;
+
+function getFetcherScope(cacheKey: string | undefined, fetcher: Function): string {
+    if (cacheKey) return cacheKey;
+    let id = fetcherScopeIds.get(fetcher);
+    if (!id) {
+        id = nextFetcherScopeId++;
+        fetcherScopeIds.set(fetcher, id);
+    }
+    return `fn#${id}`;
+}
+
+function stableSerializeParams(params: Record<string, any>): string {
+    const keys = Object.keys(params || {})
+        .filter((k) => params[k] !== undefined && params[k] !== null && params[k] !== "")
+        .sort();
+    const sorted: Record<string, any> = {};
+    for (const k of keys) {
+        sorted[k] = params[k];
+    }
+    return JSON.stringify(sorted);
+}
+
+function setSwrEntry<T>(key: string, entry: SwrCacheEntry<T>): void {
+    if (swrMemoryCache.has(key)) {
+        swrMemoryCache.delete(key);
+    }
+    swrMemoryCache.set(key, entry);
+    if (swrMemoryCache.size > MAX_SWR_CACHE_ENTRIES) {
+        const oldestKey = swrMemoryCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            swrMemoryCache.delete(oldestKey);
+        }
+    }
+}
+
+/** Clears session in-memory SWR cache (mandatory on logout / account switch). */
+export function clearPaginatedSearchMemoryCache(cacheKeyPrefix?: string): void {
+    if (!cacheKeyPrefix) {
+        swrMemoryCache.clear();
+        return;
+    }
+    for (const key of Array.from(swrMemoryCache.keys())) {
+        if (key.startsWith(cacheKeyPrefix)) {
+            swrMemoryCache.delete(key);
+        }
+    }
+}
+
 export interface UsePaginatedSearchOptions<T, F = Record<string, any>> {
     fetcher: (
         params: Record<string, any>,
@@ -35,6 +96,8 @@ export interface UsePaginatedSearchResult<T, F> {
     setFilters: React.Dispatch<React.SetStateAction<F>>;
     loading: boolean;
     searching: boolean;
+    filtering: boolean;
+    revalidating: boolean;
     refreshing: boolean;
     loadingMore: boolean;
     page: number;
@@ -93,10 +156,11 @@ function fallbackExtractTotal(res: any): number {
 
 /**
  * Shared server-driven paginated search hook:
- * - 350ms debounced search
+ * - 200ms debounced search (instant 0ms on filter updates)
+ * - Session-scoped LRU SWR cache for instant repeat filter/search restores
  * - AbortController cancellation + monotonic requestId race guard
- * - Non-blocking inline loading/searching flags
- * - Default unfiltered Page-1 AsyncStorage caching only (search queries never touch cache)
+ * - Non-blocking inline loading/searching/filtering/revalidating flags
+ * - Default unfiltered Page-1 AsyncStorage caching only (search queries never touch AsyncStorage cache)
  */
 export function usePaginatedSearch<T = any, F = Record<string, any>>(
     options: UsePaginatedSearchOptions<T, F>
@@ -107,7 +171,7 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
         fetcher,
         initialFilters = ({} as F),
         limit = 20,
-        debounceMs = 350,
+        debounceMs = 200,
         cacheKey,
         enabled = true,
         isDefaultFilterFn = defaultIsEmptyFilters,
@@ -121,9 +185,11 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
     const [items, setItems] = useState<T[]>([]);
     const [search, setSearchState] = useState("");
     const [debouncedSearch, setDebouncedSearch] = useState("");
-    const [filters, setFilters] = useState<F>(initialFilters);
+    const [filters, setFiltersState] = useState<F>(initialFilters);
     const [loading, setLoading] = useState<boolean>(enabled);
     const [searching, setSearching] = useState<boolean>(false);
+    const [filtering, setFiltering] = useState<boolean>(false);
+    const [revalidating, setRevalidating] = useState<boolean>(false);
     const [refreshing, setRefreshing] = useState<boolean>(false);
     const [loadingMore, setLoadingMore] = useState<boolean>(false);
     const [page, setPage] = useState<number>(1);
@@ -189,6 +255,12 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
         }
     }, []);
 
+    const setFilters = useCallback<React.Dispatch<React.SetStateAction<F>>>((updater) => {
+        setPage(1);
+        setHasMore(true);
+        setFiltersState(updater);
+    }, []);
+
     useEffect(() => {
         const timer = setTimeout(() => {
             setDebouncedSearch(search);
@@ -219,35 +291,61 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
                 !isSearch &&
                 latestRef.current.isDefaultFilterFn(filters);
 
-            if (mode === "refresh") {
+            const lim = latestRef.current.limit;
+            const params = latestRef.current.buildParams
+                ? latestRef.current.buildParams({
+                      search: trimmedSearch,
+                      filters,
+                      page: targetPage,
+                      limit: lim,
+                  })
+                : {
+                      page: String(targetPage),
+                      limit: String(lim),
+                      ...(isSearch ? { search: trimmedSearch } : {}),
+                      ...(filters as any),
+                  };
+
+            const scope = getFetcherScope(latestRef.current.cacheKey, latestRef.current.fetcher);
+            const swrKey = targetPage === 1 ? `${scope}::${stableSerializeParams(params)}` : "";
+            const cachedSwr =
+                targetPage === 1 && mode === "initial" && swrKey ? swrMemoryCache.get(swrKey) : undefined;
+            const hasFreshSwr =
+                Boolean(cachedSwr && Date.now() - cachedSwr.cachedAt <= SWR_TTL_MS);
+
+            if (hasFreshSwr && cachedSwr) {
+                // 0ms instant SWR restore, followed by silent background revalidation
+                setItems(cachedSwr.items);
+                setTotal(cachedSwr.total);
+                setHasMore(cachedSwr.hasMore);
+                setPage(1);
+                setLoading(false);
+                setFiltering(false);
+                setSearching(false);
+                setRevalidating(true);
+                latestRef.current.onResponse?.(cachedSwr.response, {
+                    page: 1,
+                    isSearch,
+                });
+            } else if (mode === "refresh") {
                 setRefreshing(true);
             } else if (mode === "append") {
                 setLoadingMore(true);
             } else {
                 if (isSearch) {
                     setSearching(true);
+                    setFiltering(false);
+                } else if (!isDefaultUnfilteredPageOne) {
+                    setFiltering(true);
+                    setLoading(true);
                 } else {
+                    setFiltering(false);
                     setLoading(true);
                 }
             }
             setError(null);
 
             try {
-                const lim = latestRef.current.limit;
-                const params = latestRef.current.buildParams
-                    ? latestRef.current.buildParams({
-                          search: trimmedSearch,
-                          filters,
-                          page: targetPage,
-                          limit: lim,
-                      })
-                    : {
-                          page: String(targetPage),
-                          limit: String(lim),
-                          ...(isSearch ? { search: trimmedSearch } : {}),
-                          ...(filters as any),
-                      };
-
                 const res = await latestRef.current.fetcher(params, {
                     signal: controller?.signal,
                 });
@@ -266,17 +364,28 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
                 setPage(targetPage);
                 setTotal(totalCount);
 
+                let computedHasMore = nextRows.length >= lim;
                 setItems((prev) => {
                     const updated = mode === "append" ? [...prev, ...nextRows] : nextRows;
-                    const serverHasMore =
+                    computedHasMore =
                         totalCount > 0 && totalCount >= updated.length && nextRows.length >= lim
                             ? updated.length < totalCount
                             : nextRows.length >= lim;
-                    setHasMore(serverHasMore);
+                    setHasMore(computedHasMore);
                     return updated;
                 });
 
-                // Persist cache ONLY for default unfiltered Page 1
+                if (targetPage === 1 && swrKey) {
+                    setSwrEntry(swrKey, {
+                        items: nextRows,
+                        total: totalCount,
+                        hasMore: computedHasMore,
+                        response: res,
+                        cachedAt: Date.now(),
+                    });
+                }
+
+                // Persist AsyncStorage cache ONLY for default unfiltered Page 1
                 const key = latestRef.current.cacheKey;
                 if (key && isDefaultUnfilteredPageOne && Array.isArray(nextRows)) {
                     AsyncStorage.setItem(key, JSON.stringify(nextRows.slice(0, 50))).catch(() => {});
@@ -292,6 +401,8 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
                 if (currentRequestId === requestIdRef.current) {
                     setLoading(false);
                     setSearching(false);
+                    setFiltering(false);
+                    setRevalidating(false);
                     setRefreshing(false);
                     setLoadingMore(false);
                 }
@@ -341,6 +452,8 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
         setFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         page,

@@ -27,6 +27,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { shareContent } from "@/utils/share";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -143,6 +144,8 @@ export default function ProjectsScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         loadMore,
@@ -151,7 +154,7 @@ export default function ProjectsScreen() {
     } = usePaginatedSearch<Project, { activeTab: string; sortBy: string; sortOrder: number; filters: ProjectFilters }>({
         initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, filters: EMPTY_PROJECT_FILTERS },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@projects_list_default_v1",
         isDefaultFilterFn: (f) =>
             f.activeTab === "all" &&
@@ -168,6 +171,8 @@ export default function ProjectsScreen() {
                 sortBy: f.sortBy,
                 sortOrder: String(f.sortOrder),
                 view: "compact",
+                includeFacets: "false",
+                includeStats: "false",
             };
             if (q) params.search = q;
             if (f.activeTab === "live") params.isPublished = "true";
@@ -467,7 +472,7 @@ export default function ProjectsScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
-                        {(searching || (loading && projects.length > 0)) && (
+                        {(searching || filtering || revalidating || (loading && projects.length > 0)) && (
                             <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
@@ -529,8 +534,8 @@ export default function ProjectsScreen() {
 
             <ActiveFilterChipsBar chips={projectFilterChips} onClearAll={() => setFilters(EMPTY_PROJECT_FILTERS)} />
 
-            {loading && projects.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator color={accents.primary} size="large" /></View>
+            {(loading || filtering) && projects.length === 0 ? (
+                <ListSkeleton count={5} variant="card" />
             ) : (
                 <SectionList
                     sections={sections}
@@ -552,10 +557,9 @@ export default function ProjectsScreen() {
                             </Text>
                         </View>
                     )}
-                    initialNumToRender={10}
-                    maxToRenderPerBatch={10}
-                    windowSize={5}
-                    removeClippedSubviews={true}
+                    initialNumToRender={12}
+                    maxToRenderPerBatch={12}
+                    windowSize={7}
                     contentContainerStyle={styles.list}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}

@@ -37,6 +37,7 @@ import {
 import { buildGenericFilterChips } from '@/utils/filterOptionHelpers';
 
 import { SafeAreaView } from 'react-native-safe-area-context';
+import ListSkeleton from '@/components/common/ListSkeleton';
 
 const CHANNELS = [
     { id: 'all', label: 'All', icon: 'globe-outline', color: '#2563EB' },
@@ -115,7 +116,7 @@ export default function CommunicationHub() {
         setSearching(searchQ.trim().length > 0);
         const timer = setTimeout(() => {
             setDebouncedSearchQ(searchQ.trim());
-        }, 350);
+        }, 200);
         return () => clearTimeout(timer);
     }, [searchQ]);
 
@@ -605,10 +606,7 @@ export default function CommunicationHub() {
             <ActiveFilterChipsBar chips={commFilterChips} onClearAll={() => setCommFilters(EMPTY_COMMUNICATION_FILTERS)} />
 
             {loading ? (
-                <View style={styles.center}>
-                    <ActivityIndicator size="large" color={accentBlue} />
-                    <Text style={[styles.loadingText, { color: secondaryText }]}>Syncing Omnichannel Stream...</Text>
-                </View>
+                <ListSkeleton count={6} variant="compact" />
             ) : (
                 <>
                     {channel === 'Email' && emailError === 'oauth' && (

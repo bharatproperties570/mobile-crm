@@ -31,6 +31,7 @@ import { getCompanyGroups, CompanyGroup, bulkAssignCompanies, createCompanyGroup
 import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 
 const RELATIONSHIP_COLORS_LIGHT: Record<string, string> = {
     'Developer': '#3B82F6',
@@ -298,6 +299,8 @@ export default function CompaniesScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         loadMore,
@@ -306,7 +309,7 @@ export default function CompaniesScreen() {
     } = usePaginatedSearch<Company, { activeTab: string; sortBy: string; sortOrder: number; filters: CompanyFilters }>({
         initialFilters: { activeTab: 'all', sortBy: 'createdAt', sortOrder: -1, filters: EMPTY_COMPANY_FILTERS },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         cacheKey: "@cache_companies_list_default_v1",
         isDefaultFilterFn: (f) =>
             f.activeTab === 'all' &&
@@ -633,7 +636,7 @@ export default function CompaniesScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
-                        {(searching || (loading && companies.length > 0)) && (
+                        {(searching || filtering || revalidating || (loading && companies.length > 0)) && (
                             <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
                         )}
                         {search.length > 0 && (
@@ -695,8 +698,8 @@ export default function CompaniesScreen() {
 
             <ActiveFilterChipsBar chips={companyFilterChips} onClearAll={() => setFilters(EMPTY_COMPANY_FILTERS)} />
 
-            {loading && companies.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
+            {(loading || filtering) && companies.length === 0 ? (
+                <ListSkeleton count={6} variant="card" />
             ) : (
                     <FlashList
                         data={filtered}

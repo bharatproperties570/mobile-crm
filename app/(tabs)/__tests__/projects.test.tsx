@@ -124,8 +124,8 @@ describe('ProjectsScreen UI & Functional Integrity', () => {
     expect(getByText('Completed')).toBeTruthy();
     expect(getByText('In Progress')).toBeTruthy();
 
-    // Preserved card fields
-    expect(getByText('PRJ-65A1B2')).toBeTruthy();
+    // Preserved card fields (PRJ prefix pill removed per request #77)
+    expect(queryByText('PRJ-65A1B2')).toBeNull();
     expect(getByText('LIVE')).toBeTruthy();
     expect(getByText('Ready to Move')).toBeTruthy();
     expect(getByText('Sector 17, Chandigarh')).toBeTruthy();

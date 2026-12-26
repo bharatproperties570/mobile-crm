@@ -9,7 +9,28 @@ import { getProjects } from "@/services/projects.service";
 import { SafeAreaView } from "react-native-safe-area-context";
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as DocumentPicker from 'expo-document-picker';
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAppWidth } from "@/utils/responsive";
+import ListSkeleton from "@/components/common/ListSkeleton";
+
+const MARKETING_OVERVIEW_CACHE_KEY = "@cache_marketing_overview_v1";
+const REQUEST_TIMEOUT_MS = 8000;
+
+function withTimeout<T>(promise: Promise<T>, ms = REQUEST_TIMEOUT_MS): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Request timeout")), ms);
+        promise.then(
+            (val) => {
+                clearTimeout(timer);
+                resolve(val);
+            },
+            (err) => {
+                clearTimeout(timer);
+                reject(err);
+            }
+        );
+    });
+}
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -28,7 +49,7 @@ export default function MarketingScreen() {
         }
     };
     const isDark = accents.isDark;
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const fadeAnim = useRef(new Animated.Value(1)).current;
     const [activeTab, setActiveTab] = useState<'overview' | 'reports' | 'scheduled'>('overview');
 
     const [loading, setLoading] = useState(true);
@@ -161,56 +182,106 @@ export default function MarketingScreen() {
         };
     }, [fetchCampaignList]);
 
+    useEffect(() => {
+        let cancelled = false;
+        AsyncStorage.getItem(MARKETING_OVERVIEW_CACHE_KEY)
+            .then((raw) => {
+                if (cancelled || !raw) return;
+                const parsed = JSON.parse(raw);
+                if (parsed?.stats) setStats(parsed.stats);
+                if (parsed?.reports) setReports(parsed.reports);
+                if (parsed?.scheduled) setScheduled(parsed.scheduled);
+                if (parsed?.telemetry) setTelemetry(parsed.telemetry);
+                if (parsed?.stats || parsed?.reports) {
+                    setLoading(false);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     const fetchData = useCallback(async () => {
+        const cacheSnapshot: Record<string, any> = {};
         try {
-            const [statsRes, reportsRes, smsRes, scheduledRes, telemetryRes, liveRes, projectsRes, lStatusRes, lSourceRes, dStageRes, profRes, iStatusRes] = await Promise.allSettled([
-                marketingService.getStats(),
-                marketingService.getCampaignReports(),
-                marketingService.getSmsStatus(),
-                marketingService.getScheduledCampaigns(),
-                marketingService.getOmnichannelTelemetry(),
-                typeof marketingService.getLiveBroadcasts === 'function' ? marketingService.getLiveBroadcasts() : Promise.resolve({ data: [] }),
-                getProjects(),
-                getLookups('Status'),
-                getLookups('Source'),
-                getLookups('Deal-Stage'),
-                getLookups('Profession'),
-                getLookups('InventoryStatus')
-            ]);
+            // 1. Core fast summary unlocks UI immediately without waiting on secondary telemetry/lookups
+            const corePromise = Promise.allSettled([
+                withTimeout(marketingService.getStats()),
+                withTimeout(marketingService.getCampaignReports()),
+                withTimeout(marketingService.getScheduledCampaigns()),
+            ]).then(([statsRes, reportsRes, scheduledRes]) => {
+                if (statsRes.status === 'fulfilled') {
+                    const nextStats = statsRes.value.data || statsRes.value;
+                    setStats(nextStats);
+                    cacheSnapshot.stats = nextStats;
+                }
+                if (reportsRes.status === 'fulfilled') {
+                    const nextReports = reportsRes.value.data || reportsRes.value;
+                    setReports(nextReports);
+                    cacheSnapshot.reports = nextReports;
+                }
+                if (scheduledRes.status === 'fulfilled') {
+                    const nextScheduled = scheduledRes.value.data || scheduledRes.value;
+                    setScheduled(nextScheduled);
+                    cacheSnapshot.scheduled = nextScheduled;
+                }
+                setLoading(false);
+            });
 
-            if (statsRes.status === 'fulfilled') setStats(statsRes.value.data || statsRes.value);
-            if (reportsRes.status === 'fulfilled') setReports(reportsRes.value.data || reportsRes.value);
-            if (smsRes.status === 'fulfilled' && smsRes.value?.success) {
-                setSmsStatus(smsRes.value.data || smsRes.value);
-            } else if (smsRes.status === 'fulfilled' && smsRes.value) {
-                setSmsStatus(smsRes.value);
-            }
-            if (scheduledRes.status === 'fulfilled') setScheduled(scheduledRes.value.data || scheduledRes.value);
-            if (telemetryRes.status === 'fulfilled' && telemetryRes.value?.telemetry) {
-                setTelemetry(telemetryRes.value.telemetry);
-            }
-            if (liveRes.status === 'fulfilled') {
-                const liveList = Array.isArray(liveRes.value?.data) ? liveRes.value.data : (Array.isArray(liveRes.value?.broadcasts) ? liveRes.value.broadcasts : []);
-                setLiveBroadcasts(liveList);
-            }
-            if (projectsRes.status === 'fulfilled') setProjects(projectsRes.value.data || []);
-            
-            const newLookups: any = {};
-            if (lStatusRes.status === 'fulfilled') newLookups.leadStatus = lStatusRes.value.data || [];
-            if (lSourceRes.status === 'fulfilled') newLookups.leadSource = lSourceRes.value.data || [];
-            if (dStageRes.status === 'fulfilled') newLookups.dealStage = dStageRes.value.data || [];
-            if (profRes.status === 'fulfilled') newLookups.professions = profRes.value.data || [];
-            if (iStatusRes.status === 'fulfilled') newLookups.inventoryStatus = iStatusRes.value.data || [];
-            setLookups(newLookups);
+            // 2. Secondary feeds & lookup hydration run in parallel without blocking primary render
+            const secondaryPromise = Promise.allSettled([
+                withTimeout(marketingService.getSmsStatus()),
+                withTimeout(marketingService.getOmnichannelTelemetry()),
+                typeof marketingService.getLiveBroadcasts === 'function'
+                    ? withTimeout(marketingService.getLiveBroadcasts())
+                    : Promise.resolve({ data: [] }),
+                withTimeout(getProjects({ view: 'compact', limit: '50' } as any)),
+                withTimeout(getLookups('Status')),
+                withTimeout(getLookups('Source')),
+                withTimeout(getLookups('Deal-Stage')),
+                withTimeout(getLookups('Profession')),
+                withTimeout(getLookups('InventoryStatus')),
+            ]).then(([smsRes, telemetryRes, liveRes, projectsRes, lStatusRes, lSourceRes, dStageRes, profRes, iStatusRes]) => {
+                if (smsRes.status === 'fulfilled' && smsRes.value?.success) {
+                    setSmsStatus(smsRes.value.data || smsRes.value);
+                } else if (smsRes.status === 'fulfilled' && smsRes.value) {
+                    setSmsStatus(smsRes.value);
+                }
+                if (telemetryRes.status === 'fulfilled' && telemetryRes.value?.telemetry) {
+                    setTelemetry(telemetryRes.value.telemetry);
+                    cacheSnapshot.telemetry = telemetryRes.value.telemetry;
+                }
+                if (liveRes.status === 'fulfilled') {
+                    const liveList = Array.isArray(liveRes.value?.data)
+                        ? liveRes.value.data
+                        : Array.isArray(liveRes.value?.broadcasts)
+                            ? liveRes.value.broadcasts
+                            : [];
+                    setLiveBroadcasts(liveList);
+                }
+                if (projectsRes.status === 'fulfilled') setProjects(projectsRes.value.data || []);
 
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+                const newLookups: any = {};
+                if (lStatusRes.status === 'fulfilled') newLookups.leadStatus = lStatusRes.value.data || [];
+                if (lSourceRes.status === 'fulfilled') newLookups.leadSource = lSourceRes.value.data || [];
+                if (dStageRes.status === 'fulfilled') newLookups.dealStage = dStageRes.value.data || [];
+                if (profRes.status === 'fulfilled') newLookups.professions = profRes.value.data || [];
+                if (iStatusRes.status === 'fulfilled') newLookups.inventoryStatus = iStatusRes.value.data || [];
+                setLookups(newLookups);
+            });
+
+            await Promise.allSettled([corePromise, secondaryPromise]);
+            if (Object.keys(cacheSnapshot).length > 0) {
+                AsyncStorage.setItem(MARKETING_OVERVIEW_CACHE_KEY, JSON.stringify(cacheSnapshot)).catch(() => {});
+            }
         } catch (error) {
             console.error("Marketing Fetch Error:", error);
         } finally {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [fadeAnim]);
+    }, []);
 
     useEffect(() => {
         fetchData();
@@ -475,7 +546,7 @@ export default function MarketingScreen() {
         return String(smsStatus?.status || 'Connected');
     })();
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={accents.primary} /></View>;
+    const isInitialSkeleton = loading && !stats && reportList.length === 0;
 
     return (
         <View style={{ flex: 1, backgroundColor: isDark ? theme.background : '#F8FAFC' }}>
@@ -591,6 +662,9 @@ export default function MarketingScreen() {
                 contentContainerStyle={styles.content}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
             >
+                {isInitialSkeleton ? (
+                    <ListSkeleton count={4} variant="card" />
+                ) : (
                 <Animated.View style={{ opacity: fadeAnim }}>
                     {activeTab === 'overview' && (
                         <>
@@ -935,6 +1009,7 @@ export default function MarketingScreen() {
 
                     <View style={{ height: 100 }} />
                 </Animated.View>
+                )}
             </ScrollView>
 
             {/* Campaign Run Metrics Drilldown Modal */}

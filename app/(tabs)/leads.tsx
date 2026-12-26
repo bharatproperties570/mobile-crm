@@ -20,6 +20,7 @@ import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 import { extractList, extractTotal, safeApiCall } from "@/services/api.helpers";
 import api from "@/services/api";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -474,6 +475,7 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
 
     return (
         <Swipeable
+            key={lead._id}
             ref={swipeableRef}
             friction={2}
             rightThreshold={40}
@@ -637,6 +639,8 @@ export default function LeadsScreen() {
         setFilters: setHookFilters,
         loading,
         searching,
+        filtering,
+        revalidating,
         refreshing,
         loadingMore,
         hasMore,
@@ -646,7 +650,7 @@ export default function LeadsScreen() {
     } = usePaginatedSearch<any, { activeTab: string; sortBy: string; sortOrder: number; advFilters: LeadFilters }>({
         initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, advFilters: EMPTY_LEAD_FILTERS },
         limit: 20,
-        debounceMs: 350,
+        debounceMs: 200,
         isDefaultFilterFn: (f) =>
             f.activeTab === "all" &&
             f.sortBy === "createdAt" &&
@@ -1191,7 +1195,7 @@ export default function LeadsScreen() {
                         value={search}
                         onChangeText={setSearch}
                     />
-                    {(searching || (loading && leads.length > 0)) && (
+                    {(searching || filtering || revalidating || (loading && leads.length > 0)) && (
                         <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 6 }} />
                     )}
                     {search.length > 0 && (
@@ -1246,6 +1250,9 @@ export default function LeadsScreen() {
             <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
             {renderHeader()}
             <ActiveFilterChipsBar chips={leadFilterChips} onClearAll={() => setAdvFilters(EMPTY_LEAD_FILTERS)} />
+            {(loading || filtering) && leads.length === 0 ? (
+                <ListSkeleton count={6} variant="card" />
+            ) : (
             <FlashList
                 data={leads}
                 extraData={liveScores}
@@ -1273,6 +1280,7 @@ export default function LeadsScreen() {
                     )
                 }
             />
+            )}
             <ActionSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} lead={selectedLead} onUpdate={() => reloadLeads(1)} users={users} onMatch={handleRunMatch} />
             <LeadFilterModal
                 visible={filterVisible}

@@ -162,7 +162,15 @@ export default function ContactFilterModal({
                 .map((g) => ({ value: String(g._id), label: String(g.name) })),
         [contactGroups]
     );
-    const tagOptions = useMemo(() => toLookupOptions(getByType('Tag')), [lookupCtx.lookups]);
+    const tagOptions = useMemo(() => {
+        const defaults = ['VIP', 'Hot', 'Investor', 'NRI', 'Channel Partner', 'Broker', 'Direct Owner'];
+        const fromLookups = toLookupOptions(getByType('Tag')).map((o) => o.label);
+        const masterTags = Array.isArray(lookupCtx?.masterFields?.tags) ? lookupCtx.masterFields.tags : [];
+        const fromMaster = masterTags
+            .map((t: any) => (typeof t === 'string' ? t : t?.name || t?.label || t?.lookup_value || ''))
+            .filter(Boolean);
+        return Array.from(new Set([...fromMaster, ...fromLookups, ...defaults]));
+    }, [lookupCtx.lookups, lookupCtx?.masterFields?.tags]);
     const userOptions = useMemo(() => toUserOptions(usersProp ?? userCtx.users ?? []), [usersProp, userCtx.users]);
     const teamOptions = useMemo(() => toTeamOptions(teamsProp ?? userCtx.teams ?? []), [teamsProp, userCtx.teams]);
     const activeCount = useMemo(() => countActiveContactFilters(draft), [draft]);
