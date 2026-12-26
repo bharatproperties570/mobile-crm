@@ -1,5 +1,6 @@
 import api from "./api";
 import { extractList } from "./api.helpers";
+import { formatPrice } from "@/utils/format.utils";
 
 export interface Contact {
     _id: string;
@@ -108,6 +109,15 @@ export interface CallerInfo {
     unitNumber?: string;
     budget?: string;
     status?: string;
+    isMatched?: boolean;
+    pendingActivityId?: string | null;
+    isIncoming?: boolean;
+    counts?: {
+        leads: number;
+        deals: number;
+        inventory: number;
+        contacts: number;
+    };
     contexts: {
         Lead?: any;
         Deal?: any;
@@ -117,11 +127,42 @@ export interface CallerInfo {
     };
 }
 
-export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo | null> => {
+export const lookupCallerInfo = async (phoneNumber: string, signal?: AbortSignal): Promise<CallerInfo | null> => {
     try {
         const clean = (num: string) => (num || "").replace(/[^0-9]/g, "").slice(-10);
         const cleanedPhone = clean(phoneNumber);
-        if (!cleanedPhone) return null;
+        if (!cleanedPhone || cleanedPhone.length < 4) return null;
+
+        // Primary: Single fast indexed SaaS Caller-ID endpoint (< 150ms, visibility-scoped)
+        try {
+            const unifiedRes = await api.get("/calls/caller-id", {
+                params: { phone: cleanedPhone },
+                signal,
+            });
+            if (unifiedRes?.data?.success && unifiedRes.data.data) {
+                const payload = unifiedRes.data.data as CallerInfo;
+                if (payload.isMatched === false || payload.type === 'Anonymous') {
+                    return null;
+                }
+                return {
+                    ...payload,
+                    mobile: payload.mobile || phoneNumber,
+                };
+            }
+        } catch (primaryErr: any) {
+            if (
+                primaryErr?.code === 'ERR_CANCELED' ||
+                primaryErr?.name === 'CanceledError' ||
+                primaryErr?.name === 'AbortError'
+            ) {
+                return null;
+            }
+            const status = primaryErr?.response?.status;
+            // Fallback to legacy 5-call fan-out ONLY if running against an older backend without /calls/caller-id
+            if (status !== 404 && status !== 501) {
+                throw primaryErr;
+            }
+        }
 
         const getVal = (field: any) => {
             if (!field) return undefined;
@@ -129,19 +170,17 @@ export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo 
             return field;
         };
 
-        // Performance: Concurrent parallel lookups for zero-latency identification
         const [leadsRes, dealsRes, invRes, contactsRes, actsRes] = await Promise.allSettled([
-            api.get("/leads", { params: { mobile: cleanedPhone } }),
-            api.get("/deals", { params: { contactPhone: cleanedPhone } }),
-            api.get("/inventory", { params: { ownerPhone: cleanedPhone } }),
-            getContacts({ phone: cleanedPhone }),
-            api.get("/activities", { params: { contactPhone: cleanedPhone, limit: "1" } })
+            api.get("/leads", { params: { mobile: cleanedPhone }, signal }),
+            api.get("/deals", { params: { contactPhone: cleanedPhone }, signal }),
+            api.get("/inventory", { params: { ownerPhone: cleanedPhone }, signal }),
+            getContacts({ phone: cleanedPhone }, { signal }),
+            api.get("/activities", { params: { contactPhone: cleanedPhone, limit: "1" }, signal })
         ]);
 
         const contexts: any = {};
         let primaryInfo: any = null;
 
-        // 1. Leads
         if (leadsRes.status === 'fulfilled') {
             const leads = extractList(leadsRes.value.data);
             if (leads.length > 0) {
@@ -152,14 +191,13 @@ export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo 
                     entityId: lead._id,
                     intent: getVal(lead.requirement),
                     subCategory: getVal(lead.subType?.[0]) || getVal(lead.subRequirement),
-                    budget: lead.budgetMax ? `₹${(lead.budgetMax / 10000000).toFixed(2)}Cr` : getVal(lead.budget),
+                    budget: lead.budgetMax ? formatPrice(lead.budgetMax) : getVal(lead.budget),
                     status: getVal(lead.stage)
                 };
                 if (!primaryInfo) primaryInfo = { ...contexts.Lead, type: 'Lead' };
             }
         }
 
-        // 2. Deals
         if (dealsRes.status === 'fulfilled') {
             const deals = extractList(dealsRes.value.data);
             if (deals.length > 0) {
@@ -171,14 +209,13 @@ export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo 
                     entityId: deal._id,
                     intent: deal.intent || deal.dealType,
                     subCategory: getVal(deal.subCategory) || deal.unitType,
-                    budget: deal.price ? `₹${(deal.price / 10000000).toFixed(2)}Cr` : undefined,
+                    budget: deal.price ? formatPrice(deal.price) : undefined,
                     status: deal.stage
                 };
                 if (!primaryInfo || primaryInfo.type === 'Lead') primaryInfo = { ...contexts.Deal, type: 'Deal' };
             }
         }
 
-        // 3. Inventory
         if (invRes.status === 'fulfilled') {
             const inventories = extractList(invRes.value.data);
             if (inventories.length > 0) {
@@ -190,14 +227,13 @@ export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo 
                     entityId: inv._id,
                     intent: inv.intent || 'Sell',
                     subCategory: inv.subCategory || inv.unitType,
-                    budget: inv.price ? `₹${(inv.price / 10000000).toFixed(2)}Cr` : undefined,
+                    budget: inv.price ? formatPrice(inv.price) : undefined,
                     status: inv.status
                 };
                 if (!primaryInfo) primaryInfo = { ...contexts.Inventory, type: 'Inventory' };
             }
         }
 
-        // 4. Activity (Most Recent)
         if (actsRes.status === 'fulfilled') {
             const activities = extractList(actsRes.value.data);
             if (activities.length > 0) {
@@ -213,7 +249,6 @@ export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo 
             }
         }
 
-        // 5. Contacts
         if (contactsRes.status === 'fulfilled') {
             const contacts = extractList(contactsRes.value.data);
             if (contacts.length > 0) {
@@ -232,6 +267,7 @@ export const lookupCallerInfo = async (phoneNumber: string): Promise<CallerInfo 
             return {
                 ...primaryInfo,
                 mobile: phoneNumber,
+                isMatched: true,
                 contexts
             };
         }
