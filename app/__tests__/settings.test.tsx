@@ -8,9 +8,10 @@ const mockLogout = jest.fn();
 const mockSyncNow = jest.fn();
 const mockRefreshQueueStats = jest.fn();
 const mockClearConflicts = jest.fn();
+const mockPush = jest.fn();
 
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ back: jest.fn(), replace: jest.fn(), push: jest.fn() }),
+  useRouter: () => ({ back: jest.fn(), replace: jest.fn(), push: mockPush }),
   useNavigation: () => ({ canGoBack: () => true }),
   useFocusEffect: (cb: () => void) => {
     const ReactLib = require('react');
@@ -176,5 +177,17 @@ describe('SettingsScreen — Permission Refresh & Conflict Clearing (M16-R2.6)',
       expect(mockClearConflicts).toHaveBeenCalledTimes(1);
       expect(alertSpy).toHaveBeenCalledWith('Error', 'SecureStore write failed');
     });
+  });
+
+  it('consolidates Dark Mode, Day-Wise Auto Theme, and App Theme Color into a single Theme menu row', () => {
+    const { getByText, queryByText } = render(<SettingsScreen />);
+    expect(getByText('Theme')).toBeTruthy();
+    expect(queryByText('Dark Mode')).toBeNull();
+    expect(queryByText('Day-Wise Auto Theme')).toBeNull();
+    expect(queryByText('App Theme Color')).toBeNull();
+    expect(queryByText(/Mon:/)).toBeNull();
+
+    fireEvent.press(getByText('Theme'));
+    expect(mockPush).toHaveBeenCalledWith('/theme-settings');
   });
 });

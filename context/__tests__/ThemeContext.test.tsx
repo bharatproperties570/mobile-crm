@@ -28,10 +28,13 @@ function Probe() {
     const {
         paletteId,
         manualPaletteId,
+        customColor,
         activePalette,
         dayAutoThemeEnabled,
         setDayAutoThemeEnabled,
         setPalette,
+        setCustomColor,
+        resetToDefaultTheme,
         theme,
     } = useTheme();
 
@@ -39,12 +42,16 @@ function Probe() {
         <>
             <Text testID="effective-id">{paletteId}</Text>
             <Text testID="manual-id">{manualPaletteId}</Text>
+            <Text testID="custom-color">{customColor}</Text>
             <Text testID="palette-name">{activePalette.name}</Text>
             <Text testID="hero-bg">{theme.heroBg}</Text>
+            <Text testID="primary-hex">{theme.primary}</Text>
             <Text testID="auto-flag">{String(dayAutoThemeEnabled)}</Text>
             <TouchableOpacity testID="enable-auto" onPress={() => setDayAutoThemeEnabled(true)} />
             <TouchableOpacity testID="disable-auto" onPress={() => setDayAutoThemeEnabled(false)} />
             <TouchableOpacity testID="pick-violet" onPress={() => setPalette('violet')} />
+            <TouchableOpacity testID="pick-custom" onPress={() => setCustomColor('#e11d48')} />
+            <TouchableOpacity testID="reset-default" onPress={() => resetToDefaultTheme()} />
         </>
     );
 }
@@ -131,6 +138,65 @@ describe('ThemeContext — Default + 7 Day Colors & Auto-Day Schedule', () => {
             expect(getByTestId('effective-id').props.children).toBe('violet');
             expect(getByTestId('manual-id').props.children).toBe('violet');
             expect(mockStore.themePaletteId).toBe('violet');
+        });
+    });
+
+    it('supports custom color creation and resets cleanly to default when 7-day auto theme is turned off or reset', async () => {
+        const expectedTodayPalette = getPaletteIdForDayIndex(new Date().getDay());
+        const { getByTestId } = render(
+            <ThemeProvider>
+                <Probe />
+            </ThemeProvider>
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('effective-id').props.children).toBe('default');
+        });
+
+        await act(async () => {
+            fireEvent.press(getByTestId('pick-custom'));
+        });
+
+        await waitFor(() => {
+            expect(getByTestId('effective-id').props.children).toBe('custom');
+            expect(getByTestId('custom-color').props.children).toBe('#E11D48');
+            expect(getByTestId('primary-hex').props.children).toBe('#E11D48');
+            expect(mockStore.themeCustomColor).toBe('#E11D48');
+            expect(mockStore.themePaletteId).toBe('custom');
+        });
+
+        await act(async () => {
+            fireEvent.press(getByTestId('enable-auto'));
+        });
+
+        await waitFor(() => {
+            expect(getByTestId('auto-flag').props.children).toBe('true');
+            expect(getByTestId('effective-id').props.children).toBe(expectedTodayPalette);
+        });
+
+        // Turning 7-day auto theme OFF restores our Default color
+        await act(async () => {
+            fireEvent.press(getByTestId('disable-auto'));
+        });
+
+        await waitFor(() => {
+            expect(getByTestId('auto-flag').props.children).toBe('false');
+            expect(getByTestId('effective-id').props.children).toBe('default');
+            expect(getByTestId('hero-bg').props.children).toBe('#0B1E3D');
+            expect(getByTestId('primary-hex').props.children).toBe('#2563EB');
+            expect(mockStore.themePaletteId).toBe('default');
+        });
+
+        await act(async () => {
+            fireEvent.press(getByTestId('pick-custom'));
+        });
+        await act(async () => {
+            fireEvent.press(getByTestId('reset-default'));
+        });
+
+        await waitFor(() => {
+            expect(getByTestId('effective-id').props.children).toBe('default');
+            expect(getByTestId('hero-bg').props.children).toBe('#0B1E3D');
         });
     });
 });

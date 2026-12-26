@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { AppState, useColorScheme } from 'react-native';
 import { storage } from "@/services/storage";
+import { buildCustomPaletteDefinition, normalizeHexColor } from "@/utils/themeColor";
 
 export type ThemePaletteId =
     | 'default'
@@ -10,7 +11,8 @@ export type ThemePaletteId =
     | 'green'
     | 'yellow'
     | 'white-pink'
-    | 'blue';
+    | 'blue'
+    | 'custom';
 
 export interface ThemePaletteDefinition {
     id: ThemePaletteId;
@@ -205,8 +207,10 @@ export const DAY_THEME_SCHEDULE: readonly DayThemeScheduleEntry[] = [
 ] as const;
 
 export const DEFAULT_THEME_PALETTE_ID: ThemePaletteId = 'default';
+export const DEFAULT_CUSTOM_COLOR_HEX = '#2563EB';
 const THEME_PALETTE_STORAGE_KEY = 'themePaletteId';
 const THEME_DAY_AUTO_STORAGE_KEY = 'themeDayAutoEnabled';
+const THEME_CUSTOM_COLOR_STORAGE_KEY = 'themeCustomColor';
 
 const LEGACY_PALETTE_ALIASES: Record<string, ThemePaletteId> = {
     'royal-blue': 'default',
@@ -224,13 +228,17 @@ const PALETTE_MAP = new Map<ThemePaletteId, ThemePaletteDefinition>(
 
 function normalizePaletteId(id?: string | null): ThemePaletteId | null {
     if (!id) return null;
+    if (id === 'custom') return 'custom';
     if (PALETTE_MAP.has(id as ThemePaletteId)) return id as ThemePaletteId;
     if (id in LEGACY_PALETTE_ALIASES) return LEGACY_PALETTE_ALIASES[id];
     return null;
 }
 
-function getPaletteById(id?: string | null): ThemePaletteDefinition {
+function getPaletteById(id?: string | null, customColorHex?: string | null): ThemePaletteDefinition {
     const normalized = normalizePaletteId(id);
+    if (normalized === 'custom') {
+        return buildCustomPaletteDefinition(customColorHex || DEFAULT_CUSTOM_COLOR_HEX);
+    }
     if (normalized && PALETTE_MAP.has(normalized)) {
         return PALETTE_MAP.get(normalized)!;
     }
@@ -319,10 +327,11 @@ export type AppThemeTokens = typeof Colors.light;
 
 export function buildThemeTokens(
     isDarkMode: boolean,
-    paletteId: ThemePaletteId
+    paletteId: ThemePaletteId,
+    customColorHex?: string | null
 ): AppThemeTokens {
     const base = isDarkMode ? Colors.dark : Colors.light;
-    const p = getPaletteById(paletteId);
+    const p = getPaletteById(paletteId, customColorHex);
     return {
         ...base,
         background: !isDarkMode && p.pageBgLight ? p.pageBgLight : base.background,
@@ -352,9 +361,12 @@ interface ThemeContextType {
     toggleTheme: () => void;
     paletteId: ThemePaletteId;
     manualPaletteId: ThemePaletteId;
+    customColor: string;
     activePalette: ThemePaletteDefinition;
     palettes: readonly ThemePaletteDefinition[];
     setPalette: (id: ThemePaletteId) => void;
+    setCustomColor: (hex: string) => void;
+    resetToDefaultTheme: () => void;
     dayAutoThemeEnabled: boolean;
     setDayAutoThemeEnabled: (enabled: boolean) => void;
     toggleDayAutoTheme: () => void;
@@ -414,6 +426,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const systemColorScheme = useColorScheme();
     const [isDarkMode, setIsDarkMode] = useState(systemColorScheme === 'dark');
     const [manualPaletteId, setManualPaletteId] = useState<ThemePaletteId>(DEFAULT_THEME_PALETTE_ID);
+    const [customColor, setCustomColorState] = useState<string>(DEFAULT_CUSTOM_COLOR_HEX);
     const [dayAutoThemeEnabled, setDayAutoThemeState] = useState<boolean>(false);
     const [currentDayIndex, setCurrentDayIndex] = useState<number>(() => new Date().getDay());
 
@@ -444,13 +457,18 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }, [dayAutoThemeEnabled]);
 
     const loadTheme = async () => {
-        const [savedMode, savedPalette, savedDayAuto] = await Promise.all([
+        const [savedMode, savedPalette, savedDayAuto, savedCustomColor] = await Promise.all([
             storage.getItem('isDarkMode').catch(() => null),
             storage.getItem(THEME_PALETTE_STORAGE_KEY).catch(() => null),
             storage.getItem(THEME_DAY_AUTO_STORAGE_KEY).catch(() => null),
+            storage.getItem(THEME_CUSTOM_COLOR_STORAGE_KEY).catch(() => null),
         ]);
         if (savedMode !== null) {
             setIsDarkMode(savedMode === 'true');
+        }
+        const normalizedHex = normalizeHexColor(savedCustomColor);
+        if (normalizedHex) {
+            setCustomColorState(normalizedHex);
         }
         const normalized = normalizePaletteId(savedPalette);
         if (normalized) {
@@ -478,12 +496,41 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         ]);
     }, []);
 
+    const setCustomColor = useCallback(async (hex: string) => {
+        const cleanHex = normalizeHexColor(hex);
+        if (!cleanHex) return;
+        setCustomColorState(cleanHex);
+        setManualPaletteId('custom');
+        setDayAutoThemeState(false);
+        await Promise.all([
+            storage.setItem(THEME_CUSTOM_COLOR_STORAGE_KEY, cleanHex),
+            storage.setItem(THEME_PALETTE_STORAGE_KEY, 'custom'),
+            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+        ]);
+    }, []);
+
+    const resetToDefaultTheme = useCallback(async () => {
+        setManualPaletteId(DEFAULT_THEME_PALETTE_ID);
+        setDayAutoThemeState(false);
+        await Promise.all([
+            storage.setItem(THEME_PALETTE_STORAGE_KEY, DEFAULT_THEME_PALETTE_ID),
+            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+        ]);
+    }, []);
+
     const setDayAutoThemeEnabled = useCallback(async (enabled: boolean) => {
         setDayAutoThemeState(enabled);
         if (enabled) {
             setCurrentDayIndex(new Date().getDay());
+            await storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'true');
+            return;
         }
-        await storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, String(enabled));
+        // Turning 7-day auto theme OFF cleanly restores the default theme color
+        setManualPaletteId(DEFAULT_THEME_PALETTE_ID);
+        await Promise.all([
+            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+            storage.setItem(THEME_PALETTE_STORAGE_KEY, DEFAULT_THEME_PALETTE_ID),
+        ]);
     }, []);
 
     const toggleDayAutoTheme = useCallback(() => {
@@ -496,8 +543,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     );
 
     const activePalette = useMemo(
-        () => getPaletteById(effectivePaletteId),
-        [effectivePaletteId]
+        () => getPaletteById(effectivePaletteId, customColor),
+        [effectivePaletteId, customColor]
     );
 
     const daySchedule = useMemo<readonly DayThemeScheduleItem[]>(
@@ -511,28 +558,50 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     );
 
     const theme = useMemo(
-        () => buildThemeTokens(isDarkMode, effectivePaletteId),
-        [isDarkMode, effectivePaletteId]
+        () => buildThemeTokens(isDarkMode, effectivePaletteId, customColor),
+        [isDarkMode, effectivePaletteId, customColor]
+    );
+
+    const value = useMemo<ThemeContextType>(
+        () => ({
+            isDarkMode,
+            toggleTheme,
+            paletteId: effectivePaletteId,
+            manualPaletteId,
+            customColor,
+            activePalette,
+            palettes: THEME_PALETTES,
+            setPalette,
+            setCustomColor,
+            resetToDefaultTheme,
+            dayAutoThemeEnabled,
+            setDayAutoThemeEnabled,
+            toggleDayAutoTheme,
+            currentDayIndex,
+            daySchedule,
+            theme,
+        }),
+        [
+            isDarkMode,
+            toggleTheme,
+            effectivePaletteId,
+            manualPaletteId,
+            customColor,
+            activePalette,
+            setPalette,
+            setCustomColor,
+            resetToDefaultTheme,
+            dayAutoThemeEnabled,
+            setDayAutoThemeEnabled,
+            toggleDayAutoTheme,
+            currentDayIndex,
+            daySchedule,
+            theme,
+        ]
     );
 
     return (
-        <ThemeContext.Provider
-            value={{
-                isDarkMode,
-                toggleTheme,
-                paletteId: effectivePaletteId,
-                manualPaletteId,
-                activePalette,
-                palettes: THEME_PALETTES,
-                setPalette,
-                dayAutoThemeEnabled,
-                setDayAutoThemeEnabled,
-                toggleDayAutoTheme,
-                currentDayIndex,
-                daySchedule,
-                theme,
-            }}
-        >
+        <ThemeContext.Provider value={value}>
             {children}
         </ThemeContext.Provider>
     );
