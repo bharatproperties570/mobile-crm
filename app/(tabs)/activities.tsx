@@ -19,21 +19,43 @@ import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPr
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import ActivityFilterModal from "@/components/filter/ActivityFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    ACTIVITY_FILTER_CHIP_LABELS,
+    ACTIVITY_SORT_OPTIONS,
+    ActivityFilters,
+    ActivitySortOption,
+    DEFAULT_ACTIVITY_SORT,
+    DRAWER_OMNICHANNEL_TYPES,
+    EMPTY_ACTIVITY_FILTERS,
+    buildActivityApiParams,
+    countActiveActivityFilters,
+    formatActivityFilterChipValue,
+    sanitizeActivityFilters,
+} from "@/utils/activityFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
+    "Call Back": { color: "#3B82F6", icon: "call-outline", emoji: "📲" },
     "Email": { color: "#0EA5E9", icon: "mail-outline", emoji: "✉️" },
     "Meeting": { color: "#7C3AED", icon: "people-outline", emoji: "🤝" },
     "Site Visit": { color: "#059669", icon: "map-outline", emoji: "🏠" },
     "Task": { color: "#D97706", icon: "checkbox-outline", emoji: "✅" },
+    "Feedback": { color: "#EC4899", icon: "chatbubble-ellipses-outline", emoji: "💬" },
+    "Follow Up": { color: "#6366F1", icon: "repeat-outline", emoji: "🔁" },
 };
 
 const TYPE_META_DARK: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#60A5FA", icon: "call-outline", emoji: "📞" },
+    "Call Back": { color: "#60A5FA", icon: "call-outline", emoji: "📲" },
     "Email": { color: "#38BDF8", icon: "mail-outline", emoji: "✉️" },
     "Meeting": { color: "#A78BFA", icon: "people-outline", emoji: "🤝" },
     "Site Visit": { color: "#34D399", icon: "map-outline", emoji: "🏠" },
     "Task": { color: "#FBBF24", icon: "checkbox-outline", emoji: "✅" },
+    "Feedback": { color: "#F472B6", icon: "chatbubble-ellipses-outline", emoji: "💬" },
+    "Follow Up": { color: "#818CF8", icon: "repeat-outline", emoji: "🔁" },
 };
 
 const STATUS_COLORS_LIGHT: Record<string, { bg: string; text: string; border: string }> = {
@@ -58,7 +80,7 @@ const PRIORITY_META: Record<string, { color: string; emoji: string }> = {
     "Low": { color: "#10B981", emoji: "🟢" },
 };
 
-const TYPE_TABS = ["All", "Call", "Email", "Meeting", "Site Visit", "Task"];
+const TYPE_TABS = ["All", "Feedback", "Call", "Site Visit", "Meeting", "Task", "Follow Up", "Email"];
 const STATUS_TABS = ["Pending", "Today", "Overdue", "Completed", "All"];
 
 const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
@@ -304,9 +326,17 @@ export default function ActivitiesScreen() {
     const { trackCall } = useCallTracking();
     const [typeFilter, setTypeFilter] = useState("All");
     const [statusFilter, setStatusFilter] = useState("Pending");
+    const [advFilters, setAdvFilters] = useState<ActivityFilters>(EMPTY_ACTIVITY_FILTERS);
+    const [filterModalVisible, setFilterModalVisible] = useState(false);
+    const [facets, setFacets] = useState<any>(null);
+    const [summaryCounts, setSummaryCounts] = useState<any>(null);
+    const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
     const [sortVisible, setSortVisible] = useState(false);
-    const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
-    const { findUser } = useUsers();
+    const [sortConfig, setSortConfig] = useState<ActivitySortOption>(DEFAULT_ACTIVITY_SORT);
+    const userCtx = (useUsers() as any) || {};
+    const findUser = userCtx.findUser || (() => null);
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
 
     const activeRowRef = useRef<any>(null);
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
@@ -335,37 +365,41 @@ export default function ActivitiesScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadActivities,
-    } = usePaginatedSearch<Activity, { typeFilter: string; statusFilter: string; sortBy: string; sortOrder: number }>({
-        initialFilters: { typeFilter: "All", statusFilter: "Pending", sortBy: "createdAt", sortOrder: -1 },
+    } = usePaginatedSearch<Activity, { typeFilter: string; statusFilter: string; advFilters: ActivityFilters; sortBy: string; sortOrder: number }>({
+        initialFilters: { typeFilter: "All", statusFilter: "Pending", advFilters: EMPTY_ACTIVITY_FILTERS, sortBy: DEFAULT_ACTIVITY_SORT.by, sortOrder: DEFAULT_ACTIVITY_SORT.order },
         limit: 20,
         debounceMs: 200,
         cacheKey: "@cache_activities_list_default_v1",
         isDefaultFilterFn: (f) =>
             f.typeFilter === "All" &&
             f.statusFilter === "Pending" &&
-            f.sortBy === "createdAt" &&
-            f.sortOrder === -1,
+            f.sortBy === DEFAULT_ACTIVITY_SORT.by &&
+            f.sortOrder === DEFAULT_ACTIVITY_SORT.order &&
+            countActiveActivityFilters(f.advFilters) === 0,
         fetcher: (params, opts) => getActivities(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
-            const params: Record<string, any> = {
+            const apiParams = buildActivityApiParams(f.advFilters, {
+                typeFilter: f.typeFilter,
+                statusFilter: f.statusFilter,
+                sortBy: f.sortBy,
+                sortOrder: f.sortOrder,
+                search: q,
+            });
+            return {
+                ...apiParams,
                 page: String(pg),
                 limit: String(lim),
                 includeCommunications: 'false',
-                sortBy: f.sortBy,
-                sortOrder: String(f.sortOrder),
+                includeStats: pg === 1 ? 'true' : 'false',
+                includeFacets: pg === 1 ? 'true' : 'false',
             };
-            if (q) params.search = q;
-            if (f.typeFilter !== "All") params.type = f.typeFilter;
-            if (["Pending", "Completed", "In Progress"].includes(f.statusFilter)) {
-                params.status = f.statusFilter;
-            } else if (f.statusFilter === "Today" || f.statusFilter === "Overdue") {
-                params.dueFilter = f.statusFilter.toLowerCase();
-            }
-            return params;
         },
-        onResponse: (_res, meta) => {
-            if (meta.page === 1 && !meta.isSearch) {
-                lastFetchTime.current = Date.now();
+        onResponse: (res, meta) => {
+            if (meta.page === 1) {
+                if (!meta.isSearch) lastFetchTime.current = Date.now();
+                if (res?.facets) setFacets(res.facets);
+                if (res?.summaryCounts) setSummaryCounts(res.summaryCounts);
+                if (typeof res?.totalCount === 'number') setServerTotalCount(res.totalCount);
             }
         },
         onError: (err) => {
@@ -383,10 +417,11 @@ export default function ActivitiesScreen() {
         setHookFilters({
             typeFilter,
             statusFilter,
+            advFilters,
             sortBy: sortConfig.by,
             sortOrder: sortConfig.order,
         });
-    }, [typeFilter, statusFilter, sortConfig, setHookFilters]);
+    }, [typeFilter, statusFilter, advFilters, sortConfig, setHookFilters]);
 
     useFocusEffect(
         React.useCallback(() => {
@@ -414,45 +449,74 @@ export default function ActivitiesScreen() {
         }
     };
 
-    const pendingCount = activities.filter(a => a.status === "Pending").length;
-    const todayCount = activities.filter(a => {
+    const pendingCount = summaryCounts?.pending ?? activities.filter(a => a.status === "Pending").length;
+    const todayCount = summaryCounts?.today ?? activities.filter(a => {
         if (!a.dueDate) return false;
         return new Date(a.dueDate).toDateString() === new Date().toDateString();
     }).length;
-    const overdueCount = activities.filter(a => {
+    const overdueCount = summaryCounts?.overdue ?? activities.filter(a => {
         if (!a.dueDate || a.status === "Completed") return false;
         return new Date(a.dueDate) < new Date();
     }).length;
-    const completedCount = activities.filter(a => a.status === "Completed").length;
+    const completedCount = summaryCounts?.completed ?? activities.filter(a => a.status === "Completed").length;
+
+    const filtersCount = useMemo(() => countActiveActivityFilters(advFilters), [advFilters]);
+
+    const activityFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<ActivityFilters>(
+                advFilters,
+                EMPTY_ACTIVITY_FILTERS,
+                ACTIVITY_FILTER_CHIP_LABELS,
+                (key) =>
+                    setAdvFilters((prev) => {
+                        const next = { ...prev, [key]: EMPTY_ACTIVITY_FILTERS[key] };
+                        if (key === 'startDate' || key === 'endDate') {
+                            if (!next.startDate && !next.endDate) next.datePreset = '';
+                        }
+                        return next;
+                    }),
+                (key, val) => formatActivityFilterChipValue(key, val, { facets, users, teams })
+            ),
+        [advFilters, facets, users, teams]
+    );
 
     const filteredActivities = useMemo(() => {
         const seen = new Set<string>();
+        const hasDrawerOriginOrOmni =
+            advFilters.origin.length > 0 ||
+            advFilters.activityType.some((t) => DRAWER_OMNICHANNEL_TYPES.includes(t));
+        const hasDrawerStatus = advFilters.status.length > 0;
+
         return activities.filter(a => {
             const id = a._id || (a as any).id;
             if (id && seen.has(id)) return false;
             if (id) seen.add(id);
 
-            const isExcludedType = ["SMS", "WhatsApp", "Conversation", "Messaging", "RCS", "Chat", "Marketing", "Campaign", "Bulk"].includes(a.type);
-            if (isExcludedType) return false;
-            
-            const isManual = !a.details?.sid && !a.details?.callSid && !a.details?.isAutomated;
-            if ((a.type === "Call" || a.type === "Email") && !isManual) return false;
+            if (!hasDrawerOriginOrOmni && typeFilter === "All") {
+                const isExcludedType = ["SMS", "WhatsApp", "Conversation", "Messaging", "RCS", "Chat", "Marketing", "Campaign", "Bulk"].includes(a.type);
+                if (isExcludedType) return false;
+                const isManual = !a.details?.sid && !a.details?.callSid && !a.details?.isAutomated;
+                if ((a.type === "Call" || a.type === "Email") && !isManual) return false;
+            }
 
             if (typeFilter !== "All" && a.type !== typeFilter) return false;
 
-            if (statusFilter === "Pending") return ["Pending", "In Progress", "Overdue"].includes(a.status);
-            if (statusFilter === "Completed") return a.status === "Completed";
-            if (statusFilter === "Today") {
-                if (!a.dueDate) return false;
-                return new Date(a.dueDate).toDateString() === new Date().toDateString();
-            }
-            if (statusFilter === "Overdue") {
-                if (!a.dueDate || a.status === "Completed") return false;
-                return new Date(a.dueDate) < new Date();
+            if (!hasDrawerStatus) {
+                if (statusFilter === "Pending") return ["Pending", "In Progress", "Overdue"].includes(a.status);
+                if (statusFilter === "Completed") return a.status === "Completed";
+                if (statusFilter === "Today") {
+                    if (!a.dueDate) return false;
+                    return new Date(a.dueDate).toDateString() === new Date().toDateString();
+                }
+                if (statusFilter === "Overdue") {
+                    if (!a.dueDate || a.status === "Completed") return false;
+                    return new Date(a.dueDate) < new Date();
+                }
             }
             return true;
         });
-    }, [activities, statusFilter, typeFilter]);
+    }, [activities, statusFilter, typeFilter, advFilters.origin, advFilters.activityType, advFilters.status]);
 
     const handlePlayAudio = async (id: string, url: string) => {
         if (!url) {
@@ -571,11 +635,11 @@ export default function ActivitiesScreen() {
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.title}>Activities</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{activities.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{serverTotalCount ?? activities.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>
-                                {filteredActivities.length} of {activities.length} scheduled interactions
+                                {filteredActivities.length} of {serverTotalCount ?? activities.length} scheduled interactions
                             </Text>
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -586,6 +650,22 @@ export default function ActivitiesScreen() {
                                 accessibilityLabel="Sort activities"
                             >
                                 <Ionicons name="swap-vertical" size={18} color="#FFFFFF" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => setFilterModalVisible(true)}
+                                style={[
+                                    styles.heroIconBtn,
+                                    filtersCount > 0 && { backgroundColor: accents.primary },
+                                ]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Filter activities"
+                            >
+                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
+                                {filtersCount > 0 && (
+                                    <View style={styles.filterBadge}>
+                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{filtersCount}</Text>
+                                    </View>
+                                )}
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => router.push("/add-activity" as any)}
@@ -718,6 +798,11 @@ export default function ActivitiesScreen() {
                 </View>
             </View>
 
+            <ActiveFilterChipsBar
+                chips={activityFilterChips}
+                onClearAll={() => setAdvFilters(EMPTY_ACTIVITY_FILTERS)}
+            />
+
             {(loading || filtering) && activities.length === 0 ? (
                 <ListSkeleton count={6} variant="compact" />
             ) : (
@@ -786,12 +871,7 @@ export default function ActivitiesScreen() {
                             accessibilityLabel="Close sort activities"
                         />
                         <View style={{ padding: 18, gap: 10 }}>
-                            {[
-                                { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
-                                { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
-                                { label: 'Due Date', by: 'dueDate', order: 1, icon: 'calendar-outline' },
-                                { label: 'Priority', by: 'priority', order: 1, icon: 'alert-circle-outline' },
-                            ].map((opt: any) => {
+                            {ACTIVITY_SORT_OPTIONS.map((opt) => {
                                 const selected = sortConfig.label === opt.label;
                                 return (
                                     <TouchableOpacity
@@ -818,6 +898,26 @@ export default function ActivitiesScreen() {
                     </View>
                 </Pressable>
             </Modal>
+
+            <ActivityFilterModal
+                visible={filterModalVisible}
+                filters={advFilters}
+                facets={facets}
+                users={users}
+                teams={teams}
+                totalRecords={serverTotalCount ?? activities.length}
+                onApply={(next) => {
+                    const cleaned = sanitizeActivityFilters(next);
+                    setAdvFilters(cleaned);
+                    if (cleaned.status.length > 0) setStatusFilter('All');
+                }}
+                onReset={() => {
+                    setAdvFilters(EMPTY_ACTIVITY_FILTERS);
+                    setStatusFilter('Pending');
+                    setTypeFilter('All');
+                }}
+                onClose={() => setFilterModalVisible(false)}
+            />
         </View>
     );
 }
@@ -858,7 +958,20 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(255, 255, 255, 0.10)',
         justifyContent: 'center',
         alignItems: 'center',
+        position: 'relative',
     },
+    filterBadge: {
+        position: 'absolute',
+        top: -4,
+        right: -4,
+        width: 15,
+        height: 15,
+        borderRadius: 7.5,
+        backgroundColor: '#FFFFFF',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    filterBadgeText: { fontSize: 9, fontWeight: '900' },
 
     kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
     kpiItem: {

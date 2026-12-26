@@ -86,6 +86,10 @@ jest.mock('@/context/UserContext', () => ({
   }),
 }));
 
+jest.mock('@/services/projects.service', () => ({
+  getProjects: jest.fn().mockResolvedValue({ data: [{ _id: 'p1', name: 'Emerald Floors' }] }),
+}));
+
 jest.mock('@/services/activities.service', () => ({
   getActivities: jest.fn(),
   deleteActivity: jest.fn(),
@@ -180,6 +184,45 @@ describe('ActivitiesScreen', () => {
     fireEvent.press(getByText('Completed'));
     expect(getByText('Visit Emerald Floors Unit B-101')).toBeTruthy();
     expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('Fetch activities error'), expect.anything());
+  });
+
+  it('opens Web-CRM-aligned ActivityFilterModal, applies multi-section filters, and clears filter chips', async () => {
+    const { getAllByText, getByLabelText, getByText, queryByText } = render(<ActivitiesScreen />);
+
+    await waitFor(() => expect(getByText('Follow up on Sector 82 plot quote')).toBeTruthy());
+
+    // Open Enterprise Activity Filter Drawer
+    fireEvent.press(getByLabelText('Filter activities'));
+    expect(getByText('Activity Filters')).toBeTruthy();
+    expect(getByText('Overdue Tasks')).toBeTruthy();
+    expect(getByText('Activity Origin')).toBeTruthy();
+    expect(getByText('Status (Dynamic SLA) & Priority')).toBeTruthy();
+    expect(getByText('Related CRM Module & Project')).toBeTruthy();
+    expect(getByText('Team & Assignment')).toBeTruthy();
+    expect(getByText('Outcome, Purpose & Sentiment')).toBeTruthy();
+    expect(getByText('Workflow Flags')).toBeTruthy();
+
+    fireEvent.press(getAllByText('Mobile Call Sync').slice(-1)[0]);
+    fireEvent.press(getAllByText('High').slice(-1)[0]);
+    fireEvent.press(getByText('Apply Filters (2)'));
+
+    await waitFor(() => {
+      expect(getActivities).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          origin: 'Mobile Sync',
+          priority: 'High',
+        }),
+        expect.any(Object)
+      );
+    });
+
+    expect(getByText('Origin: Mobile Sync')).toBeTruthy();
+    expect(getByText('Priority: High')).toBeTruthy();
+
+    fireEvent.press(getByText('Clear All'));
+    await waitFor(() => {
+      expect(queryByText('Origin: Mobile Sync')).toBeNull();
+    });
   });
 
   it('renders cleanly in Black/Dark theme (#121212)', async () => {
