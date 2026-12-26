@@ -12,8 +12,8 @@ export const marketingService = {
     try {
       const { data } = await api.get("/marketing/stats");
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch stats", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch stats", error?.message || error);
       return { success: false, totalCaptured: 0, hotLeads: 0, totalPipelineValue: "₹0" };
     }
   },
@@ -38,8 +38,8 @@ export const marketingService = {
     try {
       const { data } = await api.get("/marketing/campaign-runs", { params, signal: options?.signal });
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch campaign reports", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch campaign reports", error?.message || error);
       return { success: false, data: [] };
     }
   },
@@ -60,7 +60,7 @@ export const marketingService = {
       const { data } = await api.get("/marketing/autopilot-config");
       return data;
     } catch (error: any) {
-      console.error("[MARKETING SERVICE]: Failed to fetch autopilot config", error?.message);
+      console.warn("[MARKETING SERVICE]: Failed to fetch autopilot config", error?.message || error);
       return { success: false, isActive: false, error: error?.response?.data?.error || error?.message || "Failed to fetch autopilot status" };
     }
   },
@@ -80,7 +80,7 @@ export const marketingService = {
       const { data } = await api.post("/marketing/generate-visual", params);
       return data;
     } catch (error: any) {
-      console.error("[MARKETING SERVICE]: Failed to generate visual media", error?.message);
+      console.warn("[MARKETING SERVICE]: Failed to generate visual media", error?.message || error);
       return {
         success: false,
         error: error?.response?.data?.message || error?.response?.data?.error || "Visual generation unavailable",
@@ -95,7 +95,7 @@ export const marketingService = {
       const { data } = await api.post("/marketing/send-campaign", payload);
       return data;
     } catch (error: any) {
-      console.error("[MARKETING SERVICE]: Failed to send campaign", error);
+      console.warn("[MARKETING SERVICE]: Failed to send campaign", error?.message || error);
       return { success: false, error: error.response?.data?.error || "Dispatch failed" };
     }
   },
@@ -108,7 +108,7 @@ export const marketingService = {
       const { data } = await api.get("/marketing/scheduled");
       return data;
     } catch (error: any) {
-      console.error("[MARKETING SERVICE]: Failed to fetch scheduled campaigns", error);
+      console.warn("[MARKETING SERVICE]: Failed to fetch scheduled campaigns", error?.message || error);
       return { success: false, delayed: [], repeatable: [], error: error?.response?.data?.error || "Failed to fetch scheduled campaigns" };
     }
   },
@@ -127,8 +127,8 @@ export const marketingService = {
       
       const { data } = await api.get(endpoint);
       return data;
-    } catch (error) {
-      console.error(`[MARKETING SERVICE]: Failed to fetch ${channel} templates`, error);
+    } catch (error: any) {
+      console.warn(`[MARKETING SERVICE]: Failed to fetch ${channel} templates`, error?.message || error);
       return { success: false, templates: [] };
     }
   },
@@ -141,7 +141,7 @@ export const marketingService = {
       const { data } = await api.post("/marketing/audience-count", params);
       return data;
     } catch (error: any) {
-      console.error("[MARKETING SERVICE]: Failed to fetch audience count", error);
+      console.warn("[MARKETING SERVICE]: Failed to fetch audience count", error?.message || error);
       return { success: false, count: 0, error: error?.response?.data?.error || "Audience count failed" };
     }
   },
@@ -158,8 +158,8 @@ export const marketingService = {
         }
       });
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to import audience", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to import audience", error?.message || error);
       return { success: false, error: "File parsing failed" };
     }
   },
