@@ -183,4 +183,34 @@ describe('DealsScreen Lead-Style UI & Full Card Preservation', () => {
     expect(errors).not.toContain('Unexpected text node');
     expect(errors).not.toContain('Objects are not valid as a React child');
   });
+
+  it('switches to Map View cleanly without crashing even with string coordinates or missing native Google Maps key', async () => {
+    (getDeals as jest.Mock).mockResolvedValueOnce({
+      data: [
+        {
+          _id: 'deal-map-1',
+          unitNo: 'C-108',
+          projectName: 'Sector 32 Ansal',
+          intent: 'Sell',
+          stage: 'Open',
+          price: 8500000,
+          inventoryId: {
+            _id: 'inv-map-1',
+            latitude: '29.956128',
+            longitude: '76.9013',
+          },
+        },
+      ],
+    });
+
+    const { getByLabelText, getByText } = render(<DealsScreen />);
+    await waitFor(() => expect(getByText('C-108')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByLabelText('Map view'));
+    await waitFor(() => expect(getByText('1 of 1 deals mapped')).toBeTruthy());
+    expect(getByText('Sector 32 Ansal')).toBeTruthy();
+
+    fireEvent.press(getByLabelText('List view'));
+    await waitFor(() => expect(getByText('C-108')).toBeTruthy());
+  });
 });

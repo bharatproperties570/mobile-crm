@@ -9,7 +9,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable, GestureHandlerRootView } from 'react-native-gesture-handler';
-import { MapView, Marker, Callout } from '@/components/MapComponent';
+import DealsMapView from '@/components/DealsMapView';
 import { getDeals, type Deal, updateDeal } from "@/services/deals.service";
 import { getMatchingLeads } from "@/services/leads.service";
 import { safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
@@ -1359,72 +1359,28 @@ export default function DealsScreen() {
             ) : viewMode === 'map' ? (
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
-                    {Platform.OS === 'web' ? (
-                        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.card }}>
-                            <Ionicons name="map-outline" size={48} color={theme.textMuted} />
-                            <Text style={{ color: theme.textMuted, marginTop: 16 }}>Map View is only available on Android/iOS natively.</Text>
-                        </View>
-                    ) : (
-                    <MapView
-                        style={{ flex: 1 }}
-                        userInterfaceStyle={isDark ? "dark" : "light"}
-                        initialRegion={{
-                            latitude: 28.6139,
-                            longitude: 77.2090,
-                            latitudeDelta: 0.5,
-                            longitudeDelta: 0.5,
+                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
+                    <DealsMapView
+                        deals={filteredDeals}
+                        theme={theme}
+                        isDark={isDark}
+                        accentColor={accents.primary}
+                        resolveLabel={(val) => resolveName(val, getLookupValue, findUser)}
+                        onSwitchToList={() => setViewMode('list')}
+                        onOpenDeal={(deal, entry) => {
+                            router.push({
+                                pathname: "/deal-detail",
+                                params: {
+                                    id: deal._id,
+                                    ghost_unitNo: entry.unitNo,
+                                    ghost_projectName: entry.projectName,
+                                    ghost_stage: entry.stage,
+                                    ghost_amount: (deal.price || deal.amount || 0).toString(),
+                                    ghost_associate: resolveName(deal.associatedContact, getLookupValue, findUser),
+                                },
+                            });
                         }}
-                    >
-                        {filteredDeals.filter(d => ((d as any).location?.coordinates && (d as any).location.coordinates.length === 2) || ((d as any).latitude && (d as any).longitude) || (typeof d.inventoryId === 'object' && (d.inventoryId as any)?.location?.coordinates)).map(deal => {
-                            let lat, lng;
-                            if ((deal as any).location?.coordinates && (deal as any).location.coordinates.length === 2) {
-                                lng = (deal as any).location.coordinates[0];
-                                lat = (deal as any).location.coordinates[1];
-                            } else if ((deal as any).latitude && (deal as any).longitude) {
-                                lat = Number((deal as any).latitude);
-                                lng = Number((deal as any).longitude);
-                            } else if (typeof deal.inventoryId === 'object' && (deal.inventoryId as any)?.location?.coordinates) {
-                                lng = (deal.inventoryId as any).location.coordinates[0];
-                                lat = (deal.inventoryId as any).location.coordinates[1];
-                            }
-                            if (!lat || !lng) return null;
-                            
-                            const unitNo = deal.unitNo || deal.unitNumber || (typeof deal.inventoryId === 'object' ? (deal.inventoryId?.unitNo || deal.inventoryId?.unitNumber) : "") || "N/A";
-                            const projectName = deal.projectName || (deal.projectId && typeof deal.projectId === 'object' ? (deal.projectId as any).name : "") || "Unnamed Project";
-                            const priceStr = deal.price ? formatPrice(deal.price) : "";
-                            
-                            return (
-                                <Marker
-                                    key={deal._id}
-                                    coordinate={{ latitude: lat, longitude: lng }}
-                                >
-                                    <View style={{ backgroundColor: theme.primary, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: '#fff' }}>
-                                        <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>{priceStr || 'Details'}</Text>
-                                    </View>
-                                    <Callout onPress={() => {
-                                        router.push({
-                                            pathname: "/deal-detail",
-                                            params: { 
-                                                id: deal._id,
-                                                ghost_unitNo: unitNo,
-                                                ghost_projectName: projectName,
-                                                ghost_stage: resolveName(deal.stage, getLookupValue, findUser),
-                                                ghost_amount: (deal.price || deal.amount || 0).toString(),
-                                                ghost_associate: resolveName(deal.associatedContact, getLookupValue, findUser)
-                                            }
-                                        });
-                                    }}>
-                                        <View style={{ padding: 5, minWidth: 120 }}>
-                                            <Text style={{ fontWeight: 'bold', fontSize: 14 }}>{unitNo}</Text>
-                                            <Text style={{ fontSize: 12 }}>{projectName}</Text>
-                                            <Text style={{ fontSize: 12, color: theme.primary, marginTop: 4, fontWeight: '600' }}>{priceStr}</Text>
-                                        </View>
-                                    </Callout>
-                                </Marker>
-                            );
-                        })}
-                    </MapView>
-                    )}
+                    />
                 </View>
             ) : (
                 <View style={{ flex: 1 }}>
