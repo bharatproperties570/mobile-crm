@@ -28,6 +28,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
+import { ContactLeadDetailsTab } from "@/components/detail/ContactLeadDetailsTab";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import { useAppWidth } from "@/utils/responsive";
 
@@ -90,32 +91,6 @@ function formatAddress(addr: any, getLookupValue: (type: string, val: any) => st
     ]
         .filter(Boolean)
         .join(", ");
-}
-
-function InfoRow({
-    label,
-    value,
-    accent,
-    icon,
-}: {
-    label: string;
-    value: string;
-    accent?: boolean;
-    icon?: any;
-}) {
-    const { theme } = useTheme();
-    if (!value || value === "—") return null;
-    return (
-        <View style={[styles.infoRow, { borderBottomColor: theme.border }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                {icon && <Ionicons name={icon} size={14} color={theme.textLight} />}
-                <Text style={[styles.infoLabel, { color: theme.textLight }]}>{label}</Text>
-            </View>
-            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: theme.primary }]}>
-                {value}
-            </Text>
-        </View>
-    );
 }
 
 export default function ContactDetailScreen() {
@@ -399,12 +374,6 @@ export default function ContactDetailScreen() {
             : resolveField(contact.owner, "Any") !== "—"
             ? resolveField(contact.owner, "Any")
             : "Unassigned";
-    const teamLabel = resolveField(contact.teams?.length ? contact.teams : (contact.team || contact.assignment?.team), "Any");
-    const visibilityValue = String(contact.visibleTo || contact.assignment?.visibleTo || "Everyone");
-    const sourceLabel = resolveField(contact.source, "Source");
-    const subSourceLabel = resolveField(contact.subSource, "Sub-Source") !== "—"
-        ? resolveField(contact.subSource, "Sub-Source")
-        : resolveField(contact.contactDetails?.subSource, "Sub-Source");
 
     const noteTimestamp = contact.updatedAt || contact.createdAt;
     const profileNotes = [
@@ -471,217 +440,15 @@ export default function ContactDetailScreen() {
                 {/* 1. Details */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        {/* AI Insight Card */}
-                        <View
-                            style={[
-                                styles.insightCard,
-                                {
-                                    backgroundColor: theme.primary + (isDark ? "15" : "08"),
-                                    borderColor: theme.primary + "25",
-                                },
-                            ]}
-                        >
-                            <View style={[styles.insightIconBox, { backgroundColor: theme.primary + "20" }]}>
-                                <Ionicons name="sparkles-outline" size={16} color={theme.primary} />
-                            </View>
-                            <Text style={[styles.insightText, { color: theme.text }]}>
-                                {getContactInsight(contact, activities)}
-                            </Text>
-                        </View>
-
-                        {/* Relation, Attribution & Assignment (Preserved from old header) */}
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>
-                                Relation, Source & Assignment
-                            </Text>
-                            <InfoRow label="Relation / Status" value={relationLabel} icon="people-circle-outline" accent />
-                            <InfoRow
-                                label="Source"
-                                value={
-                                    sourceLabel && sourceLabel !== "—"
-                                        ? `${sourceLabel}${subSourceLabel && subSourceLabel !== "—" ? ` • ${subSourceLabel}` : ""}`
-                                        : "Direct"
-                                }
-                                icon="megaphone-outline"
-                            />
-                            <InfoRow label="Campaign" value={getLookupValue("Campaign", contact.campaign)} icon="flag-outline" />
-                            <InfoRow label="Assigned To" value={assignedToName} icon="person-circle-outline" />
-                            <InfoRow
-                                label="Team"
-                                value={teamLabel && teamLabel !== "—" ? teamLabel : "Standard Team"}
-                                icon="people-outline"
-                            />
-                            <InfoRow label="Visibility" value={visibilityValue} icon="eye-outline" />
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Communication Details</Text>
-                            {contact.phones?.map((p: any, i: number) => (
-                                <InfoRow
-                                    key={`p-${i}`}
-                                    label={i === 0 ? "Primary Mobile" : `Phone ${i + 1}`}
-                                    value={p.number}
-                                    icon="call-outline"
-                                    accent
-                                />
-                            ))}
-                            {contact.emails?.map((e: any, i: number) => (
-                                <InfoRow
-                                    key={`e-${i}`}
-                                    label={i === 0 ? "Primary Email" : `Email ${i + 1}`}
-                                    value={e.address}
-                                    icon="mail-outline"
-                                />
-                            ))}
-                        </View>
-
-                        {(personalAddrText || correspondenceAddrText) && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Addresses</Text>
-                                {personalAddrText ? (
-                                    <View style={{ marginBottom: correspondenceAddrText ? 12 : 0 }}>
-                                        <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textLight, marginBottom: 4 }}>
-                                            PERSONAL ADDRESS
-                                        </Text>
-                                        <Text style={{ fontSize: 13, color: theme.text, lineHeight: 19 }}>
-                                            {personalAddrText}
-                                        </Text>
-                                    </View>
-                                ) : null}
-                                {correspondenceAddrText ? (
-                                    <View>
-                                        <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textLight, marginBottom: 4 }}>
-                                            CORRESPONDENCE ADDRESS
-                                        </Text>
-                                        <Text style={{ fontSize: 13, color: theme.text, lineHeight: 19 }}>
-                                            {correspondenceAddrText}
-                                        </Text>
-                                    </View>
-                                ) : null}
-                            </View>
-                        )}
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Professional Details</Text>
-                            <InfoRow label="Company" value={contact.company} icon="business-outline" />
-                            <InfoRow label="Work Office" value={contact.workOffice} icon="location-outline" />
-                            <InfoRow
-                                label="Profession"
-                                value={getLookupValue("ProfessionalCategory", contact.professionCategory)}
-                                icon="briefcase-outline"
-                            />
-                            <InfoRow
-                                label="Specialization"
-                                value={getLookupValue("ProfessionalSubCategory", contact.professionSubCategory)}
-                                icon="ribbon-outline"
-                            />
-                            <InfoRow
-                                label="Designation"
-                                value={getLookupValue("ProfessionalDesignation", contact.designation)}
-                                icon="medal-outline"
-                            />
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Personal & Management</Text>
-                            <InfoRow label="Father's Name" value={contact.fatherName} icon="people-outline" />
-                            <InfoRow label="Gender" value={contact.gender} icon="person-outline" />
-                            <InfoRow label="Marital Status" value={contact.maritalStatus} icon="heart-outline" />
-                            <InfoRow
-                                label="Date of Birth"
-                                value={contact.birthDate ? new Date(contact.birthDate).toLocaleDateString() : ""}
-                                icon="calendar-outline"
-                            />
-                            <InfoRow
-                                label="Anniversary"
-                                value={contact.anniversaryDate ? new Date(contact.anniversaryDate).toLocaleDateString() : ""}
-                                icon="heart-circle-outline"
-                            />
-                            <InfoRow
-                                label="Owner"
-                                value={resolveField(contact.owner, "Any")}
-                                icon="shield-checkmark-outline"
-                            />
-                            <InfoRow
-                                label="Assigned To"
-                                value={assignedToName}
-                                icon="person-circle-outline"
-                            />
-                            <InfoRow
-                                label="Created On"
-                                value={contact.createdAt ? new Date(contact.createdAt).toLocaleDateString() : ""}
-                                icon="calendar-outline"
-                            />
-                            {contact.description ? (
-                                <View
-                                    style={{
-                                        marginTop: 12,
-                                        padding: 12,
-                                        borderRadius: 12,
-                                        backgroundColor: theme.border + "20",
-                                        borderLeftWidth: 3,
-                                        borderLeftColor: theme.primary,
-                                    }}
-                                >
-                                    <Text style={{ fontSize: 13, color: theme.text, lineHeight: 20, fontStyle: "italic" }}>
-                                        {contact.description}
-                                    </Text>
-                                </View>
-                            ) : null}
-                            {contact.tags && contact.tags.length > 0 && (
-                                <View style={styles.tagRow}>
-                                    {contact.tags.map((tag: any, i: number) => (
-                                        <View key={i} style={[styles.tag, { backgroundColor: theme.primary + "15" }]}>
-                                            <Text style={[styles.tagText, { color: theme.primary }]}>{tag}</Text>
-                                        </View>
-                                    ))}
-                                </View>
-                            )}
-                        </View>
-
-                        {Array.isArray(contact.educations) && contact.educations.length > 0 && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Education</Text>
-                                {contact.educations.map((ed: any, i: number) => (
-                                    <View key={i} style={{ marginBottom: i < contact.educations.length - 1 ? 12 : 0 }}>
-                                        <InfoRow label="Education" value={resolveField(ed.education, "Education-Level")} icon="school-outline" />
-                                        <InfoRow label="Degree" value={resolveField(ed.degree, "Degree")} icon="ribbon-outline" />
-                                        <InfoRow label="School" value={ed.school} icon="location-outline" />
-                                    </View>
-                                ))}
-                            </View>
-                        )}
-
-                        {(contact.loans?.length > 0 || contact.incomes?.length > 0) && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Financial Details</Text>
-                                {contact.loans?.map((ln: any, i: number) => (
-                                    <InfoRow
-                                        key={`loan-${i}`}
-                                        label={`${resolveField(ln.loanType, "LoanType")} Loan`}
-                                        value={`₹${ln.loanAmount} (${resolveField(ln.bank, "Bank")})`}
-                                        icon="cash-outline"
-                                    />
-                                ))}
-                                {contact.incomes?.map((inc: any, i: number) => (
-                                    <InfoRow
-                                        key={`inc-${i}`}
-                                        label={resolveField(inc.incomeType, "Income-Source")}
-                                        value={`₹${inc.amount}`}
-                                        icon="wallet-outline"
-                                    />
-                                ))}
-                            </View>
-                        )}
-
-                        {rentalSummary && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Rental Portfolio</Text>
-                                <InfoRow label="Active Mandates" value={String(rentalSummary.mandatesCount ?? rentalSummary.mandates?.length ?? 0)} icon="document-lock-outline" />
-                                <InfoRow label="Active Tenancies" value={String(rentalSummary.tenanciesCount ?? rentalSummary.tenancies?.length ?? 0)} icon="key-outline" />
-                                <InfoRow label="Pending Settlements" value={`₹${Number(rentalSummary.pendingSettlementAmount || 0).toLocaleString("en-IN")}`} icon="wallet-outline" />
-                            </View>
-                        )}
+                        <ContactLeadDetailsTab
+                            record={contact}
+                            recordType="contact"
+                            getLookupValue={getLookupValue}
+                            findUser={findUser}
+                            findTeam={findTeam}
+                            insightText={getContactInsight(contact, activities)}
+                            rentalSummary={rentalSummary}
+                        />
                     </ScrollView>
                 </View>
 
