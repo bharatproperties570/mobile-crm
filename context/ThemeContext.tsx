@@ -1,19 +1,22 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
-import { useColorScheme } from 'react-native';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { AppState, useColorScheme } from 'react-native';
 import { storage } from "@/services/storage";
 
 export type ThemePaletteId =
-    | 'royal-blue'
-    | 'emerald'
-    | 'ocean-teal'
-    | 'deep-indigo'
-    | 'royal-purple'
-    | 'luxury-amber'
-    | 'crimson-rose';
+    | 'default'
+    | 'gold'
+    | 'grey'
+    | 'violet'
+    | 'green'
+    | 'yellow'
+    | 'white-pink'
+    | 'blue';
 
 export interface ThemePaletteDefinition {
     id: ThemePaletteId;
     name: string;
+    swatch: string;
+    swatchSecondary?: string;
     primary: string;
     primaryDark: string;
     primaryOnDark: string;
@@ -27,12 +30,22 @@ export interface ThemePaletteDefinition {
     heroBadgeBorder: string;
     heroBadgeText: string;
     onPrimary: string;
+    pageBgLight?: string;
+}
+
+export interface DayThemeScheduleEntry {
+    dayIndex: number; // 0 = Sun ... 6 = Sat
+    dayName: string;
+    shortDay: string;
+    paletteId: ThemePaletteId;
 }
 
 export const THEME_PALETTES: readonly ThemePaletteDefinition[] = [
     {
-        id: 'royal-blue',
-        name: 'Royal Blue',
+        id: 'default',
+        name: 'Default',
+        swatch: '#0B1E3D',
+        swatchSecondary: '#2563EB',
         primary: '#2563EB',
         primaryDark: '#1D4ED8',
         primaryOnDark: '#60A5FA',
@@ -48,121 +61,191 @@ export const THEME_PALETTES: readonly ThemePaletteDefinition[] = [
         onPrimary: '#FFFFFF',
     },
     {
-        id: 'emerald',
-        name: 'Emerald',
-        primary: '#10B981',
-        primaryDark: '#059669',
+        id: 'gold',
+        name: 'Gold',
+        swatch: '#D4AF37',
+        primary: '#B45309',
+        primaryDark: '#92400E',
+        primaryOnDark: '#FBBF24',
+        primaryLight: '#FFFBEB',
+        primarySoftDark: 'rgba(217, 119, 6, 0.22)',
+        primaryBorderLight: '#FDE68A',
+        primaryBorderDark: 'rgba(251, 191, 36, 0.38)',
+        heroBg: '#311B05',
+        heroGlow: 'rgba(212, 175, 55, 0.22)',
+        heroBadgeBg: 'rgba(251, 191, 36, 0.22)',
+        heroBadgeBorder: 'rgba(252, 211, 77, 0.40)',
+        heroBadgeText: '#FEF3C7',
+        onPrimary: '#FFFFFF',
+    },
+    {
+        id: 'grey',
+        name: 'Grey',
+        swatch: '#6B7280',
+        primary: '#4B5563',
+        primaryDark: '#374151',
+        primaryOnDark: '#9CA3AF',
+        primaryLight: '#F3F4F6',
+        primarySoftDark: 'rgba(156, 163, 175, 0.20)',
+        primaryBorderLight: '#D1D5DB',
+        primaryBorderDark: 'rgba(156, 163, 175, 0.35)',
+        heroBg: '#1F2937',
+        heroGlow: 'rgba(156, 163, 175, 0.18)',
+        heroBadgeBg: 'rgba(156, 163, 175, 0.22)',
+        heroBadgeBorder: 'rgba(209, 213, 219, 0.35)',
+        heroBadgeText: '#F3F4F6',
+        onPrimary: '#FFFFFF',
+    },
+    {
+        id: 'violet',
+        name: 'Violet',
+        swatch: '#7C3AED',
+        primary: '#7C3AED',
+        primaryDark: '#6D28D9',
+        primaryOnDark: '#A78BFA',
+        primaryLight: '#F5F3FF',
+        primarySoftDark: 'rgba(139, 92, 246, 0.22)',
+        primaryBorderLight: '#DDD6FE',
+        primaryBorderDark: 'rgba(167, 139, 250, 0.35)',
+        heroBg: '#2E1065',
+        heroGlow: 'rgba(167, 139, 250, 0.20)',
+        heroBadgeBg: 'rgba(167, 139, 250, 0.24)',
+        heroBadgeBorder: 'rgba(196, 181, 253, 0.38)',
+        heroBadgeText: '#EDE9FE',
+        onPrimary: '#FFFFFF',
+    },
+    {
+        id: 'green',
+        name: 'Green',
+        swatch: '#10B981',
+        primary: '#059669',
+        primaryDark: '#047857',
         primaryOnDark: '#34D399',
         primaryLight: '#ECFDF5',
         primarySoftDark: 'rgba(16, 185, 129, 0.20)',
         primaryBorderLight: '#A7F3D0',
         primaryBorderDark: 'rgba(52, 211, 153, 0.35)',
-        heroBg: '#063326',
-        heroGlow: 'rgba(16, 185, 129, 0.16)',
-        heroBadgeBg: 'rgba(52, 211, 153, 0.20)',
+        heroBg: '#064E3B',
+        heroGlow: 'rgba(52, 211, 153, 0.18)',
+        heroBadgeBg: 'rgba(52, 211, 153, 0.22)',
         heroBadgeBorder: 'rgba(110, 231, 183, 0.35)',
         heroBadgeText: '#D1FAE5',
         onPrimary: '#FFFFFF',
     },
     {
-        id: 'ocean-teal',
-        name: 'Ocean Teal',
-        primary: '#0D9488',
-        primaryDark: '#0F766E',
-        primaryOnDark: '#2DD4BF',
-        primaryLight: '#F0FDFA',
-        primarySoftDark: 'rgba(13, 148, 136, 0.20)',
-        primaryBorderLight: '#99F6E4',
-        primaryBorderDark: 'rgba(45, 212, 191, 0.35)',
-        heroBg: '#083333',
-        heroGlow: 'rgba(20, 184, 166, 0.16)',
-        heroBadgeBg: 'rgba(45, 212, 191, 0.20)',
-        heroBadgeBorder: 'rgba(94, 234, 212, 0.35)',
-        heroBadgeText: '#CCFBF1',
+        id: 'yellow',
+        name: 'Yellow',
+        swatch: '#EAB308',
+        primary: '#CA8A04',
+        primaryDark: '#A16207',
+        primaryOnDark: '#FACC15',
+        primaryLight: '#FEFCE8',
+        primarySoftDark: 'rgba(250, 204, 21, 0.20)',
+        primaryBorderLight: '#FDE047',
+        primaryBorderDark: 'rgba(250, 204, 21, 0.38)',
+        heroBg: '#422006',
+        heroGlow: 'rgba(250, 204, 21, 0.22)',
+        heroBadgeBg: 'rgba(250, 204, 21, 0.22)',
+        heroBadgeBorder: 'rgba(253, 224, 71, 0.40)',
+        heroBadgeText: '#FEF08A',
         onPrimary: '#FFFFFF',
     },
     {
-        id: 'deep-indigo',
-        name: 'Deep Indigo',
-        primary: '#4F46E5',
-        primaryDark: '#4338CA',
-        primaryOnDark: '#818CF8',
-        primaryLight: '#EEF2FF',
-        primarySoftDark: 'rgba(79, 70, 229, 0.22)',
-        primaryBorderLight: '#C7D2FE',
-        primaryBorderDark: 'rgba(129, 140, 248, 0.35)',
-        heroBg: '#191642',
-        heroGlow: 'rgba(99, 102, 241, 0.18)',
-        heroBadgeBg: 'rgba(129, 140, 248, 0.22)',
-        heroBadgeBorder: 'rgba(165, 180, 252, 0.35)',
-        heroBadgeText: '#E0E7FF',
+        id: 'white-pink',
+        name: 'White / Pink',
+        swatch: '#EC4899',
+        swatchSecondary: '#FFFFFF',
+        primary: '#DB2777',
+        primaryDark: '#BE185D',
+        primaryOnDark: '#F472B6',
+        primaryLight: '#FDF2F8',
+        primarySoftDark: 'rgba(236, 72, 153, 0.20)',
+        primaryBorderLight: '#FBCFE8',
+        primaryBorderDark: 'rgba(244, 114, 182, 0.38)',
+        heroBg: '#500724',
+        heroGlow: 'rgba(244, 114, 182, 0.22)',
+        heroBadgeBg: 'rgba(244, 114, 182, 0.24)',
+        heroBadgeBorder: 'rgba(251, 207, 232, 0.40)',
+        heroBadgeText: '#FCE7F3',
         onPrimary: '#FFFFFF',
+        pageBgLight: '#FDF4F8',
     },
     {
-        id: 'royal-purple',
-        name: 'Royal Purple',
-        primary: '#7C3AED',
-        primaryDark: '#6D28D9',
-        primaryOnDark: '#A78BFA',
-        primaryLight: '#F5F3FF',
-        primarySoftDark: 'rgba(124, 58, 237, 0.22)',
-        primaryBorderLight: '#DDD6FE',
-        primaryBorderDark: 'rgba(167, 139, 250, 0.35)',
-        heroBg: '#25104A',
-        heroGlow: 'rgba(139, 92, 246, 0.18)',
-        heroBadgeBg: 'rgba(167, 139, 250, 0.22)',
-        heroBadgeBorder: 'rgba(196, 181, 253, 0.35)',
-        heroBadgeText: '#EDE9FE',
-        onPrimary: '#FFFFFF',
-    },
-    {
-        id: 'luxury-amber',
-        name: 'Luxury Gold',
-        primary: '#D97706',
-        primaryDark: '#B45309',
-        primaryOnDark: '#FBBF24',
-        primaryLight: '#FFFBEB',
-        primarySoftDark: 'rgba(217, 119, 6, 0.22)',
-        primaryBorderLight: '#FDE68A',
-        primaryBorderDark: 'rgba(251, 191, 36, 0.35)',
-        heroBg: '#361A06',
-        heroGlow: 'rgba(245, 158, 11, 0.16)',
-        heroBadgeBg: 'rgba(251, 191, 36, 0.22)',
-        heroBadgeBorder: 'rgba(252, 211, 77, 0.35)',
-        heroBadgeText: '#FEF3C7',
-        onPrimary: '#FFFFFF',
-    },
-    {
-        id: 'crimson-rose',
-        name: 'Crimson Rose',
-        primary: '#E11D48',
-        primaryDark: '#BE123C',
-        primaryOnDark: '#FB7185',
-        primaryLight: '#FFF1F2',
-        primarySoftDark: 'rgba(225, 29, 72, 0.22)',
-        primaryBorderLight: '#FECDD3',
-        primaryBorderDark: 'rgba(251, 113, 133, 0.35)',
-        heroBg: '#3B0818',
-        heroGlow: 'rgba(244, 63, 94, 0.16)',
-        heroBadgeBg: 'rgba(251, 113, 133, 0.22)',
-        heroBadgeBorder: 'rgba(253, 164, 175, 0.35)',
-        heroBadgeText: '#FFE4E6',
+        id: 'blue',
+        name: 'Blue',
+        swatch: '#0284C7',
+        primary: '#0284C7',
+        primaryDark: '#0369A1',
+        primaryOnDark: '#38BDF8',
+        primaryLight: '#F0F9FF',
+        primarySoftDark: 'rgba(14, 165, 233, 0.22)',
+        primaryBorderLight: '#BAE6FD',
+        primaryBorderDark: 'rgba(56, 189, 248, 0.35)',
+        heroBg: '#0C4A6E',
+        heroGlow: 'rgba(56, 189, 248, 0.20)',
+        heroBadgeBg: 'rgba(56, 189, 248, 0.22)',
+        heroBadgeBorder: 'rgba(125, 211, 252, 0.38)',
+        heroBadgeText: '#E0F2FE',
         onPrimary: '#FFFFFF',
     },
 ] as const;
 
-export const DEFAULT_THEME_PALETTE_ID: ThemePaletteId = 'royal-blue';
+/**
+ * Built-in Monday–Sunday weekday color schedule:
+ * Mon: Grey, Tue: Violet, Wed: Green, Thu: Yellow, Fri: White/Pink, Sat: Blue, Sun: Gold.
+ */
+export const DAY_THEME_SCHEDULE: readonly DayThemeScheduleEntry[] = [
+    { dayIndex: 1, dayName: 'Monday', shortDay: 'Mon', paletteId: 'grey' },
+    { dayIndex: 2, dayName: 'Tuesday', shortDay: 'Tue', paletteId: 'violet' },
+    { dayIndex: 3, dayName: 'Wednesday', shortDay: 'Wed', paletteId: 'green' },
+    { dayIndex: 4, dayName: 'Thursday', shortDay: 'Thu', paletteId: 'yellow' },
+    { dayIndex: 5, dayName: 'Friday', shortDay: 'Fri', paletteId: 'white-pink' },
+    { dayIndex: 6, dayName: 'Saturday', shortDay: 'Sat', paletteId: 'blue' },
+    { dayIndex: 0, dayName: 'Sunday', shortDay: 'Sun', paletteId: 'gold' },
+] as const;
+
+export const DEFAULT_THEME_PALETTE_ID: ThemePaletteId = 'default';
 const THEME_PALETTE_STORAGE_KEY = 'themePaletteId';
+const THEME_DAY_AUTO_STORAGE_KEY = 'themeDayAutoEnabled';
+
+const LEGACY_PALETTE_ALIASES: Record<string, ThemePaletteId> = {
+    'royal-blue': 'default',
+    emerald: 'green',
+    'ocean-teal': 'blue',
+    'deep-indigo': 'violet',
+    'royal-purple': 'violet',
+    'luxury-amber': 'gold',
+    'crimson-rose': 'white-pink',
+};
 
 const PALETTE_MAP = new Map<ThemePaletteId, ThemePaletteDefinition>(
     THEME_PALETTES.map((p) => [p.id, p])
 );
 
+function normalizePaletteId(id?: string | null): ThemePaletteId | null {
+    if (!id) return null;
+    if (PALETTE_MAP.has(id as ThemePaletteId)) return id as ThemePaletteId;
+    if (id in LEGACY_PALETTE_ALIASES) return LEGACY_PALETTE_ALIASES[id];
+    return null;
+}
+
 function getPaletteById(id?: string | null): ThemePaletteDefinition {
-    if (id && PALETTE_MAP.has(id as ThemePaletteId)) {
-        return PALETTE_MAP.get(id as ThemePaletteId)!;
+    const normalized = normalizePaletteId(id);
+    if (normalized && PALETTE_MAP.has(normalized)) {
+        return PALETTE_MAP.get(normalized)!;
     }
     return PALETTE_MAP.get(DEFAULT_THEME_PALETTE_ID)!;
+}
+
+export function getPaletteIdForDayIndex(dayIndex: number): ThemePaletteId {
+    return (
+        DAY_THEME_SCHEDULE.find((entry) => entry.dayIndex === dayIndex)?.paletteId ||
+        DEFAULT_THEME_PALETTE_ID
+    );
+}
+
+export function getPaletteIdForDate(date: Date = new Date()): ThemePaletteId {
+    return getPaletteIdForDayIndex(date.getDay());
 }
 
 export const Colors = {
@@ -242,6 +325,7 @@ export function buildThemeTokens(
     const p = getPaletteById(paletteId);
     return {
         ...base,
+        background: !isDarkMode && p.pageBgLight ? p.pageBgLight : base.background,
         primary: p.primary,
         primaryDark: p.primaryDark,
         primaryLight: isDarkMode ? p.primarySoftDark : p.primaryLight,
@@ -258,13 +342,24 @@ export function buildThemeTokens(
     };
 }
 
+export interface DayThemeScheduleItem extends DayThemeScheduleEntry {
+    palette: ThemePaletteDefinition;
+    isToday: boolean;
+}
+
 interface ThemeContextType {
     isDarkMode: boolean;
     toggleTheme: () => void;
     paletteId: ThemePaletteId;
+    manualPaletteId: ThemePaletteId;
     activePalette: ThemePaletteDefinition;
     palettes: readonly ThemePaletteDefinition[];
     setPalette: (id: ThemePaletteId) => void;
+    dayAutoThemeEnabled: boolean;
+    setDayAutoThemeEnabled: (enabled: boolean) => void;
+    toggleDayAutoTheme: () => void;
+    currentDayIndex: number;
+    daySchedule: readonly DayThemeScheduleItem[];
     theme: AppThemeTokens;
 }
 
@@ -318,41 +413,106 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const systemColorScheme = useColorScheme();
     const [isDarkMode, setIsDarkMode] = useState(systemColorScheme === 'dark');
-    const [paletteId, setPaletteId] = useState<ThemePaletteId>(DEFAULT_THEME_PALETTE_ID);
+    const [manualPaletteId, setManualPaletteId] = useState<ThemePaletteId>(DEFAULT_THEME_PALETTE_ID);
+    const [dayAutoThemeEnabled, setDayAutoThemeState] = useState<boolean>(false);
+    const [currentDayIndex, setCurrentDayIndex] = useState<number>(() => new Date().getDay());
 
     useEffect(() => {
         loadTheme();
     }, []);
 
+    useEffect(() => {
+        const syncDay = () => {
+            const today = new Date().getDay();
+            setCurrentDayIndex((prev) => (prev === today ? prev : today));
+        };
+
+        const sub = AppState.addEventListener?.('change', (nextState) => {
+            if (nextState === 'active') syncDay();
+        });
+
+        let interval: ReturnType<typeof setInterval> | null = null;
+        if (dayAutoThemeEnabled) {
+            syncDay();
+            interval = setInterval(syncDay, 60_000);
+        }
+
+        return () => {
+            sub?.remove?.();
+            if (interval) clearInterval(interval);
+        };
+    }, [dayAutoThemeEnabled]);
+
     const loadTheme = async () => {
-        const [savedMode, savedPalette] = await Promise.all([
+        const [savedMode, savedPalette, savedDayAuto] = await Promise.all([
             storage.getItem('isDarkMode').catch(() => null),
             storage.getItem(THEME_PALETTE_STORAGE_KEY).catch(() => null),
+            storage.getItem(THEME_DAY_AUTO_STORAGE_KEY).catch(() => null),
         ]);
         if (savedMode !== null) {
             setIsDarkMode(savedMode === 'true');
         }
-        if (savedPalette && PALETTE_MAP.has(savedPalette as ThemePaletteId)) {
-            setPaletteId(savedPalette as ThemePaletteId);
+        const normalized = normalizePaletteId(savedPalette);
+        if (normalized) {
+            setManualPaletteId(normalized);
+        }
+        if (savedDayAuto !== null) {
+            setDayAutoThemeState(savedDayAuto === 'true');
         }
     };
 
-    const toggleTheme = async () => {
+    const toggleTheme = useCallback(async () => {
         const newValue = !isDarkMode;
         setIsDarkMode(newValue);
         await storage.setItem('isDarkMode', String(newValue));
-    };
+    }, [isDarkMode]);
 
-    const setPalette = async (id: ThemePaletteId) => {
-        if (!PALETTE_MAP.has(id)) return;
-        setPaletteId(id);
-        await storage.setItem(THEME_PALETTE_STORAGE_KEY, id);
-    };
+    const setPalette = useCallback(async (id: ThemePaletteId) => {
+        const normalized = normalizePaletteId(id);
+        if (!normalized) return;
+        setManualPaletteId(normalized);
+        setDayAutoThemeState(false);
+        await Promise.all([
+            storage.setItem(THEME_PALETTE_STORAGE_KEY, normalized),
+            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+        ]);
+    }, []);
 
-    const activePalette = useMemo(() => getPaletteById(paletteId), [paletteId]);
+    const setDayAutoThemeEnabled = useCallback(async (enabled: boolean) => {
+        setDayAutoThemeState(enabled);
+        if (enabled) {
+            setCurrentDayIndex(new Date().getDay());
+        }
+        await storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, String(enabled));
+    }, []);
+
+    const toggleDayAutoTheme = useCallback(() => {
+        setDayAutoThemeEnabled(!dayAutoThemeEnabled);
+    }, [dayAutoThemeEnabled, setDayAutoThemeEnabled]);
+
+    const effectivePaletteId: ThemePaletteId = useMemo(
+        () => (dayAutoThemeEnabled ? getPaletteIdForDayIndex(currentDayIndex) : manualPaletteId),
+        [dayAutoThemeEnabled, currentDayIndex, manualPaletteId]
+    );
+
+    const activePalette = useMemo(
+        () => getPaletteById(effectivePaletteId),
+        [effectivePaletteId]
+    );
+
+    const daySchedule = useMemo<readonly DayThemeScheduleItem[]>(
+        () =>
+            DAY_THEME_SCHEDULE.map((entry) => ({
+                ...entry,
+                palette: getPaletteById(entry.paletteId),
+                isToday: entry.dayIndex === currentDayIndex,
+            })),
+        [currentDayIndex]
+    );
+
     const theme = useMemo(
-        () => buildThemeTokens(isDarkMode, paletteId),
-        [isDarkMode, paletteId]
+        () => buildThemeTokens(isDarkMode, effectivePaletteId),
+        [isDarkMode, effectivePaletteId]
     );
 
     return (
@@ -360,10 +520,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             value={{
                 isDarkMode,
                 toggleTheme,
-                paletteId,
+                paletteId: effectivePaletteId,
+                manualPaletteId,
                 activePalette,
                 palettes: THEME_PALETTES,
                 setPalette,
+                dayAutoThemeEnabled,
+                setDayAutoThemeEnabled,
+                toggleDayAutoTheme,
+                currentDayIndex,
+                daySchedule,
                 theme,
             }}
         >

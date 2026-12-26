@@ -6,6 +6,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import api from "@/services/api";
 import { getBookings } from "@/services/bookings.service";
 import { shareContent } from "@/utils/share";
@@ -43,8 +44,10 @@ function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void 
 
 export default function AccountsScreen() {
     const router = useRouter();
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
     // Action Hub State
@@ -133,7 +136,7 @@ export default function AccountsScreen() {
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <View style={[styles.header, { backgroundColor: theme.card }]}>
                 <Text style={[styles.title, { color: theme.text }]}>Accounts Ledger</Text>
-                <View style={[styles.summaryCard, { backgroundColor: theme.primary }]}>
+                <View style={[styles.summaryCard, { backgroundColor: accents.primary }]}>
                     <View>
                         <Text style={styles.sumLabel}>Total Collected</Text>
                         <Text style={styles.sumValue}>₹{totalIn.toLocaleString("en-IN")}</Text>
@@ -151,7 +154,7 @@ export default function AccountsScreen() {
                         value={search}
                         onChangeText={setSearch}
                     />
-                    {searching && <ActivityIndicator size="small" color={theme.primary} style={{ marginRight: 6 }} />}
+                    {searching && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
                     {search.length > 0 && (
                         <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
                             <Ionicons name="close-circle" size={16} color={theme.textLight} />
@@ -161,7 +164,7 @@ export default function AccountsScreen() {
             </View>
 
             {loading && transactions.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+                <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
             ) : (
                 <Animated.FlatList
                     data={transactions}
@@ -176,8 +179,8 @@ export default function AccountsScreen() {
                     contentContainerStyle={styles.list}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
-                    ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={theme.primary} style={{ marginVertical: 16 }} /> : null}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primary} style={{ marginVertical: 16 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
                     ListEmptyComponent={
                         <View style={styles.empty}>
                             <Ionicons name="receipt-outline" size={60} color={theme.border} />

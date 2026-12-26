@@ -34,7 +34,16 @@ const SectionHeader = memo(({ title }: { title: string }) => {
 export default function SettingsScreen() {
     const navigation = useNavigation();
     const router = useRouter();
-    const { isDarkMode, toggleTheme, theme, paletteId, palettes, setPalette, activePalette } = useTheme();
+    const themeCtx = useTheme() as any;
+    const { isDarkMode, toggleTheme, theme } = themeCtx;
+    const palettes: any[] = themeCtx.palettes || [];
+    const paletteId = themeCtx.paletteId || 'default';
+    const activePalette = themeCtx.activePalette || palettes.find((p) => p.id === paletteId) || { id: 'default', name: 'Default', primary: '#2563EB' };
+    const setPalette = themeCtx.setPalette || (() => {});
+    const dayAutoThemeEnabled = Boolean(themeCtx.dayAutoThemeEnabled);
+    const setDayAutoThemeEnabled = themeCtx.setDayAutoThemeEnabled || (() => {});
+    const daySchedule: any[] = themeCtx.daySchedule || [];
+    const todaySchedule = daySchedule.find((d) => d.isToday);
     const { user, logout, refreshSessionUser } = useAuth();
     const { simulateIncomingCall } = useCallTracking();
     const {
@@ -172,7 +181,7 @@ export default function SettingsScreen() {
 
             <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
                 <View style={[styles.profileSection, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <View style={[styles.avatar, { backgroundColor: theme.primary }]}>
+                    <View style={[styles.avatar, { backgroundColor: theme.primary || '#2563EB' }]}>
                         <Text style={styles.avatarText}>BP</Text>
                     </View>
                     <View style={styles.profileInfo}>
@@ -183,7 +192,7 @@ export default function SettingsScreen() {
                         style={[styles.editBtn, { backgroundColor: theme.border }]}
                         onPress={() => Alert.alert("Account Profile", `Name: ${user?.fullName || "Bharat Properties"}\nEmail: ${user?.email || "Not set"}\nRole: ${user?.role?.name || "CRM Member"}`)}
                     >
-                        <Text style={[styles.editBtnText, { color: theme.tabActive }]}>View</Text>
+                        <Text style={[styles.editBtnText, { color: theme.tabActive || '#2563EB' }]}>View</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -193,32 +202,118 @@ export default function SettingsScreen() {
                         icon="notifications-outline"
                         label="Push Notifications"
                         sublabel="Critical alerts and lead updates"
-                        color={theme.primary}
-                        rightElement={<Switch value={notifications} onValueChange={handleToggleNotifications} trackColor={{ true: theme.primary, false: theme.borderStrong }} />}
+                        color={theme.primary || '#2563EB'}
+                        rightElement={<Switch value={notifications} onValueChange={handleToggleNotifications} trackColor={{ true: theme.primary || '#2563EB', false: theme.borderStrong }} />}
                     />
                     <SettingsItem
                         icon="moon-outline"
                         label="Dark Mode"
                         sublabel="System morphing theme"
                         color={isDarkMode ? "#E2E8F0" : "#1E293B"}
-                        rightElement={<Switch value={isDarkMode} onValueChange={toggleTheme} trackColor={{ true: theme.primary, false: theme.borderStrong }} />}
+                        rightElement={<Switch value={isDarkMode} onValueChange={toggleTheme} trackColor={{ true: theme.primary || '#2563EB', false: theme.borderStrong }} />}
                         onPress={toggleTheme}
                     />
+                    <SettingsItem
+                        icon="calendar-outline"
+                        label="Day-Wise Auto Theme"
+                        sublabel={
+                            dayAutoThemeEnabled
+                                ? `Active · Today (${todaySchedule?.dayName || 'Auto'}): ${activePalette.name}`
+                                : "Inactive · Auto switch color by day (Mon–Sun)"
+                        }
+                        color={theme.primary || '#2563EB'}
+                        rightElement={
+                            <Switch
+                                value={dayAutoThemeEnabled}
+                                onValueChange={setDayAutoThemeEnabled}
+                                trackColor={{ true: theme.primary || '#2563EB', false: theme.borderStrong }}
+                                accessibilityLabel="Toggle day-wise auto theme"
+                            />
+                        }
+                        onPress={() => setDayAutoThemeEnabled(!dayAutoThemeEnabled)}
+                    />
+                    {daySchedule.length > 0 && (
+                        <View
+                            style={[
+                                styles.dayScheduleBox,
+                                {
+                                    borderBottomColor: theme.border,
+                                    backgroundColor: isDarkMode ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                },
+                            ]}
+                        >
+                            <Text style={[styles.dayScheduleHint, { color: theme.textLight }]}>
+                                {dayAutoThemeEnabled
+                                    ? 'Built-in 7-day schedule is active automatically:'
+                                    : 'Activate above to auto-apply daily schedule:'}
+                            </Text>
+                            <View style={styles.dayScheduleGrid}>
+                                {daySchedule.map((entry) => {
+                                    const p = entry.palette;
+                                    const isTodayActive = dayAutoThemeEnabled && entry.isToday;
+                                    return (
+                                        <View
+                                            key={entry.dayIndex}
+                                            style={[
+                                                styles.dayChip,
+                                                {
+                                                    borderColor: isTodayActive
+                                                        ? p.primary
+                                                        : entry.isToday
+                                                            ? theme.borderStrong
+                                                            : theme.border,
+                                                    backgroundColor: isTodayActive
+                                                        ? (isDarkMode ? p.primarySoftDark : p.primaryLight)
+                                                        : theme.card,
+                                                },
+                                            ]}
+                                        >
+                                            <View
+                                                style={[
+                                                    styles.dayDot,
+                                                    {
+                                                        backgroundColor: p.swatch || p.primary,
+                                                        borderColor: p.swatchSecondary || 'transparent',
+                                                        borderWidth: p.swatchSecondary ? 1.5 : 0,
+                                                    },
+                                                ]}
+                                            />
+                                            <Text
+                                                style={[
+                                                    styles.dayChipText,
+                                                    {
+                                                        color: isTodayActive
+                                                            ? (isDarkMode ? p.primaryOnDark : p.primary)
+                                                            : theme.text,
+                                                    },
+                                                ]}
+                                            >
+                                                {entry.shortDay}: {p.name}
+                                            </Text>
+                                        </View>
+                                    );
+                                })}
+                            </View>
+                        </View>
+                    )}
                     <View style={[styles.themePickerWrap, { borderBottomColor: theme.border }]}>
                         <View style={styles.themePickerHeader}>
-                            <View style={[styles.iconBox, { backgroundColor: theme.primary + '15' }]}>
-                                <Ionicons name="color-palette-outline" size={20} color={theme.primary} />
+                            <View style={[styles.iconBox, { backgroundColor: (theme.primary || '#2563EB') + '15' }]}>
+                                <Ionicons name="color-palette-outline" size={20} color={theme.primary || '#2563EB'} />
                             </View>
                             <View style={styles.itemContent}>
                                 <Text style={[styles.itemLabel, { color: theme.text }]}>App Theme Color</Text>
                                 <Text style={[styles.itemSublabel, { color: theme.textLight }]}>
-                                    Active: {activePalette.name} ({palettes.length} colors)
+                                    {dayAutoThemeEnabled
+                                        ? `Auto (${todaySchedule?.dayName || 'Today'}: ${activePalette.name}) · Tap any color to switch manually`
+                                        : `Active: ${activePalette.name} (Default + 7 colors)`}
                                 </Text>
                             </View>
                         </View>
                         <View style={styles.swatchGrid}>
                             {palettes.map((p) => {
                                 const selected = p.id === paletteId;
+                                const swatchBg = p.swatch || p.primary;
                                 return (
                                     <TouchableOpacity
                                         key={p.id}
@@ -235,7 +330,16 @@ export default function SettingsScreen() {
                                             },
                                         ]}
                                     >
-                                        <View style={[styles.swatchCircle, { backgroundColor: p.primary }]}>
+                                        <View
+                                            style={[
+                                                styles.swatchCircle,
+                                                {
+                                                    backgroundColor: swatchBg,
+                                                    borderColor: p.swatchSecondary || 'transparent',
+                                                    borderWidth: p.swatchSecondary ? 2 : 0,
+                                                },
+                                            ]}
+                                        >
                                             {selected && <Ionicons name="checkmark" size={14} color="#FFFFFF" />}
                                         </View>
                                         <Text
@@ -417,4 +521,10 @@ const styles = StyleSheet.create({
     swatchItem: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1.5 },
     swatchCircle: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
     swatchLabel: { fontSize: 12, fontWeight: '700' },
+    dayScheduleBox: { paddingVertical: 10, paddingHorizontal: 12, borderBottomWidth: 1 },
+    dayScheduleHint: { fontSize: 11, fontWeight: '600', marginBottom: 8 },
+    dayScheduleGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    dayChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, borderWidth: 1 },
+    dayDot: { width: 10, height: 10, borderRadius: 5 },
+    dayChipText: { fontSize: 11, fontWeight: '700' },
 });

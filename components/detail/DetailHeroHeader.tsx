@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -98,6 +98,22 @@ export default function DetailHeroHeader({
     const heroBadgeBg = accents.heroBadgeBg;
     const heroBadgeBorder = accents.heroBadgeBorder;
     const heroBadgeText = accents.heroBadgeText;
+
+    const internalTabScrollRef = useRef<ScrollView>(null);
+    const effectiveTabScrollRef = tabScrollViewRef || internalTabScrollRef;
+    const tabBarWidthRef = useRef(0);
+    const tabLayoutsRef = useRef<Record<number, { x: number; width: number }>>({});
+
+    useEffect(() => {
+        const layout = tabLayoutsRef.current[activeTab];
+        const scroller = effectiveTabScrollRef.current as any;
+        if (!layout || !scroller || typeof scroller.scrollTo !== "function") return;
+        const containerW = tabBarWidthRef.current;
+        const targetX = containerW > 0
+            ? Math.max(0, layout.x - Math.max(0, (containerW - layout.width) / 2))
+            : Math.max(0, layout.x - 24);
+        scroller.scrollTo({ x: targetX, animated: true });
+    }, [activeTab, effectiveTabScrollRef]);
     const tabSurfaceBg = isDarkMode ? theme.card : "#FFFFFF";
     const activeTabColor = accents.primaryTint;
     const inactiveTabColor = isDarkMode ? theme.textSecondary : "#475569";
@@ -289,10 +305,13 @@ export default function DetailHeroHeader({
                 ]}
             >
                 <ScrollView
-                    ref={tabScrollViewRef}
+                    ref={effectiveTabScrollRef}
                     horizontal
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.tabsScroll}
+                    onLayout={(e) => {
+                        tabBarWidthRef.current = e.nativeEvent.layout.width;
+                    }}
                 >
                     {tabs.map((tab, i) => {
                         const isActive = activeTab === i;
@@ -300,11 +319,19 @@ export default function DetailHeroHeader({
                             <TouchableOpacity
                                 key={tab}
                                 onPress={() => onTabPress(i)}
+                                onLayout={(e) => {
+                                    tabLayoutsRef.current[i] = {
+                                        x: e.nativeEvent.layout.x,
+                                        width: e.nativeEvent.layout.width,
+                                    };
+                                }}
                                 style={[
                                     styles.tabItem,
                                     isActive && { borderBottomColor: activeTabColor },
                                 ]}
                                 activeOpacity={0.75}
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected: isActive }}
                             >
                                 <Text
                                     style={[

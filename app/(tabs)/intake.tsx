@@ -9,6 +9,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { splitIntakeMessage, parseDealContent, ParsedDeal, ParserConfig } from "@/utils/dealParser";
 import { parseWhatsAppZip } from "@/utils/importParsers";
 import { parsingService, ParsingRule } from "@/services/parsing.service";
@@ -17,8 +18,10 @@ import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPr
 
 export default function IntakeScreen() {
     const router = useRouter();
-    const { theme, isDarkMode } = useTheme();
-    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const pageBg = isDark ? theme.background : '#F8FAFC';
     const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
     const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
@@ -26,7 +29,7 @@ export default function IntakeScreen() {
     const secondaryText = isDark ? (theme.textSecondary || '#CBD5E1') : (theme.textSecondary || '#475569');
     const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textLight || theme.textMuted || '#64748B');
     const inputBg = isDark ? (theme.inputBg || '#282828') : '#F8FAFC';
-    const accentBlue = isDark ? '#60A5FA' : '#2563EB';
+    const accentBlue = accents.primary;
     const [pastedText, setPastedText] = useState('');
     const [urlInput, setUrlInput] = useState('');
     const [modalMode, setModalMode] = useState<'text' | 'url'>('text');
@@ -517,19 +520,19 @@ export default function IntakeScreen() {
 
     return (
         <View style={[styles.container, { backgroundColor: pageBg }]}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.header}>
                         <View style={{ flex: 1 }}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.headerTitle}>Deal Intake</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{parsedItems.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{parsedItems.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.headerSub}>AI-powered automated parsing engine</Text>
@@ -562,7 +565,7 @@ export default function IntakeScreen() {
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => setIsModalOpen(true)}
-                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Paste raw deal"
                             >
@@ -580,7 +583,7 @@ export default function IntakeScreen() {
                             value={search}
                             onChangeText={setSearch}
                         />
-                        {searchingIntakes && <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />}
+                        {searchingIntakes && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear intake search">
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
@@ -611,8 +614,8 @@ export default function IntakeScreen() {
                                         paddingVertical: 6,
                                         borderRadius: 10,
                                         borderWidth: 1,
-                                        backgroundColor: active ? '#2563EB' : inputBg,
-                                        borderColor: active ? '#2563EB' : cardBorder,
+                                        backgroundColor: active ? accents.primary : inputBg,
+                                        borderColor: active ? accents.primary : cardBorder,
                                     }}
                                 >
                                     <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : secondaryText }}>{f.label}</Text>
@@ -630,8 +633,8 @@ export default function IntakeScreen() {
                         style={[
                             styles.processingBar,
                             {
-                                backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF',
-                                borderColor: isDark ? 'rgba(96, 165, 250, 0.28)' : '#DBEAFE',
+                                backgroundColor: accents.primaryTint,
+                                borderColor: accents.borderFocus,
                             },
                         ]}
                     >
@@ -646,8 +649,8 @@ export default function IntakeScreen() {
                             style={[
                                 styles.emptyIconBox,
                                 {
-                                    backgroundColor: isDark ? 'rgba(37, 99, 235, 0.16)' : '#EFF6FF',
-                                    borderColor: isDark ? 'rgba(96, 165, 250, 0.30)' : '#DBEAFE',
+                                    backgroundColor: accents.primaryTint,
+                                    borderColor: accents.borderFocus,
                                 },
                             ]}
                         >
@@ -662,8 +665,8 @@ export default function IntakeScreen() {
                                 style={[
                                     styles.emptyAction,
                                     {
-                                        borderColor: '#2563EB',
-                                        backgroundColor: isDark ? 'rgba(37, 99, 235, 0.14)' : '#EFF6FF',
+                                        borderColor: accents.primary,
+                                        backgroundColor: accents.primaryTint,
                                     },
                                 ]}
                                 onPress={() => setIsModalOpen(true)}
@@ -671,7 +674,7 @@ export default function IntakeScreen() {
                                 <Text style={{ color: accentBlue, fontWeight: '700' }}>Paste Content</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
-                                style={[styles.emptyAction, { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
+                                style={[styles.emptyAction, { backgroundColor: accents.primary, borderColor: accents.primary }]}
                                 onPress={handleImportFile}
                             >
                                 <Text style={{ color: '#fff', fontWeight: '700' }}>Import File</Text>
@@ -751,7 +754,7 @@ export default function IntakeScreen() {
                         <ActionSheetHeader
                             title="Paste Raw Deal"
                             subtitle="Extract deals, unit details & contacts"
-                            accentColor="#2563EB"
+                            accentColor={accents.primary}
                             icon="flash"
                             onClose={() => setIsModalOpen(false)}
                             accessibilityLabel="Close paste modal"
@@ -761,13 +764,13 @@ export default function IntakeScreen() {
                             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
                                 <TouchableOpacity
                                     onPress={() => setModalMode('text')}
-                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center', backgroundColor: modalMode === 'text' ? '#2563EB' : inputBg, borderWidth: 1, borderColor: modalMode === 'text' ? '#2563EB' : cardBorder }}
+                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center', backgroundColor: modalMode === 'text' ? accents.primary : inputBg, borderWidth: 1, borderColor: modalMode === 'text' ? accents.primary : cardBorder }}
                                 >
                                     <Text style={{ fontWeight: '800', fontSize: 12, color: modalMode === 'text' ? '#FFFFFF' : secondaryText }}>Paste Text</Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                     onPress={() => setModalMode('url')}
-                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center', backgroundColor: modalMode === 'url' ? '#2563EB' : inputBg, borderWidth: 1, borderColor: modalMode === 'url' ? '#2563EB' : cardBorder }}
+                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center', backgroundColor: modalMode === 'url' ? accents.primary : inputBg, borderWidth: 1, borderColor: modalMode === 'url' ? accents.primary : cardBorder }}
                                 >
                                     <Text style={{ fontWeight: '800', fontSize: 12, color: modalMode === 'url' ? '#FFFFFF' : secondaryText }}>Listing URL</Text>
                                 </TouchableOpacity>
@@ -795,7 +798,7 @@ export default function IntakeScreen() {
                                     />
 
                                     <TouchableOpacity
-                                        style={[styles.parseBtn, { backgroundColor: '#2563EB' }]}
+                                        style={[styles.parseBtn, { backgroundColor: accents.primary }]}
                                         onPress={handleParse}
                                     >
                                         <Ionicons name="flash" size={18} color="#fff" />
@@ -822,7 +825,7 @@ export default function IntakeScreen() {
                                         keyboardType="url"
                                     />
                                     <TouchableOpacity
-                                        style={[styles.parseBtn, { backgroundColor: '#2563EB' }]}
+                                        style={[styles.parseBtn, { backgroundColor: accents.primary }]}
                                         onPress={handleParseUrl}
                                     >
                                         <Ionicons name="globe-outline" size={18} color="#fff" />
@@ -875,7 +878,7 @@ export default function IntakeScreen() {
                                                 <TouchableOpacity
                                                     key={`${ph}_${i}`}
                                                     onPress={() => setSelectedWaPhone(ph)}
-                                                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: active ? '#2563EB' : cardBg, borderWidth: 1, borderColor: active ? '#2563EB' : cardBorder }}
+                                                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: active ? accents.primary : cardBg, borderWidth: 1, borderColor: active ? accents.primary : cardBorder }}
                                                 >
                                                     <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFFFFF' : primaryText }}>
                                                         {t?.label || 'Broker'}: {ph}
@@ -923,7 +926,7 @@ export default function IntakeScreen() {
                                                 setInspectIdx(null);
                                                 processIntake(parsedItems[idx], idx);
                                             }}
-                                            style={{ backgroundColor: '#2563EB', paddingVertical: 12, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }}
+                                            style={{ backgroundColor: accents.primary, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }}
                                         >
                                             <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>Process</Text>
                                         </TouchableOpacity>

@@ -2,6 +2,7 @@ import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Animated, Activit
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { marketingService } from "@/services/marketing.service";
 import { getLookups } from "@/services/lookups.service";
 import { getProjects } from "@/services/projects.service";
@@ -13,7 +14,9 @@ import { useAppWidth } from "@/utils/responsive";
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export default function MarketingScreen() {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
     const appWidth = useAppWidth();
     
     // 🧠 SENIOR PROFESSIONAL: Universal Alert for Web & Native
@@ -24,7 +27,7 @@ export default function MarketingScreen() {
             Alert.alert(title, message);
         }
     };
-    const isDark = Boolean(isDarkMode) || theme.background === '#0F172A';
+    const isDark = accents.isDark;
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const [activeTab, setActiveTab] = useState<'overview' | 'reports' | 'scheduled'>('overview');
 
@@ -472,23 +475,23 @@ export default function MarketingScreen() {
         return String(smsStatus?.status || 'Connected');
     })();
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={accents.primary} /></View>;
 
     return (
         <View style={{ flex: 1, backgroundColor: isDark ? theme.background : '#F8FAFC' }}>
-            <StatusBar barStyle="light-content" backgroundColor="#0B1E3D" />
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
             {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
-            <View style={styles.heroWrapper}>
-                <SafeAreaView style={styles.navyHero} edges={['top', 'left', 'right']}>
-                    <View style={styles.heroGlow} pointerEvents="none" />
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
 
                     <View style={styles.headerTop}>
                         <View style={{ flex: 1 }}>
                             <View style={styles.headerTitleLine}>
                                 <Text style={styles.title}>Marketing OS</Text>
                                 <View style={styles.whiteCountBadge}>
-                                    <Text style={styles.whiteCountBadgeText}>{reportList.length}</Text>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{reportList.length}</Text>
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>Real-time AI Command Center</Text>
@@ -505,7 +508,7 @@ export default function MarketingScreen() {
                             </TouchableOpacity>
                             <TouchableOpacity
                                 onPress={() => setShowForm(true)}
-                                style={[styles.heroIconBtn, { backgroundColor: '#2563EB' }]}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 accessibilityRole="button"
                                 accessibilityLabel="Launch campaign"
                             >
@@ -529,7 +532,7 @@ export default function MarketingScreen() {
                             value={campaignSearch}
                             onChangeText={setCampaignSearch}
                         />
-                        {searchingCampaigns && <ActivityIndicator size="small" color="#60A5FA" style={{ marginRight: 6 }} />}
+                        {searchingCampaigns && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
                         {campaignSearch.length > 0 && (
                             <TouchableOpacity onPress={() => setCampaignSearch('')} accessibilityLabel="Clear campaign search">
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
@@ -555,7 +558,7 @@ export default function MarketingScreen() {
                             { key: 'scheduled', label: `Scheduled (${scheduledList.length})` },
                         ].map((tab) => {
                             const isActive = activeTab === tab.key;
-                            const activeColor = isDark ? '#60A5FA' : '#2563EB';
+                            const activeColor = accents.primary;
                             const inactiveColor = isDark ? theme.textSecondary : '#475569';
                             return (
                                 <TouchableOpacity
@@ -586,7 +589,7 @@ export default function MarketingScreen() {
             <ScrollView
                 style={styles.container}
                 contentContainerStyle={styles.content}
-                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
+                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
             >
                 <Animated.View style={{ opacity: fadeAnim }}>
                     {activeTab === 'overview' && (
@@ -617,13 +620,13 @@ export default function MarketingScreen() {
 
                             {/* Quick Launch CTA */}
                             <TouchableOpacity
-                                style={[styles.launchBanner, { backgroundColor: '#0B1E3D', borderColor: 'rgba(96, 165, 250, 0.25)' }]}
+                                style={[styles.launchBanner, { backgroundColor: accents.heroBg, borderColor: accents.borderFocus }]}
                                 onPress={() => setShowForm(true)}
                                 activeOpacity={0.85}
                             >
                                 <View style={styles.launchInfo}>
                                     <View style={styles.launchBadge}>
-                                        <Ionicons name="flash" size={11} color="#60A5FA" />
+                                        <Ionicons name="flash" size={11} color={accents.primary} />
                                         <Text style={styles.launchBadgeText}>OMNICHANNEL ENGINE</Text>
                                     </View>
                                     <Text style={styles.launchTitle}>LAUNCH NEW CAMPAIGN</Text>
@@ -646,8 +649,8 @@ export default function MarketingScreen() {
                             >
                                 <View style={styles.sectionHeaderRow}>
                                     <View style={styles.sectionTitleGroup}>
-                                        <View style={[styles.sectionIconBadge, { backgroundColor: '#2563EB15' }]}>
-                                            <Ionicons name="radio-outline" size={15} color="#2563EB" />
+                                        <View style={[styles.sectionIconBadge, { backgroundColor: accents.primary + '15' }]}>
+                                            <Ionicons name="radio-outline" size={15} color={accents.primary} />
                                         </View>
                                         <Text style={[styles.sectionTitle, { color: theme.text }]}>Omnichannel Command</Text>
                                     </View>
@@ -725,7 +728,7 @@ export default function MarketingScreen() {
                                             <View key={cId || i} style={[styles.campCard, { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC', borderColor: theme.border }]}>
                                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                                                     <Text style={[styles.campName, { color: theme.text, flex: 1 }]} numberOfLines={1}>{b.name || 'Live Broadcast'}</Text>
-                                                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#2563EB' }}>{String(b.status || 'ACTIVE').toUpperCase()}</Text>
+                                                    <Text style={{ fontSize: 10, fontWeight: '800', color: accents.primary }}>{String(b.status || 'ACTIVE').toUpperCase()}</Text>
                                                 </View>
                                                 <Text style={[styles.campMeta, { color: theme.textSecondary, marginBottom: 8 }]}>
                                                     Sent: {b.sentCount ?? b.sent ?? 0}/{b.totalRecipients ?? b.total ?? 0} • Failed: {b.failedCount ?? 0}
@@ -743,9 +746,9 @@ export default function MarketingScreen() {
                                                                         universalAlert('Action Failed', `Could not ${act} broadcast.`);
                                                                     }
                                                                 }}
-                                                                style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: act === 'cancel' ? '#FEE2E2' : '#EFF6FF' }}
+                                                                style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: act === 'cancel' ? '#FEE2E2' : accents.primaryTint }}
                                                             >
-                                                                <Text style={{ fontSize: 10, fontWeight: '800', color: act === 'cancel' ? '#DC2626' : '#2563EB' }}>{act.toUpperCase()}</Text>
+                                                                <Text style={{ fontSize: 10, fontWeight: '800', color: act === 'cancel' ? '#DC2626' : accents.primary }}>{act.toUpperCase()}</Text>
                                                             </TouchableOpacity>
                                                         ))}
                                                     </View>
@@ -811,23 +814,23 @@ export default function MarketingScreen() {
                                             <View style={{ flex: 1 }}>
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                                                     <Text style={[styles.campName, { color: theme.text }]} numberOfLines={1}>{camp.name}</Text>
-                                                    <View style={[styles.statusBadge, { backgroundColor: camp.status === 'Completed' ? '#10B98118' : '#2563EB15' }]}>
-                                                        <Text style={[styles.statusText, { color: camp.status === 'Completed' ? '#059669' : '#2563EB' }]}>
+                                                    <View style={[styles.statusBadge, { backgroundColor: camp.status === 'Completed' ? '#10B98118' : accents.primaryTint }]}>
+                                                        <Text style={[styles.statusText, { color: camp.status === 'Completed' ? '#059669' : accents.primary }]}>
                                                             {camp.status?.toUpperCase()}
                                                         </Text>
                                                     </View>
                                                 </View>
                                                 <Text style={[styles.campMeta, { color: theme.textSecondary }]}>
-                                                    Sent: {camp.sent} • Del: {camp.delivered} • <Text style={{ color: '#2563EB', fontWeight: '700' }}>Read: {camp.read}</Text> • <Text style={{ color: '#EF4444', fontWeight: '700' }}>Unread: {unread}</Text>
+                                                    Sent: {camp.sent} • Del: {camp.delivered} • <Text style={{ color: accents.primary, fontWeight: '700' }}>Read: {camp.read}</Text> • <Text style={{ color: '#EF4444', fontWeight: '700' }}>Unread: {unread}</Text>
                                                 </Text>
                                             </View>
                                             <View style={styles.convBox}>
-                                                <Text style={[styles.convVal, { color: '#0B1E3D' }]}>{readRate}%</Text>
+                                                <Text style={[styles.convVal, { color: isDark ? theme.text : accents.heroBg }]}>{readRate}%</Text>
                                                 <Text style={[styles.convLabel, { color: theme.textSecondary }]}>READ RATE</Text>
                                             </View>
                                         </View>
                                         <View style={[styles.progressBarBg, { backgroundColor: theme.border }]}>
-                                            <View style={[styles.progressBar, { width: `${readRate}%`, backgroundColor: '#2563EB' }]} />
+                                            <View style={[styles.progressBar, { width: `${readRate}%`, backgroundColor: accents.primary }]} />
                                         </View>
                                     </TouchableOpacity>
                                 );
@@ -852,9 +855,9 @@ export default function MarketingScreen() {
                                     }}
                                 >
                                     {loadingMoreCampaigns ? (
-                                        <ActivityIndicator size="small" color="#2563EB" />
+                                        <ActivityIndicator size="small" color={accents.primary} />
                                     ) : (
-                                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#2563EB' }}>Load More Campaigns</Text>
+                                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: accents.primary }}>Load More Campaigns</Text>
                                     )}
                                 </TouchableOpacity>
                             )}
@@ -967,14 +970,14 @@ export default function MarketingScreen() {
                 >
                     <Pressable style={styles.modalOverlay} onPress={() => setShowForm(false)}>
                         <Pressable style={[styles.formSheet, { backgroundColor: theme.card }]}>
-                            <View style={[styles.sheetHeader, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.20)' : '#EFF6FF', borderBottomWidth: 1, borderBottomColor: '#2563EB30' }]}>
+                            <View style={[styles.sheetHeader, { backgroundColor: accents.primaryTint, borderBottomWidth: 1, borderBottomColor: accents.primary + '30' }]}>
                                 <View style={styles.sheetIndicatorRow}>
-                                    <View style={[styles.sheetIndicator, { backgroundColor: '#2563EB40' }]} />
+                                    <View style={[styles.sheetIndicator, { backgroundColor: accents.primary + '40' }]} />
                                     <TouchableOpacity
                                         onPress={() => setShowForm(false)}
-                                        style={[styles.closeBtn, { backgroundColor: '#2563EB20' }]}
+                                        style={[styles.closeBtn, { backgroundColor: accents.primary + '20' }]}
                                     >
-                                        <Ionicons name="close" size={20} color={isDark ? '#60A5FA' : '#2563EB'} />
+                                        <Ionicons name="close" size={20} color={accents.primary} />
                                     </TouchableOpacity>
                                 </View>
                                 <Text style={[styles.sheetTitle, { color: isDark ? '#FFFFFF' : '#0F172A' }]}>Campaign Engine v4.0</Text>
@@ -1274,7 +1277,7 @@ export default function MarketingScreen() {
                                 )}
 
                                 <TouchableOpacity
-                                    style={[styles.submitBtn, { backgroundColor: '#0B1E3D' }]}
+                                    style={[styles.submitBtn, { backgroundColor: accents.primary }]}
                                     onPress={handleLaunchCampaign}
                                     disabled={isSending}
                                 >
