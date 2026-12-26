@@ -33,6 +33,7 @@ import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 
 const RELATIONSHIP_COLORS_LIGHT: Record<string, string> = {
     'Developer': '#3B82F6',
@@ -595,30 +596,6 @@ export default function CompaniesScreen() {
                                 <Ionicons name="pricetags-outline" size={18} color="#E2E8F0" />
                             </TouchableOpacity>
                             <TouchableOpacity
-                                style={styles.heroIconBtn}
-                                onPress={() => setSortVisible(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Sort companies"
-                            >
-                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                style={[
-                                    styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
-                                ]}
-                                onPress={() => setShowFilterModal(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Filter companies"
-                            >
-                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                                {activeFilterCount > 0 && (
-                                    <View style={styles.filterBadge}>
-                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
-                                    </View>
-                                )}
-                            </TouchableOpacity>
-                            <TouchableOpacity
                                 style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-company")}
                                 accessibilityRole="button"
@@ -639,13 +616,23 @@ export default function CompaniesScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || filtering || revalidating || (loading && companies.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
                             </TouchableOpacity>
                         )}
+                        <HeroSearchActionControls
+                            onPressSort={() => setSortVisible(true)}
+                            onPressFilter={() => setShowFilterModal(true)}
+                            sortActive={sortConfig.label !== 'Newest First'}
+                            filterCount={activeFilterCount}
+                            accentColor={accents.primary}
+                            badgeTextColor={accents.heroBg}
+                            sortAccessibilityLabel="Sort companies"
+                            filterAccessibilityLabel="Filter companies"
+                        />
                     </View>
                 </SafeAreaView>
 
@@ -1152,9 +1139,9 @@ const styles = StyleSheet.create({
         flexDirection: "row", alignItems: "center",
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.15)',
-        paddingHorizontal: 12, height: 42, borderRadius: 12
+        paddingLeft: 12, paddingRight: 7, height: 42, borderRadius: 12
     },
-    searchInput: { flex: 1, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
+    searchInput: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
 
     tabsSurface: { borderBottomWidth: 1 },
     tabsScroll: { paddingHorizontal: 16, gap: 24 },

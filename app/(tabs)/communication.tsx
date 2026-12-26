@@ -26,6 +26,7 @@ import { safeApiCall, safeApiCallSingle } from '@/services/api.helpers';
 import * as Linking from 'expo-linking';
 import CallSyncService from '@/services/CallSyncService';
 import { ActionSheetHeader, ActionGridTile, actionSheetStyles } from '@/components/ActionSheetPrimitives';
+import HeroSearchActionControls from '@/components/common/HeroSearchActionControls';
 import CommunicationFilterModal from '@/components/filter/CommunicationFilterModal';
 import { ActiveFilterChipsBar } from '@/components/filter/EnterpriseFilterPrimitives';
 import {
@@ -508,27 +509,6 @@ export default function CommunicationHub() {
                         </View>
                         <View style={{ flexDirection: 'row', gap: 8 }}>
                             <TouchableOpacity
-                                onPress={() => setSortVisible(true)}
-                                style={styles.heroIconBtn}
-                                accessibilityRole="button"
-                                accessibilityLabel="Sort inbox"
-                            >
-                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                onPress={() => setFilterVisible(true)}
-                                style={[styles.heroIconBtn, activeCommFilterCount > 0 && { backgroundColor: accents.primary }]}
-                                accessibilityRole="button"
-                                accessibilityLabel="Filter inbox"
-                            >
-                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                                {activeCommFilterCount > 0 && (
-                                    <View style={styles.filterBadge}>
-                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeCommFilterCount}</Text>
-                                    </View>
-                                )}
-                            </TouchableOpacity>
-                            <TouchableOpacity
                                 onPress={() => fetchAll(true)}
                                 style={styles.heroIconBtn}
                                 accessibilityRole="button"
@@ -557,12 +537,22 @@ export default function CommunicationHub() {
                             placeholderTextColor="#94A3B8"
                             style={styles.searchInput}
                         />
-                        {searching && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
+                        {searching && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />}
                         {searchQ.length > 0 && (
                             <TouchableOpacity onPress={() => setSearchQ('')} accessibilityLabel="Clear search">
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
                             </TouchableOpacity>
                         )}
+                        <HeroSearchActionControls
+                            onPressSort={() => setSortVisible(true)}
+                            onPressFilter={() => setFilterVisible(true)}
+                            sortActive={sortOrder !== 'desc'}
+                            filterCount={activeCommFilterCount}
+                            accentColor={accents.primary}
+                            badgeTextColor={accents.heroBg}
+                            sortAccessibilityLabel="Sort inbox"
+                            filterAccessibilityLabel="Filter inbox"
+                        />
                     </View>
                 </SafeAreaView>
             </View>
@@ -1204,13 +1194,14 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderRadius: 12,
-        paddingHorizontal: 12,
-        height: 40,
-        gap: 8,
+        paddingLeft: 12,
+        paddingRight: 7,
+        height: 42,
+        gap: 6,
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.14)',
     },
-    searchInput: { flex: 1, fontSize: 13, fontWeight: '600', color: '#FFFFFF', padding: 0 },
+    searchInput: { flex: 1, minWidth: 0, fontSize: 13, fontWeight: '600', color: '#FFFFFF', padding: 0 },
 
     filterBar: {
         borderBottomWidth: 1,

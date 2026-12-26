@@ -29,6 +29,7 @@ import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/componen
 import { shareContent } from "@/utils/share";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -431,30 +432,6 @@ export default function ProjectsScreen() {
 
                         <View style={styles.headerRightBtns}>
                             <TouchableOpacity
-                                style={styles.heroIconBtn}
-                                onPress={() => setSortVisible(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Sort projects"
-                            >
-                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                style={[
-                                    styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
-                                ]}
-                                onPress={() => setShowFilterModal(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Filter projects"
-                            >
-                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                                {activeFilterCount > 0 && (
-                                    <View style={styles.filterBadge}>
-                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
-                                    </View>
-                                )}
-                            </TouchableOpacity>
-                            <TouchableOpacity
                                 style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-project")}
                                 accessibilityRole="button"
@@ -475,13 +452,23 @@ export default function ProjectsScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || filtering || revalidating || (loading && projects.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
                             </TouchableOpacity>
                         )}
+                        <HeroSearchActionControls
+                            onPressSort={() => setSortVisible(true)}
+                            onPressFilter={() => setShowFilterModal(true)}
+                            sortActive={sortConfig.label !== 'Newest First'}
+                            filterCount={activeFilterCount}
+                            accentColor={accents.primary}
+                            badgeTextColor={accents.heroBg}
+                            sortAccessibilityLabel="Sort projects"
+                            filterAccessibilityLabel="Filter projects"
+                        />
                     </View>
                 </SafeAreaView>
 
@@ -892,11 +879,13 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         borderColor: "rgba(255, 255, 255, 0.15)",
         borderRadius: 12,
-        paddingHorizontal: 12,
+        paddingLeft: 12,
+        paddingRight: 7,
         height: 42,
     },
     heroSearchInput: {
         flex: 1,
+        minWidth: 0,
         marginLeft: 9,
         fontSize: 14,
         color: "#FFFFFF",

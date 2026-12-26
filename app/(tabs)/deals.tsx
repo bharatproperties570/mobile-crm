@@ -10,6 +10,7 @@ import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable, GestureHandlerRootView } from 'react-native-gesture-handler';
 import DealsMapView from '@/components/DealsMapView';
+import HeroSearchActionControls from '@/components/common/HeroSearchActionControls';
 import { getDeals, type Deal, updateDeal } from "@/services/deals.service";
 import { getMatchingLeads } from "@/services/leads.service";
 import { safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
@@ -866,29 +867,6 @@ export default function DealsScreen() {
                         </View>
 
                         <TouchableOpacity
-                            onPress={() => setShowSortModal(true)}
-                            style={styles.heroIconBtn}
-                            accessibilityRole="button"
-                            accessibilityLabel="Sort deals"
-                        >
-                            <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                            onPress={() => setShowFilterModal(true)}
-                            style={[styles.heroIconBtn, filtersCount > 0 && { backgroundColor: accents.primary }]}
-                            accessibilityRole="button"
-                            accessibilityLabel="Filter deals"
-                        >
-                            <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                            {filtersCount > 0 && (
-                                <View style={styles.filterBadge}>
-                                    <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{filtersCount}</Text>
-                                </View>
-                            )}
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
                             style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                             onPress={() => router.push("/add-deal")}
                             accessibilityRole="button"
@@ -911,7 +889,7 @@ export default function DealsScreen() {
                         accessibilityLabel="Search deals"
                     />
                     {(searching || filtering || revalidating || (loading && deals.length > 0)) && (
-                        <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
+                        <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
                     )}
                     {search.length > 0 && (
                         <TouchableOpacity
@@ -923,6 +901,16 @@ export default function DealsScreen() {
                             <Ionicons name="close-circle" size={17} color="#94A3B8" />
                         </TouchableOpacity>
                     )}
+                    <HeroSearchActionControls
+                        onPressSort={() => setShowSortModal(true)}
+                        onPressFilter={() => setShowFilterModal(true)}
+                        sortActive={sortBy !== 'newest'}
+                        filterCount={filtersCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort deals"
+                        filterAccessibilityLabel="Filter deals"
+                    />
                 </View>
 
                 {pipelineStats.length > 0 && (
@@ -1958,9 +1946,9 @@ const styles = StyleSheet.create({
         flexDirection: "row", alignItems: "center",
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.15)',
-        paddingHorizontal: 12, height: 42, borderRadius: 12
+        paddingLeft: 12, paddingRight: 7, height: 42, borderRadius: 12
     },
-    commandInput: { flex: 1, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
+    commandInput: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
 
     list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110 },
 

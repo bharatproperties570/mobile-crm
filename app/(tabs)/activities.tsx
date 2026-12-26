@@ -19,6 +19,7 @@ import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPr
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 import ActivityFilterModal from "@/components/filter/ActivityFilterModal";
 import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
 import {
@@ -675,30 +676,6 @@ export default function ActivitiesScreen() {
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                             <TouchableOpacity
-                                onPress={() => setSortVisible(true)}
-                                style={styles.heroIconBtn}
-                                accessibilityRole="button"
-                                accessibilityLabel="Sort activities"
-                            >
-                                <Ionicons name="swap-vertical" size={18} color="#FFFFFF" />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                onPress={() => setFilterModalVisible(true)}
-                                style={[
-                                    styles.heroIconBtn,
-                                    filtersCount > 0 && { backgroundColor: accents.primary },
-                                ]}
-                                accessibilityRole="button"
-                                accessibilityLabel="Filter activities"
-                            >
-                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                                {filtersCount > 0 && (
-                                    <View style={styles.filterBadge}>
-                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{filtersCount}</Text>
-                                    </View>
-                                )}
-                            </TouchableOpacity>
-                            <TouchableOpacity
                                 onPress={() => router.push("/add-activity" as any)}
                                 style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 accessibilityRole="button"
@@ -779,6 +756,16 @@ export default function ActivitiesScreen() {
                                 <Ionicons name="close-circle" size={16} color="#94A3B8" />
                             </TouchableOpacity>
                         )}
+                        <HeroSearchActionControls
+                            onPressSort={() => setSortVisible(true)}
+                            onPressFilter={() => setFilterModalVisible(true)}
+                            sortActive={sortConfig.label !== DEFAULT_ACTIVITY_SORT.label}
+                            filterCount={filtersCount}
+                            accentColor={accents.primary}
+                            badgeTextColor={accents.heroBg}
+                            sortAccessibilityLabel="Sort activities"
+                            filterAccessibilityLabel="Filter activities"
+                        />
                     </View>
                 </SafeAreaView>
             </View>
@@ -1027,13 +1014,14 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderRadius: 12,
-        paddingHorizontal: 12,
-        height: 40,
-        gap: 8,
+        paddingLeft: 12,
+        paddingRight: 7,
+        height: 42,
+        gap: 6,
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.14)',
     },
-    searchInput: { flex: 1, fontSize: 13, fontWeight: '600', color: '#FFFFFF', padding: 0 },
+    searchInput: { flex: 1, minWidth: 0, fontSize: 13, fontWeight: '600', color: '#FFFFFF', padding: 0 },
 
     filterBar: { borderBottomWidth: 1, paddingTop: 10 },
     filterScroll: { paddingHorizontal: 14, gap: 8, paddingBottom: 10 },

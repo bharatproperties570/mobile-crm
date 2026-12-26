@@ -16,6 +16,7 @@ import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
 import { seedDetailEntity } from "@/utils/detailCache";
@@ -856,30 +857,6 @@ export default function InventoryScreen() {
                                 </TouchableOpacity>
                             </View>
                             <TouchableOpacity
-                                onPress={() => setSortVisible(true)}
-                                style={styles.heroIconBtn}
-                                accessibilityRole="button"
-                                accessibilityLabel="Sort inventory"
-                            >
-                                <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                style={[
-                                    styles.heroIconBtn,
-                                    filtersCount > 0 && { backgroundColor: accents.primary },
-                                ]}
-                                onPress={() => setShowFilterModal(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Filter inventory"
-                            >
-                                <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                                {filtersCount > 0 && (
-                                    <View style={styles.filterBadge}>
-                                        <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{filtersCount}</Text>
-                                    </View>
-                                )}
-                            </TouchableOpacity>
-                            <TouchableOpacity
                                 style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-inventory")}
                                 accessibilityRole="button"
@@ -901,13 +878,23 @@ export default function InventoryScreen() {
                             onChangeText={setSearch}
                         />
                         {(searching || filtering || revalidating || (loading && inventory.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 6 }} />
+                            <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 4 }} />
                         )}
                         {search.length > 0 && (
                             <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                 <Ionicons name="close-circle" size={17} color="#94A3B8" />
                             </TouchableOpacity>
                         )}
+                        <HeroSearchActionControls
+                            onPressSort={() => setSortVisible(true)}
+                            onPressFilter={() => setShowFilterModal(true)}
+                            sortActive={sortConfig.label !== DEFAULT_INVENTORY_SORT.label}
+                            filterCount={filtersCount}
+                            accentColor={accents.primary}
+                            badgeTextColor={accents.heroBg}
+                            sortAccessibilityLabel="Sort inventory"
+                            filterAccessibilityLabel="Filter inventory"
+                        />
                     </View>
 
                     {/* Active / Inactive Arrow Flow Metrics inside Navy Hero */}
@@ -1427,9 +1414,9 @@ const styles = StyleSheet.create({
         flexDirection: "row", alignItems: "center",
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.15)',
-        paddingHorizontal: 12, height: 42, borderRadius: 12, marginBottom: 10
+        paddingLeft: 12, paddingRight: 7, height: 42, borderRadius: 12, marginBottom: 10
     },
-    commandInput: { flex: 1, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
+    commandInput: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
     filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
     filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 

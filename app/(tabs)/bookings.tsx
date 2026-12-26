@@ -15,6 +15,7 @@ import { closeBooking, getBookings } from "@/services/bookings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 import * as Print from "expo-print";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
@@ -535,35 +536,6 @@ export default function BookingsScreen() {
                             </View>
                             <Text style={styles.subtitle}>Bookings, Collections & Ledger</Text>
                         </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                            <TouchableOpacity
-                                style={[
-                                    styles.heroIconBtn,
-                                    isCustomSort && { backgroundColor: accents.primary },
-                                ]}
-                                onPress={() => setSortModalVisible(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Sort bookings"
-                            >
-                                <Ionicons name="swap-vertical" size={18} color="#FFFFFF" />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                style={[
-                                    styles.heroIconBtn,
-                                    activeFilterCount > 0 && { backgroundColor: accents.primary },
-                                ]}
-                                onPress={() => setFilterModalVisible(true)}
-                                accessibilityRole="button"
-                                accessibilityLabel="Open booking filters"
-                            >
-                                <Ionicons name="options-outline" size={19} color="#FFFFFF" />
-                                {activeFilterCount > 0 && (
-                                    <View style={[styles.filterBadgeDot, { borderColor: accents.heroBg }]}>
-                                        <Text style={[styles.filterBadgeDotText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
-                                    </View>
-                                )}
-                            </TouchableOpacity>
-                        </View>
                     </View>
 
                     {viewState === 'Deals' && (
@@ -577,13 +549,23 @@ export default function BookingsScreen() {
                                 onChangeText={setSearch}
                             />
                             {(searching || filtering || revalidating || (loading && bookings.length > 0)) && (
-                                <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
+                                <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
                             )}
                             {search.length > 0 && (
                                 <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
                                     <Ionicons name="close-circle" size={16} color="#94A3B8" />
                                 </TouchableOpacity>
                             )}
+                            <HeroSearchActionControls
+                                onPressSort={() => setSortModalVisible(true)}
+                                onPressFilter={() => setFilterModalVisible(true)}
+                                sortActive={isCustomSort}
+                                filterCount={activeFilterCount}
+                                accentColor={accents.primary}
+                                badgeTextColor={accents.heroBg}
+                                sortAccessibilityLabel="Sort bookings"
+                                filterAccessibilityLabel="Open booking filters"
+                            />
                         </View>
                     )}
                 </SafeAreaView>
@@ -1116,13 +1098,14 @@ const styles = StyleSheet.create({
         alignItems: "center",
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderRadius: 12,
-        paddingHorizontal: 12,
-        height: 40,
-        gap: 8,
+        paddingLeft: 12,
+        paddingRight: 7,
+        height: 42,
+        gap: 6,
         borderWidth: 1,
         borderColor: 'rgba(255, 255, 255, 0.14)',
     },
-    searchInput: { flex: 1, fontSize: 13, fontWeight: "600", color: '#FFFFFF', padding: 0 },
+    searchInput: { flex: 1, minWidth: 0, fontSize: 13, fontWeight: "600", color: '#FFFFFF', padding: 0 },
 
     segmentedContainer: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 12 },
     segmentTab: { flex: 1, paddingVertical: 12, alignItems: 'center', borderBottomWidth: 2.5, borderBottomColor: 'transparent' },

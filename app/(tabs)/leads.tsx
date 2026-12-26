@@ -21,6 +21,7 @@ import { useProjects } from "@/context/ProjectContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 import { extractList, extractTotal, safeApiCall } from "@/services/api.helpers";
 import { seedDetailEntity } from "@/utils/detailCache";
 import api from "@/services/api";
@@ -1156,27 +1157,6 @@ export default function LeadsScreen() {
 
                     <View style={styles.headerRightBtns}>
                         <TouchableOpacity
-                            onPress={() => setSortVisible(true)}
-                            style={styles.heroIconBtn}
-                            accessibilityRole="button"
-                            accessibilityLabel="Sort leads"
-                        >
-                            <Ionicons name="swap-vertical" size={18} color="#E2E8F0" />
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                            onPress={() => setFilterVisible(true)}
-                            style={[styles.heroIconBtn, activeFilterCount > 0 && { backgroundColor: accents.primary }]}
-                            accessibilityRole="button"
-                            accessibilityLabel="Filter leads"
-                        >
-                            <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
-                            {activeFilterCount > 0 && (
-                                <View style={styles.filterBadge}>
-                                    <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
-                                </View>
-                            )}
-                        </TouchableOpacity>
-                        <TouchableOpacity
                             onPress={() => router.push("/add-lead")}
                             style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                             accessibilityRole="button"
@@ -1197,13 +1177,23 @@ export default function LeadsScreen() {
                         onChangeText={setSearch}
                     />
                     {(searching || filtering || revalidating || (loading && leads.length > 0)) && (
-                        <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 6 }} />
+                        <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 4 }} />
                     )}
                     {search.length > 0 && (
                         <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                             <Ionicons name="close-circle" size={17} color="#94A3B8" />
                         </TouchableOpacity>
                     )}
+                    <HeroSearchActionControls
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setFilterVisible(true)}
+                        sortActive={sortConfig.label !== 'Newest First'}
+                        filterCount={activeFilterCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort leads"
+                        filterAccessibilityLabel="Filter leads"
+                    />
                 </View>
 
                 {renderTabs()}
@@ -1675,9 +1665,9 @@ const styles = StyleSheet.create({
         height: 42, borderRadius: 12, borderWidth: 1,
         backgroundColor: 'rgba(255, 255, 255, 0.09)',
         borderColor: 'rgba(255, 255, 255, 0.15)',
-        flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12
+        flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 7
     },
-    searchInput: { flex: 1, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: '500' },
+    searchInput: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: '500' },
     filterNavyHeader: {
         backgroundColor: '#0B1E3D',
         flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
