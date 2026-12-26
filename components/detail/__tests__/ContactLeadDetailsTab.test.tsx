@@ -184,6 +184,8 @@ describe('ContactLeadDetailsTab (Web CRM parity & zero-duplication)', () => {
     expect(getAllByText('Assigned To')).toHaveLength(1);
     expect(queryByText('Owner')).toBeNull(); // identical to Assigned To -> deduplicated
     expect(queryByText('Alternate Channels & Social')).toBeNull(); // only 1 primary phone/email & no social -> skipped cleanly
+    expect(getByText("Father's Name")).toBeTruthy();
+    expect(getAllByText('—').length).toBeGreaterThanOrEqual(1);
     expect(getByText('Consistently active contact.')).toBeTruthy();
     expect(getByText('₹45,000')).toBeTruthy();
   });

@@ -253,8 +253,25 @@ export const ContactLeadDetailsTab = React.memo(function ContactLeadDetailsTab({
     const hasSecondaryComm =
         extraPhones.length > 0 || extraEmails.length > 0 || socialLinks.length > 0;
 
-    // 3. Family & Personal Profile (Single unified card — zero duplicate Gender/DOB)
-    const fatherName = String(profile?.fatherName || record.fatherName || "").trim();
+    // 3. Family & Personal Profile (Single unified card — zero duplicate Gender/DOB, matches Web CRM Family Connect)
+    const rawFather =
+        profile?.fatherName ||
+        profile?.father_name ||
+        profile?.relationName ||
+        record.fatherName ||
+        record.father_name ||
+        record.relationName ||
+        profile?.customFields?.fatherName ||
+        record.customFields?.fatherName ||
+        "";
+    const cleanedFather = String(rawFather).trim();
+    const fatherName =
+        !cleanedFather ||
+        cleanedFather === "null" ||
+        cleanedFather === "undefined" ||
+        /^[-—\s]+$/.test(cleanedFather)
+            ? ""
+            : cleanedFather;
     const gender = resolveClean(
         profile?.gender || record.gender,
         "Gender",
@@ -274,9 +291,6 @@ export const ContactLeadDetailsTab = React.memo(function ContactLeadDetailsTab({
         profile?.anniversaryDate || record.anniversaryDate
     );
     const nriLabel = recordType === "lead" && record.nri ? "Yes (NRI)" : "";
-    const hasPersonalDetails = Boolean(
-        fatherName || gender || birthDate || maritalStatus || anniversaryDate || nriLabel
-    );
 
     // 4. Location Portfolio (Permanent + Correspondence)
     const permanentAddress =
@@ -344,7 +358,59 @@ export const ContactLeadDetailsTab = React.memo(function ContactLeadDetailsTab({
                 </View>
             ) : null}
 
-            {/* 1. Acquisition, Assignment & Attribution */}
+            {/* 1. Family & Personal Profile (Always shown at top like Web CRM Family Connect so Father's Name is never hidden) */}
+            <DetailCard>
+                <DetailSectionHeader
+                    title="Family & Personal Profile"
+                    icon="heart-outline"
+                    color="#EC4899"
+                />
+                <DetailInfoRow
+                    label="Father's Name"
+                    value={fatherName}
+                    icon="people-outline"
+                    iconColor="#0891B2"
+                    showEmpty
+                />
+                <DetailInfoRow
+                    label="Gender"
+                    value={gender}
+                    icon="transgender-outline"
+                    iconColor="#EC4899"
+                    showEmpty
+                />
+                <DetailInfoRow
+                    label="Marital Status"
+                    value={maritalStatus}
+                    icon="heart-outline"
+                    iconColor="#EC4899"
+                    showEmpty
+                />
+                <DetailInfoRow
+                    label="Date of Birth"
+                    value={birthDate}
+                    icon="calendar-outline"
+                    iconColor="#3B82F6"
+                    showEmpty
+                />
+                <DetailInfoRow
+                    label="Anniversary Date"
+                    value={anniversaryDate}
+                    icon="heart-circle-outline"
+                    iconColor="#EC4899"
+                    showEmpty
+                />
+                {nriLabel ? (
+                    <DetailInfoRow
+                        label="Residency"
+                        value={nriLabel}
+                        icon="airplane-outline"
+                        iconColor="#6366F1"
+                    />
+                ) : null}
+            </DetailCard>
+
+            {/* 2. Acquisition, Assignment & Attribution */}
             <DetailCard>
                 <DetailSectionHeader
                     title="Acquisition & Assignment"
@@ -642,65 +708,6 @@ export const ContactLeadDetailsTab = React.memo(function ContactLeadDetailsTab({
                             </View>
                         </View>
                     )}
-                </DetailCard>
-            )}
-
-            {/* 3. Family & Personal Profile */}
-            {hasPersonalDetails && (
-                <DetailCard>
-                    <DetailSectionHeader
-                        title="Family & Personal Profile"
-                        icon="heart-outline"
-                        color="#EC4899"
-                    />
-                    {fatherName ? (
-                        <DetailInfoRow
-                            label="Father's Name"
-                            value={fatherName}
-                            icon="people-outline"
-                            iconColor="#0891B2"
-                        />
-                    ) : null}
-                    {gender ? (
-                        <DetailInfoRow
-                            label="Gender"
-                            value={gender}
-                            icon="transgender-outline"
-                            iconColor="#EC4899"
-                        />
-                    ) : null}
-                    {maritalStatus ? (
-                        <DetailInfoRow
-                            label="Marital Status"
-                            value={maritalStatus}
-                            icon="heart-outline"
-                            iconColor="#EC4899"
-                        />
-                    ) : null}
-                    {birthDate ? (
-                        <DetailInfoRow
-                            label="Date of Birth"
-                            value={birthDate}
-                            icon="calendar-outline"
-                            iconColor="#3B82F6"
-                        />
-                    ) : null}
-                    {anniversaryDate ? (
-                        <DetailInfoRow
-                            label="Anniversary Date"
-                            value={anniversaryDate}
-                            icon="heart-circle-outline"
-                            iconColor="#EC4899"
-                        />
-                    ) : null}
-                    {nriLabel ? (
-                        <DetailInfoRow
-                            label="Residency"
-                            value={nriLabel}
-                            icon="airplane-outline"
-                            iconColor="#6366F1"
-                        />
-                    ) : null}
                 </DetailCard>
             )}
 

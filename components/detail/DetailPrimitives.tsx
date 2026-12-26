@@ -48,6 +48,7 @@ export interface DetailInfoRowProps {
     accent?: boolean;
     icon?: keyof typeof Ionicons.glyphMap;
     iconColor?: string;
+    showEmpty?: boolean;
 }
 
 function normalizeDetailValue(val: unknown): string {
@@ -76,12 +77,14 @@ export function DetailInfoRow({
     accent,
     icon,
     iconColor,
+    showEmpty = false,
 }: DetailInfoRowProps) {
     const themeCtx = useTheme();
     const { theme, isDarkMode } = themeCtx;
     const isDark = Boolean(isDarkMode);
     const displayValue = normalizeDetailValue(value).trim();
-    if (!displayValue || displayValue === "—") return null;
+    const isEmpty = !displayValue || displayValue === "—";
+    if (isEmpty && !showEmpty) return null;
     const accentColor = resolveThemeAccents(themeCtx).primaryTint;
     const tint = iconColor || (accent ? accentColor : "#64748B");
     return (
@@ -99,8 +102,14 @@ export function DetailInfoRow({
                 )}
                 <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>{label}</Text>
             </View>
-            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: accentColor }]}>
-                {displayValue}
+            <Text
+                style={[
+                    styles.infoValue,
+                    { color: isEmpty ? theme.textSecondary : theme.text },
+                    !isEmpty && accent && { color: accentColor },
+                ]}
+            >
+                {isEmpty ? "—" : displayValue}
             </Text>
         </View>
     );
