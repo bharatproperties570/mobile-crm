@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import { useLookup } from '@/context/LookupContext';
+import { FilterChipGroup } from '@/components/filter/EnterpriseFilterPrimitives';
 import { getInventoryBlocks } from '@/services/inventory.service';
 import {
     ACTIVITY_HEALTH_OPTIONS,
@@ -124,9 +125,6 @@ export default function InventoryFilterModal({
     const [customPresets, setCustomPresets] = useState<InventorySavedPreset[]>([]);
     const [showSaveViewInput, setShowSaveViewInput] = useState(false);
     const [newViewName, setNewViewName] = useState('');
-    const [projectSearch, setProjectSearch] = useState('');
-    const [rmSearch, setRmSearch] = useState('');
-    const [sizeTypeSearch, setSizeTypeSearch] = useState('');
     const [availableBlocks, setAvailableBlocks] = useState<string[]>([]);
     const [loadingBlocks, setLoadingBlocks] = useState(false);
 
@@ -251,17 +249,12 @@ export default function InventoryFilterModal({
             });
         }
 
-        const all = mergeUniqueStrings(unitTypeVals, cfgSizes, filteredLookups);
-        const q = sizeTypeSearch.trim().toLowerCase();
-        return q ? all.filter((s) => s.toLowerCase().includes(q)) : all;
-    }, [safeGetLookupsByType, propertyConfig, draft.category, draft.subCategory, sizeTypeSearch]);
+        return mergeUniqueStrings(unitTypeVals, cfgSizes, filteredLookups);
+    }, [safeGetLookupsByType, propertyConfig, draft.category, draft.subCategory]);
 
     const projectOptions = useMemo(() => {
-        const all = mergeUniqueStrings(projects);
-        const q = projectSearch.trim().toLowerCase();
-        if (q) return all.filter((p) => p.toLowerCase().includes(q));
-        return all.slice(0, 40);
-    }, [projects, projectSearch]);
+        return mergeUniqueStrings(projects);
+    }, [projects]);
 
     const directionOptions = useMemo(
         () => mergeUniqueStrings(masterFields?.directions, safeGetLookupsByType('Direction')),
@@ -300,7 +293,7 @@ export default function InventoryFilterModal({
     }, [masterFields]);
 
     const rmOptions = useMemo(() => {
-        const base = [
+        return [
             { value: 'unassigned', label: 'Unassigned Only' },
             ...(users || [])
                 .map((u) => ({
@@ -309,9 +302,7 @@ export default function InventoryFilterModal({
                 }))
                 .filter((u) => Boolean(u.value)),
         ];
-        const q = rmSearch.trim().toLowerCase();
-        return q ? base.filter((u) => u.label.toLowerCase().includes(q)) : base;
-    }, [users, rmSearch]);
+    }, [users]);
 
     const teamOptions = useMemo(() => {
         return (teams || [])
@@ -471,7 +462,7 @@ export default function InventoryFilterModal({
                                 </View>
                             )}
 
-                            <View style={[styles.chipRow, { marginTop: 10 }]}>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7, marginTop: 10, paddingRight: 6 }}>
                                 {allPresets.map((preset) => (
                                     <View key={preset.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                                         {renderPill(
@@ -492,7 +483,7 @@ export default function InventoryFilterModal({
                                         )}
                                     </View>
                                 ))}
-                            </View>
+                            </ScrollView>
                         </View>
 
                         {/* 1. Inventory Status */}
@@ -510,152 +501,115 @@ export default function InventoryFilterModal({
                                     </Text>
                                 </TouchableOpacity>
                             </View>
-                            <View style={[styles.chipRow, { marginTop: 10 }]}>
-                                {INVENTORY_STATUS_OPTIONS.map((status) => {
-                                    const selectedArr = draft.status || [];
-                                    const isExplicit = selectedArr.some((s) => s.toLowerCase() === status.toLowerCase());
-                                    const isGroupSynced = selectedArr.length === 0 && (
-                                        (draftStatusCategory === 'Active' && status === 'Active') ||
-                                        (draftStatusCategory === 'InActive' && status === 'Inactive')
-                                    );
-                                    return renderPill(
-                                        status,
-                                        status,
-                                        isExplicit || isGroupSynced,
-                                        () => {
-                                            if (isGroupSynced) {
-                                                setDraftStatusCategory('');
-                                                return;
-                                            }
-                                            setDraft((prev) => ({
-                                                ...prev,
-                                                status: toggleArrayValue(prev.status, status),
-                                            }));
-                                        },
-                                        status === 'Sold Out' || status === 'Inactive' ? '#EF4444' : '#16A34A'
-                                    );
-                                })}
+                            <View style={{ marginTop: 10 }}>
+                                <FilterChipGroup
+                                    options={INVENTORY_STATUS_OPTIONS.map((status) => ({
+                                        value: status,
+                                        label: status,
+                                        toneColor: status === 'Sold Out' || status === 'Inactive' ? '#EF4444' : '#16A34A',
+                                    }))}
+                                    selected={
+                                        (draft.status || []).length > 0
+                                            ? (draft.status || [])
+                                            : draftStatusCategory === 'Active'
+                                              ? ['Active']
+                                              : draftStatusCategory === 'InActive'
+                                                ? ['Inactive']
+                                                : []
+                                    }
+                                    multi
+                                    onChange={(next: string[]) => {
+                                        setDraftStatusCategory('');
+                                        setDraft((prev) => ({ ...prev, status: next }));
+                                    }}
+                                />
                             </View>
                         </View>
 
                         {/* 2. Deal Intent & Pipeline Link */}
-                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionTitle, { color: mutedText }]}>DEAL INTENT & PIPELINE LINK</Text>
-                            <View style={styles.chipRow}>
-                                {INTENT_OPTIONS.map((opt) =>
-                                    renderPill(
-                                        opt.val,
-                                        opt.label,
-                                        (draft.intent || []).includes(opt.val),
-                                        () => setDraft((prev) => ({ ...prev, intent: toggleArrayValue(prev.intent, opt.val) }))
-                                    )
-                                )}
-                            </View>
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Pipeline Link</Text>
-                            <View style={styles.chipRow}>
-                                {DEAL_LINK_OPTIONS.map((opt) =>
-                                    renderPill(
-                                        opt.label,
-                                        opt.label,
-                                        (draft.dealLink || '') === opt.val,
-                                        () => setDraft((prev) => ({ ...prev, dealLink: opt.val })),
-                                        '#6366F1'
-                                    )
-                                )}
-                            </View>
+                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder, gap: 12 }]}>
+                            <Text style={[styles.sectionTitle, { color: mutedText, marginBottom: 0 }]}>DEAL INTENT & PIPELINE LINK</Text>
+                            <FilterChipGroup
+                                options={INTENT_OPTIONS.map((opt) => ({ value: opt.val, label: opt.label }))}
+                                selected={draft.intent || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, intent: next }))}
+                            />
+                            <FilterChipGroup
+                                label="Pipeline Link"
+                                options={DEAL_LINK_OPTIONS.map((opt) => ({ value: opt.val, label: opt.label, toneColor: '#6366F1' }))}
+                                selected={draft.dealLink || ''}
+                                multi={false}
+                                onChange={(val: string) => setDraft((prev) => ({ ...prev, dealLink: val as '' | 'with_deal' | 'without_deal' }))}
+                            />
                         </View>
 
                         {/* 3. Owner & Stakeholder Readiness */}
                         <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <Text style={[styles.sectionTitle, { color: mutedText }]}>OWNER & STAKEHOLDER READINESS</Text>
-                            <View style={styles.chipRow}>
-                                {OWNER_STATUS_OPTIONS.map((opt) =>
-                                    renderPill(
-                                        opt.val,
-                                        opt.label,
-                                        (draft.ownerStatus || []).includes(opt.val),
-                                        () => setDraft((prev) => ({ ...prev, ownerStatus: toggleArrayValue(prev.ownerStatus, opt.val) })),
-                                        '#D97706'
-                                    )
-                                )}
-                            </View>
+                            <FilterChipGroup
+                                options={OWNER_STATUS_OPTIONS.map((opt) => ({ value: opt.val, label: opt.label, toneColor: '#D97706' }))}
+                                selected={draft.ownerStatus || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, ownerStatus: next }))}
+                            />
                         </View>
 
                         {/* 4. Property Specifications & Size */}
-                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionTitle, { color: mutedText }]}>PROPERTY SPECIFICATIONS & SIZE</Text>
+                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder, gap: 12 }]}>
+                            <Text style={[styles.sectionTitle, { color: mutedText, marginBottom: 0 }]}>PROPERTY SPECIFICATIONS & SIZE</Text>
 
                             {categoryOptions.length > 0 && (
-                                <>
-                                    <Text style={[styles.subLabel, { color: mutedText }]}>Category</Text>
-                                    <View style={styles.chipRow}>
-                                        {categoryOptions.map((cat) =>
-                                            renderPill(
-                                                `cat-${cat}`,
-                                                cat,
-                                                (draft.category || []).includes(cat),
-                                                () => setDraft((prev) => ({
-                                                    ...prev,
-                                                    category: toggleArrayValue(prev.category, cat),
-                                                    subCategory: [],
-                                                    sizeType: [],
-                                                }))
-                                            )
-                                        )}
-                                    </View>
-                                </>
+                                <FilterChipGroup
+                                    label="Category"
+                                    options={categoryOptions.map((cat) => ({ value: cat, label: cat }))}
+                                    selected={draft.category || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({
+                                        ...prev,
+                                        category: next,
+                                        subCategory: [],
+                                        sizeType: [],
+                                    }))}
+                                />
                             )}
 
                             {subCategoryOptions.length > 0 && (
-                                <>
-                                    <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Sub Category</Text>
-                                    <View style={styles.chipRow}>
-                                        {subCategoryOptions.map((sub) =>
-                                            renderPill(
-                                                `sub-${sub}`,
-                                                sub,
-                                                (draft.subCategory || []).includes(sub),
-                                                () => setDraft((prev) => ({
-                                                    ...prev,
-                                                    subCategory: toggleArrayValue(prev.subCategory, sub),
-                                                    sizeType: [],
-                                                }))
-                                            )
-                                        )}
-                                    </View>
-                                </>
+                                <FilterChipGroup
+                                    label="Sub Category"
+                                    placeholder="Search sub-category..."
+                                    options={subCategoryOptions.map((sub) => ({ value: sub, label: sub }))}
+                                    selected={draft.subCategory || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({
+                                        ...prev,
+                                        subCategory: next,
+                                        sizeType: [],
+                                    }))}
+                                />
                             )}
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Unit Type</Text>
-                            <View style={styles.chipRow}>
-                                {unitTypeOptions.map((ut) =>
-                                    renderPill(
-                                        `ut-${ut}`,
-                                        ut,
-                                        (draft.unitType || []).includes(ut),
-                                        () => setDraft((prev) => ({ ...prev, unitType: toggleArrayValue(prev.unitType, ut) }))
-                                    )
-                                )}
-                            </View>
+                            <FilterChipGroup
+                                label="Unit Type"
+                                options={unitTypeOptions.map((ut) => ({ value: ut, label: ut }))}
+                                selected={draft.unitType || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, unitType: next }))}
+                            />
 
                             {builtupOptions.length > 0 && (
-                                <>
-                                    <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Built-up Type</Text>
-                                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                                        {builtupOptions.slice(0, 30).map((bt) =>
-                                            renderPill(
-                                                `bt-${bt}`,
-                                                bt,
-                                                (draft.builtupType || []).includes(bt),
-                                                () => setDraft((prev) => ({ ...prev, builtupType: toggleArrayValue(prev.builtupType, bt) }))
-                                            )
-                                        )}
-                                    </ScrollView>
-                                </>
+                                <FilterChipGroup
+                                    label="Built-up Type"
+                                    placeholder="Search built-up type..."
+                                    options={builtupOptions.map((bt) => ({ value: bt, label: bt }))}
+                                    selected={draft.builtupType || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({ ...prev, builtupType: next }))}
+                                />
                             )}
 
                             {/* Size Mode Toggle: Type vs Min/Max */}
-                            <View style={[styles.sectionHeaderRow, { marginTop: 14 }]}>
+                            <View style={[styles.sectionHeaderRow, { marginTop: 2 }]}>
                                 <Text style={[styles.subLabel, { color: mutedText, marginBottom: 0 }]}>Size</Text>
                                 <View style={[styles.toggleGroup, { backgroundColor: subBoxBg }]}>
                                     <TouchableOpacity
@@ -674,43 +628,28 @@ export default function InventoryFilterModal({
                             </View>
 
                             {sizeMode === 'type' ? (
-                                <View style={{ marginTop: 8 }}>
-                                    <TextInput
-                                        style={[styles.input, { backgroundColor: inputBg, color: primaryText, borderColor: cardBorder, marginBottom: 8 }]}
-                                        placeholder="Search size type (e.g. 10 Marla, 1 Kanal)..."
-                                        placeholderTextColor={mutedText}
-                                        value={sizeTypeSearch}
-                                        onChangeText={setSizeTypeSearch}
-                                    />
-                                    <View style={styles.chipRow}>
-                                        {sizeTypeOptions.slice(0, 24).map((st) =>
-                                            renderPill(
-                                                `st-${st}`,
-                                                st,
-                                                (draft.sizeType || []).includes(st),
-                                                () => setDraft((prev) => ({
-                                                    ...prev,
-                                                    sizeType: toggleArrayValue(prev.sizeType, st),
-                                                    minSize: undefined,
-                                                    maxSize: undefined,
-                                                    sizeUnit: undefined,
-                                                }))
-                                            )
-                                        )}
-                                    </View>
-                                </View>
+                                <FilterChipGroup
+                                    placeholder="Search size type (e.g. 10 Marla, 1 Kanal)..."
+                                    options={sizeTypeOptions.map((st) => ({ value: st, label: st }))}
+                                    selected={draft.sizeType || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({
+                                        ...prev,
+                                        sizeType: next,
+                                        minSize: undefined,
+                                        maxSize: undefined,
+                                        sizeUnit: undefined,
+                                    }))}
+                                />
                             ) : (
-                                <View style={{ marginTop: 8 }}>
-                                    <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-                                        {AREA_UNITS.map((u) =>
-                                            renderPill(
-                                                `unit-${u}`,
-                                                u,
-                                                selectedSizeUnit === u,
-                                                () => setSelectedSizeUnit(u),
-                                                '#2563EB'
-                                            )
-                                        )}
+                                <View style={{ marginTop: 2 }}>
+                                    <View style={{ marginBottom: 8 }}>
+                                        <FilterChipGroup
+                                            options={AREA_UNITS.map((u) => ({ value: u, label: u }))}
+                                            selected={selectedSizeUnit}
+                                            multi={false}
+                                            onChange={(u: string) => { if (u) setSelectedSizeUnit(u); }}
+                                        />
                                     </View>
                                     <View style={styles.row2}>
                                         <TextInput
@@ -736,8 +675,8 @@ export default function InventoryFilterModal({
                         </View>
 
                         {/* 5. Location, Radius, Projects & Block */}
-                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionTitle, { color: mutedText }]}>LOCATION, RADIUS & PROJECTS</Text>
+                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder, gap: 12 }]}>
+                            <Text style={[styles.sectionTitle, { color: mutedText, marginBottom: 0 }]}>LOCATION, RADIUS & PROJECTS</Text>
                             <TextInput
                                 style={[styles.input, { backgroundColor: inputBg, color: primaryText, borderColor: cardBorder }]}
                                 placeholder="Sector, City or Address..."
@@ -745,115 +684,80 @@ export default function InventoryFilterModal({
                                 value={draft.location || ''}
                                 onChangeText={(v) => setDraft((prev) => ({ ...prev, location: v }))}
                             />
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 10 }]}>Radius</Text>
-                            <View style={styles.chipRow}>
-                                {RANGE_OPTIONS.map((r) =>
-                                    renderPill(
-                                        `range-${r}`,
-                                        r,
-                                        (draft.range || 'Exact') === r,
-                                        () => setDraft((prev) => ({ ...prev, range: r }))
-                                    )
-                                )}
-                            </View>
-
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Projects</Text>
-                            <TextInput
-                                style={[styles.input, { backgroundColor: inputBg, color: primaryText, borderColor: cardBorder, marginBottom: 8 }]}
-                                placeholder="Filter projects by name..."
-                                placeholderTextColor={mutedText}
-                                value={projectSearch}
-                                onChangeText={setProjectSearch}
+                            <FilterChipGroup
+                                label="Radius"
+                                options={RANGE_OPTIONS.map((r) => ({ value: r, label: r }))}
+                                selected={draft.range || 'Exact'}
+                                multi={false}
+                                onChange={(r: string) => setDraft((prev) => ({ ...prev, range: r || 'Exact' }))}
                             />
-                            <View style={styles.chipRow}>
-                                {projectOptions.map((proj) =>
-                                    renderPill(
-                                        `proj-${proj}`,
-                                        proj,
-                                        (draft.project || []).includes(proj),
-                                        () => setDraft((prev) => ({
-                                            ...prev,
-                                            project: toggleArrayValue(prev.project, proj),
-                                            block: [],
-                                        }))
-                                    )
-                                )}
-                            </View>
 
-                            <View style={[styles.sectionHeaderRow, { marginTop: 12 }]}>
+                            <FilterChipGroup
+                                label="Projects"
+                                placeholder="Filter projects by name..."
+                                options={projectOptions.map((proj) => ({ value: proj, label: proj }))}
+                                selected={draft.project || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({
+                                    ...prev,
+                                    project: next,
+                                    block: [],
+                                }))}
+                            />
+
+                            <View style={styles.sectionHeaderRow}>
                                 <Text style={[styles.subLabel, { color: mutedText, marginBottom: 0 }]}>Block / Phase</Text>
                                 {loadingBlocks && <ActivityIndicator size="small" color={accentBlue} />}
                             </View>
                             {!selectedProjectsKey ? (
-                                <Text style={{ color: mutedText, fontSize: 12, fontStyle: 'italic', marginTop: 4 }}>
+                                <Text style={{ color: mutedText, fontSize: 12, fontStyle: 'italic' }}>
                                     Select project(s) above to load blocks
                                 </Text>
                             ) : availableBlocks.length === 0 && !loadingBlocks ? (
-                                <Text style={{ color: mutedText, fontSize: 12, fontStyle: 'italic', marginTop: 4 }}>
+                                <Text style={{ color: mutedText, fontSize: 12, fontStyle: 'italic' }}>
                                     No blocks found for selected project(s)
                                 </Text>
                             ) : (
-                                <View style={[styles.chipRow, { marginTop: 6 }]}>
-                                    {availableBlocks.map((b) =>
-                                        renderPill(
-                                            `blk-${b}`,
-                                            b,
-                                            (draft.block || []).includes(b),
-                                            () => setDraft((prev) => ({ ...prev, block: toggleArrayValue(prev.block, b) }))
-                                        )
-                                    )}
-                                </View>
+                                <FilterChipGroup
+                                    placeholder="Search block / phase..."
+                                    options={availableBlocks.map((b) => ({ value: b, label: b }))}
+                                    selected={draft.block || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({ ...prev, block: next }))}
+                                />
                             )}
                         </View>
 
                         {/* 6. Orientation */}
                         {(directionOptions.length > 0 || roadWidthOptions.length > 0 || facingOptions.length > 0) && (
-                            <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                                <Text style={[styles.sectionTitle, { color: mutedText }]}>ORIENTATION</Text>
+                            <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder, gap: 12 }]}>
+                                <Text style={[styles.sectionTitle, { color: mutedText, marginBottom: 0 }]}>ORIENTATION</Text>
                                 {directionOptions.length > 0 && (
-                                    <>
-                                        <Text style={[styles.subLabel, { color: mutedText }]}>Direction</Text>
-                                        <View style={styles.chipRow}>
-                                            {directionOptions.map((d) =>
-                                                renderPill(
-                                                    `dir-${d}`,
-                                                    d,
-                                                    (draft.direction || []).includes(d),
-                                                    () => setDraft((prev) => ({ ...prev, direction: toggleArrayValue(prev.direction, d) }))
-                                                )
-                                            )}
-                                        </View>
-                                    </>
+                                    <FilterChipGroup
+                                        label="Direction"
+                                        options={directionOptions.map((d) => ({ value: d, label: d }))}
+                                        selected={draft.direction || []}
+                                        multi
+                                        onChange={(next: string[]) => setDraft((prev) => ({ ...prev, direction: next }))}
+                                    />
                                 )}
                                 {roadWidthOptions.length > 0 && (
-                                    <>
-                                        <Text style={[styles.subLabel, { color: mutedText, marginTop: 10 }]}>Road Width</Text>
-                                        <View style={styles.chipRow}>
-                                            {roadWidthOptions.map((rw) =>
-                                                renderPill(
-                                                    `rw-${rw}`,
-                                                    rw,
-                                                    (draft.roadWidth || []).includes(rw),
-                                                    () => setDraft((prev) => ({ ...prev, roadWidth: toggleArrayValue(prev.roadWidth, rw) }))
-                                                )
-                                            )}
-                                        </View>
-                                    </>
+                                    <FilterChipGroup
+                                        label="Road Width"
+                                        options={roadWidthOptions.map((rw) => ({ value: rw, label: rw }))}
+                                        selected={draft.roadWidth || []}
+                                        multi
+                                        onChange={(next: string[]) => setDraft((prev) => ({ ...prev, roadWidth: next }))}
+                                    />
                                 )}
                                 {facingOptions.length > 0 && (
-                                    <>
-                                        <Text style={[styles.subLabel, { color: mutedText, marginTop: 10 }]}>Facing</Text>
-                                        <View style={styles.chipRow}>
-                                            {facingOptions.map((f) =>
-                                                renderPill(
-                                                    `fac-${f}`,
-                                                    f,
-                                                    (draft.facing || []).includes(f),
-                                                    () => setDraft((prev) => ({ ...prev, facing: toggleArrayValue(prev.facing, f) }))
-                                                )
-                                            )}
-                                        </View>
-                                    </>
+                                    <FilterChipGroup
+                                        label="Facing"
+                                        options={facingOptions.map((f) => ({ value: f, label: f }))}
+                                        selected={draft.facing || []}
+                                        multi
+                                        onChange={(next: string[]) => setDraft((prev) => ({ ...prev, facing: next }))}
+                                    />
                                 )}
                             </View>
                         )}
@@ -896,75 +800,58 @@ export default function InventoryFilterModal({
                         </View>
 
                         {/* 8. Feedback, Calling Health, Follow-up & Created Date */}
-                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionTitle, { color: mutedText }]}>FEEDBACK, CALLING HEALTH & DATES</Text>
+                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder, gap: 12 }]}>
+                            <Text style={[styles.sectionTitle, { color: mutedText, marginBottom: 0 }]}>FEEDBACK, CALLING HEALTH & DATES</Text>
 
                             {feedbackOutcomeOptions.length > 0 && (
-                                <>
-                                    <Text style={[styles.subLabel, { color: mutedText }]}>Latest Feedback Outcome</Text>
-                                    <View style={styles.chipRow}>
-                                        {feedbackOutcomeOptions.map((fb) =>
-                                            renderPill(
-                                                `fb-${fb}`,
-                                                fb,
-                                                (draft.feedbackOutcome || []).includes(fb),
-                                                () => setDraft((prev) => ({
-                                                    ...prev,
-                                                    feedbackOutcome: toggleArrayValue(prev.feedbackOutcome, fb),
-                                                    feedbackReason: [],
-                                                }))
-                                            )
-                                        )}
-                                    </View>
-                                </>
+                                <FilterChipGroup
+                                    label="Latest Feedback Outcome"
+                                    options={feedbackOutcomeOptions.map((fb) => ({ value: fb, label: fb }))}
+                                    selected={draft.feedbackOutcome || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({
+                                        ...prev,
+                                        feedbackOutcome: next,
+                                        feedbackReason: [],
+                                    }))}
+                                />
                             )}
 
                             {feedbackReasonOptions.length > 0 && (
-                                <>
-                                    <Text style={[styles.subLabel, { color: mutedText, marginTop: 10 }]}>Specific Reason</Text>
-                                    <View style={styles.chipRow}>
-                                        {feedbackReasonOptions.map((r) =>
-                                            renderPill(
-                                                `fbr-${r}`,
-                                                r,
-                                                (draft.feedbackReason || []).includes(r),
-                                                () => setDraft((prev) => ({ ...prev, feedbackReason: toggleArrayValue(prev.feedbackReason, r) }))
-                                            )
-                                        )}
-                                    </View>
-                                </>
+                                <FilterChipGroup
+                                    label="Specific Reason"
+                                    options={feedbackReasonOptions.map((r) => ({ value: r, label: r }))}
+                                    selected={draft.feedbackReason || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({ ...prev, feedbackReason: next }))}
+                                />
                             )}
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Calling Health</Text>
-                            <View style={styles.chipRow}>
-                                {ACTIVITY_HEALTH_OPTIONS.map((opt) =>
-                                    renderPill(
-                                        opt.val,
-                                        opt.label,
-                                        (draft.activityFilter || []).includes(opt.val),
-                                        () => setDraft((prev) => ({ ...prev, activityFilter: toggleArrayValue(prev.activityFilter, opt.val) }))
-                                    )
-                                )}
-                            </View>
+                            <FilterChipGroup
+                                label="Calling Health"
+                                options={ACTIVITY_HEALTH_OPTIONS.map((opt) => ({ value: opt.val, label: opt.label }))}
+                                selected={draft.activityFilter || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, activityFilter: next }))}
+                            />
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Follow-up Schedule</Text>
-                            <View style={styles.chipRow}>
-                                {FOLLOWUP_PRESET_OPTIONS.map((p) =>
-                                    renderPill(
-                                        `fup-${p.val}`,
-                                        p.label,
-                                        draft.followUpPreset === p.val,
-                                        () => setDraft((prev) => ({
-                                            ...prev,
-                                            followUpPreset: prev.followUpPreset === p.val ? '' : p.val,
-                                            followUpFrom: '',
-                                            followUpTo: '',
-                                        })),
-                                        p.val === 'overdue' ? '#EF4444' : '#2563EB'
-                                    )
-                                )}
-                            </View>
-                            <View style={[styles.row2, { marginTop: 8 }]}>
+                            <FilterChipGroup
+                                label="Follow-up Schedule"
+                                options={FOLLOWUP_PRESET_OPTIONS.map((p) => ({
+                                    value: p.val,
+                                    label: p.label,
+                                    toneColor: p.val === 'overdue' ? '#EF4444' : '#2563EB',
+                                }))}
+                                selected={draft.followUpPreset || ''}
+                                multi={false}
+                                onChange={(val: string) => setDraft((prev) => ({
+                                    ...prev,
+                                    followUpPreset: val,
+                                    followUpFrom: '',
+                                    followUpTo: '',
+                                }))}
+                            />
+                            <View style={styles.row2}>
                                 <TextInput
                                     style={[styles.input, { flex: 1, backgroundColor: inputBg, color: primaryText, borderColor: cardBorder }]}
                                     placeholder="Follow-up From (YYYY-MM-DD)"
@@ -981,18 +868,14 @@ export default function InventoryFilterModal({
                                 />
                             </View>
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Created Date</Text>
-                            <View style={styles.chipRow}>
-                                {DATE_PRESET_OPTIONS.map((p) =>
-                                    renderPill(
-                                        `cd-${p.val}`,
-                                        p.label,
-                                        draft.datePreset === p.val,
-                                        () => applyCreatedPreset(p.val)
-                                    )
-                                )}
-                            </View>
-                            <View style={[styles.row2, { marginTop: 8 }]}>
+                            <FilterChipGroup
+                                label="Created Date"
+                                options={DATE_PRESET_OPTIONS.map((p) => ({ value: p.val, label: p.label }))}
+                                selected={draft.datePreset || ''}
+                                multi={false}
+                                onChange={(val: string) => applyCreatedPreset(val || draft.datePreset || '')}
+                            />
+                            <View style={styles.row2}>
                                 <TextInput
                                     style={[styles.input, { flex: 1, backgroundColor: inputBg, color: primaryText, borderColor: cardBorder }]}
                                     placeholder="Created From (YYYY-MM-DD)"
@@ -1011,114 +894,76 @@ export default function InventoryFilterModal({
                         </View>
 
                         {/* 9. Assignment, Compliance, Media & Rental */}
-                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionTitle, { color: mutedText }]}>ASSIGNMENT, COMPLIANCE & MEDIA</Text>
+                        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: cardBorder, gap: 12 }]}>
+                            <Text style={[styles.sectionTitle, { color: mutedText, marginBottom: 0 }]}>ASSIGNMENT, COMPLIANCE & MEDIA</Text>
 
-                            <Text style={[styles.subLabel, { color: mutedText }]}>Assigned RM</Text>
-                            <TextInput
-                                style={[styles.input, { backgroundColor: inputBg, color: primaryText, borderColor: cardBorder, marginBottom: 8 }]}
+                            <FilterChipGroup
+                                label="Assigned RM"
                                 placeholder="Search RM..."
-                                placeholderTextColor={mutedText}
-                                value={rmSearch}
-                                onChangeText={setRmSearch}
+                                options={rmOptions}
+                                selected={draft.assignedTo || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, assignedTo: next }))}
                             />
-                            <View style={styles.chipRow}>
-                                {rmOptions.slice(0, 20).map((u) =>
-                                    renderPill(
-                                        `rm-${u.value}`,
-                                        u.label,
-                                        (draft.assignedTo || []).includes(u.value),
-                                        () => setDraft((prev) => ({ ...prev, assignedTo: toggleArrayValue(prev.assignedTo, u.value) }))
-                                    )
-                                )}
-                            </View>
 
                             {teamOptions.length > 0 && (
-                                <>
-                                    <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Team</Text>
-                                    <View style={styles.chipRow}>
-                                        {teamOptions.map((t) =>
-                                            renderPill(
-                                                `tm-${t.value}`,
-                                                t.label,
-                                                (draft.team || []).includes(t.value),
-                                                () => setDraft((prev) => ({ ...prev, team: toggleArrayValue(prev.team, t.value) }))
-                                            )
-                                        )}
-                                    </View>
-                                </>
+                                <FilterChipGroup
+                                    label="Team"
+                                    placeholder="Search team..."
+                                    options={teamOptions}
+                                    selected={draft.team || []}
+                                    multi
+                                    onChange={(next: string[]) => setDraft((prev) => ({ ...prev, team: next }))}
+                                />
                             )}
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Tags</Text>
-                            <View style={styles.chipRow}>
-                                {tagOptions.map((tag) =>
-                                    renderPill(
-                                        `tag-${tag}`,
-                                        tag,
-                                        (draft.tags || []).includes(tag),
-                                        () => setDraft((prev) => ({ ...prev, tags: toggleArrayValue(prev.tags, tag) }))
-                                    )
-                                )}
-                            </View>
+                            <FilterChipGroup
+                                label="Tags"
+                                options={tagOptions.map((tag) => ({ value: tag, label: tag }))}
+                                selected={draft.tags || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, tags: next }))}
+                            />
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Authority Verification</Text>
-                            <View style={styles.chipRow}>
-                                {AUTHORITY_STATUS_OPTIONS.map((opt) =>
-                                    renderPill(
-                                        `auth-${opt.val}`,
-                                        opt.label,
-                                        (draft.authorityStatus || []).includes(opt.val),
-                                        () => setDraft((prev) => ({ ...prev, authorityStatus: toggleArrayValue(prev.authorityStatus, opt.val) })),
-                                        '#4F46E5'
-                                    )
-                                )}
-                            </View>
+                            <FilterChipGroup
+                                label="Authority Verification"
+                                options={AUTHORITY_STATUS_OPTIONS.map((opt) => ({ value: opt.val, label: opt.label, toneColor: '#4F46E5' }))}
+                                selected={draft.authorityStatus || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, authorityStatus: next }))}
+                            />
 
-                            <Text style={[styles.subLabel, { color: mutedText, marginTop: 12 }]}>Media & Geo Pin</Text>
-                            <View style={styles.chipRow}>
-                                {MEDIA_STATUS_OPTIONS.map((opt) =>
-                                    renderPill(
-                                        `media-${opt.val}`,
-                                        opt.label,
-                                        (draft.mediaStatus || []).includes(opt.val),
-                                        () => setDraft((prev) => ({ ...prev, mediaStatus: toggleArrayValue(prev.mediaStatus, opt.val) }))
-                                    )
-                                )}
-                            </View>
+                            <FilterChipGroup
+                                label="Media & Geo Pin"
+                                options={MEDIA_STATUS_OPTIONS.map((opt) => ({ value: opt.val, label: opt.label }))}
+                                selected={draft.mediaStatus || []}
+                                multi
+                                onChange={(next: string[]) => setDraft((prev) => ({ ...prev, mediaStatus: next }))}
+                            />
 
                             <TouchableOpacity
                                 onPress={() => setShowRentalSection((prev) => !prev)}
-                                style={[styles.collapseHeader, { borderColor: cardBorder, marginTop: 14 }]}
+                                style={[styles.collapseHeader, { borderColor: cardBorder, marginTop: 2 }]}
                             >
                                 <Text style={{ color: primaryText, fontSize: 13, fontWeight: '700' }}>Rental & Mandate Controls</Text>
                                 <Ionicons name={showRentalSection ? 'chevron-up' : 'chevron-down'} size={16} color={mutedText} />
                             </TouchableOpacity>
                             {showRentalSection && (
-                                <View style={{ marginTop: 10 }}>
-                                    <Text style={[styles.subLabel, { color: mutedText }]}>Rental Board Status</Text>
-                                    <View style={styles.chipRow}>
-                                        {RENTAL_STATUS_OPTIONS.map((rs) =>
-                                            renderPill(
-                                                `rs-${rs}`,
-                                                rs,
-                                                (draft.rentalStatus || []).includes(rs),
-                                                () => setDraft((prev) => ({ ...prev, rentalStatus: toggleArrayValue(prev.rentalStatus, rs) })),
-                                                '#7C3AED'
-                                            )
-                                        )}
-                                    </View>
-                                    <Text style={[styles.subLabel, { color: mutedText, marginTop: 10 }]}>Mandate</Text>
-                                    <View style={styles.chipRow}>
-                                        {MANDATE_OPTIONS.map((m) =>
-                                            renderPill(
-                                                `m-${m.label}`,
-                                                m.label,
-                                                (draft.hasMandate || '') === m.val,
-                                                () => setDraft((prev) => ({ ...prev, hasMandate: m.val })),
-                                                '#7C3AED'
-                                            )
-                                        )}
-                                    </View>
+                                <View style={{ marginTop: 4, gap: 10 }}>
+                                    <FilterChipGroup
+                                        label="Rental Board Status"
+                                        options={RENTAL_STATUS_OPTIONS.map((rs) => ({ value: rs, label: rs, toneColor: '#7C3AED' }))}
+                                        selected={draft.rentalStatus || []}
+                                        multi
+                                        onChange={(next: string[]) => setDraft((prev) => ({ ...prev, rentalStatus: next }))}
+                                    />
+                                    <FilterChipGroup
+                                        label="Mandate"
+                                        options={MANDATE_OPTIONS.map((m) => ({ value: m.val, label: m.label, toneColor: '#7C3AED' }))}
+                                        selected={draft.hasMandate || ''}
+                                        multi={false}
+                                        onChange={(val: string) => setDraft((prev) => ({ ...prev, hasMandate: val as '' | 'yes' | 'no' }))}
+                                    />
                                 </View>
                             )}
                         </View>

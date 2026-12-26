@@ -8,6 +8,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useFormTheme } from "@/components/form/FormPrimitives";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { FilterChipGroup } from "@/components/filter/EnterpriseFilterPrimitives";
 
 export interface FilterField {
     key: string;
@@ -81,50 +82,27 @@ export default function FilterModal({
     };
 
     const renderLookupField = (field: FilterField) => {
-        let options = getDependentOptions(field);
-        
-        // Hide dependent fields if parent is not selected
+        const options = getDependentOptions(field);
         if (options.length === 0) return null;
-        
-        // Enterprise UI Enhancement: Better layout and mapping for missing names
+
+        const mapped = options.map((opt: any) => {
+            let displayName = opt.lookup_value || getLookupValue(field.lookupType || "", opt._id);
+            if (!displayName && field.lookupType === 'Status') {
+                displayName = ['64df1', 'available'].some(s => opt._id.toLowerCase().includes(s)) ? 'Available' :
+                              ['64df2', 'sold'].some(s => opt._id.toLowerCase().includes(s)) ? 'Sold' : opt._id;
+            }
+            return { value: opt._id, label: displayName || opt._id };
+        });
+
         return (
             <View key={field.key} style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: ft.secondaryText }]}>{field.label}</Text>
-                <View style={styles.chipGrid}>
-                    {options.map((opt: any) => {
-                        const isSelected = (filters[field.key] || []).includes(opt._id);
-                        let displayName = opt.lookup_value || getLookupValue(field.lookupType || "", opt._id);
-                        
-                        // Fallback for legacy DB where status names might be missing
-                        if (!displayName && field.lookupType === 'Status') {
-                            displayName = ['64df1', 'available'].some(s => opt._id.toLowerCase().includes(s)) ? 'Available' :
-                                          ['64df2', 'sold'].some(s => opt._id.toLowerCase().includes(s)) ? 'Sold' : opt._id;
-                        }
-
-                        return (
-                            <TouchableOpacity
-                                key={opt._id}
-                                style={[
-                                    styles.chip,
-                                    { borderColor: ft.cardBorder, backgroundColor: ft.cardBg },
-                                    isSelected && { 
-                                        borderColor: ft.accentBlue, 
-                                        backgroundColor: ft.accentSoft,
-                                    }
-                                ]}
-                                onPress={() => toggleMultiSelect(field.key, opt._id)}
-                            >
-                                <Text style={[
-                                    styles.chipText,
-                                    { color: ft.secondaryText },
-                                    isSelected && { color: ft.accentBlue, fontWeight: '700' }
-                                ]}>
-                                    {displayName || opt._id}
-                                </Text>
-                            </TouchableOpacity>
-                        );
-                    })}
-                </View>
+                <FilterChipGroup
+                    label={field.label}
+                    options={mapped}
+                    selected={filters[field.key] || []}
+                    multi
+                    onChange={(next: string[]) => setFilters({ ...filters, [field.key]: next })}
+                />
             </View>
         );
     };
@@ -160,29 +138,13 @@ export default function FilterModal({
         const options = field.options || [];
         return (
             <View key={field.key} style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: ft.secondaryText }]}>{field.label}</Text>
-                <View style={styles.chipGrid}>
-                    {options.map(opt => {
-                        const selected = (filters[field.key] || []).includes(opt.value);
-                        return (
-                            <TouchableOpacity
-                                key={opt.value}
-                                style={[
-                                    styles.chip,
-                                    { borderColor: ft.cardBorder, backgroundColor: ft.cardBg },
-                                    selected && { borderColor: ft.accentBlue, backgroundColor: ft.accentSoft }
-                                ]}
-                                onPress={() => toggleMultiSelect(field.key, opt.value)}
-                            >
-                                <Text style={[
-                                    styles.chipText,
-                                    { color: ft.secondaryText },
-                                    selected && { color: ft.accentBlue, fontWeight: '700' }
-                                ]}>{opt.label}</Text>
-                            </TouchableOpacity>
-                        );
-                    })}
-                </View>
+                <FilterChipGroup
+                    label={field.label}
+                    options={options}
+                    selected={filters[field.key] || []}
+                    multi
+                    onChange={(next: string[]) => setFilters({ ...filters, [field.key]: next })}
+                />
             </View>
         );
     };

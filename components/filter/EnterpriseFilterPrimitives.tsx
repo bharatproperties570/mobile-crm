@@ -14,10 +14,27 @@ import { Ionicons } from '@expo/vector-icons';
 import { ActionSheetHeader, actionSheetStyles } from '@/components/ActionSheetPrimitives';
 import { useFormTheme } from '@/components/form/FormPrimitives';
 
+export const ADAPTIVE_SWIPE_MIN = 6;
+export const ADAPTIVE_DROPDOWN_MIN = 13;
+
+export type AdaptiveOptionLayout = 'auto' | 'wrap' | 'horizontal' | 'dropdown';
+export type ResolvedOptionLayout = 'wrap' | 'horizontal' | 'dropdown';
+
+export function resolveAdaptiveOptionMode(
+    optionCount: number,
+    layout: AdaptiveOptionLayout = 'auto'
+): ResolvedOptionLayout {
+    if (layout !== 'auto') return layout;
+    if (optionCount >= ADAPTIVE_DROPDOWN_MIN) return 'dropdown';
+    if (optionCount >= ADAPTIVE_SWIPE_MIN) return 'horizontal';
+    return 'wrap';
+}
+
 export interface FilterOption {
     value: string;
     label: string;
     sublabel?: string;
+    toneColor?: string;
 }
 
 export interface BuiltinPreset<T> {
@@ -275,7 +292,12 @@ interface FilterChipGroupProps {
     options: FilterOption[];
     selected: string | string[];
     multi?: boolean;
+    layout?: AdaptiveOptionLayout;
+    placeholder?: string;
+    emptyText?: string;
+    toneColor?: string;
     onChange: (next: any) => void;
+    testID?: string;
 }
 
 export function FilterChipGroup({
@@ -283,12 +305,41 @@ export function FilterChipGroup({
     options,
     selected,
     multi = true,
+    layout = 'auto',
+    placeholder,
+    emptyText = 'No matching options',
+    toneColor,
     onChange,
+    testID,
 }: FilterChipGroupProps) {
     const ft = useFormTheme();
-    if (!options || options.length === 0) return null;
+    const [dropdownOpen, setDropdownOpen] = useState(false);
+    const [query, setQuery] = useState('');
 
-    const selectedArr = Array.isArray(selected) ? selected : selected ? [selected] : [];
+    const selectedArr = useMemo(
+        () => (Array.isArray(selected) ? selected : selected ? [selected] : []),
+        [selected]
+    );
+
+    const mode = resolveAdaptiveOptionMode(options?.length || 0, layout);
+
+    const filteredOptions = useMemo(() => {
+        if (mode !== 'dropdown') return options || [];
+        const q = query.trim().toLowerCase();
+        if (!q) return options || [];
+        return (options || []).filter(
+            (o) =>
+                o.label.toLowerCase().includes(q) ||
+                (o.sublabel && o.sublabel.toLowerCase().includes(q))
+        );
+    }, [mode, options, query]);
+
+    const selectedOptions = useMemo(
+        () => (options || []).filter((o) => selectedArr.includes(o.value)),
+        [options, selectedArr]
+    );
+
+    if (!options || options.length === 0) return null;
 
     const handlePress = (val: string) => {
         if (multi) {
@@ -296,37 +347,185 @@ export function FilterChipGroup({
             onChange(exists ? selectedArr.filter((v) => v !== val) : [...selectedArr, val]);
         } else {
             onChange(selected === val ? '' : val);
+            if (mode === 'dropdown') {
+                setDropdownOpen(false);
+            }
         }
     };
 
+    const renderChip = (opt: FilterOption, keyPrefix = '') => {
+        const isSelected = selectedArr.includes(opt.value);
+        const activeColor = opt.toneColor || toneColor || ft.accentBlue;
+        return (
+            <TouchableOpacity
+                key={`${keyPrefix}${opt.value}`}
+                onPress={() => handlePress(opt.value)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
+                style={[
+                    styles.chip,
+                    { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg },
+                    isSelected && {
+                        borderColor: activeColor,
+                        backgroundColor: opt.toneColor || toneColor ? `${activeColor}18` : ft.accentSoft,
+                    },
+                ]}
+            >
+                <Text
+                    style={[
+                        styles.chipText,
+                        { color: ft.secondaryText },
+                        isSelected && { color: activeColor, fontWeight: '700' },
+                    ]}
+                    numberOfLines={1}
+                >
+                    {opt.label}
+                </Text>
+            </TouchableOpacity>
+        );
+    };
+
+    if (mode === 'dropdown') {
+        const triggerPlaceholder = placeholder || `Select from ${options.length} options...`;
+        const clearAll = () => onChange(multi ? [] : '');
+        return (
+            <View style={styles.fieldBlock} testID={testID}>
+                {label ? (
+                    <View style={styles.fieldLabelRow}>
+                        <Text style={[styles.fieldLabel, { color: ft.secondaryText }]}>{label}</Text>
+                        <Text style={[styles.fieldMetaBadge, { color: ft.mutedText, backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder }]}>
+                            {options.length} options
+                        </Text>
+                    </View>
+                ) : null}
+                <TouchableOpacity
+                    onPress={() => setDropdownOpen((e) => !e)}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: dropdownOpen }}
+                    style={[styles.selectorTrigger, { borderColor: selectedArr.length > 0 ? ft.accentBlue : ft.cardBorder, backgroundColor: ft.subBoxBg }]}
+                >
+                    <Text
+                        style={[styles.selectorTriggerText, { color: selectedArr.length > 0 ? ft.primaryText : ft.mutedText }]}
+                        numberOfLines={1}
+                    >
+                        {selectedArr.length > 0
+                            ? `${selectedArr.length} selected (${selectedOptions.map((o) => o.label).slice(0, 2).join(', ')}${selectedOptions.length > 2 ? '...' : ''})`
+                            : triggerPlaceholder}
+                    </Text>
+                    {selectedArr.length > 0 && (
+                        <TouchableOpacity onPress={clearAll} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: ft.accentBlue }}>Clear</Text>
+                        </TouchableOpacity>
+                    )}
+                    <Ionicons name={dropdownOpen ? 'chevron-up' : 'chevron-down'} size={16} color={ft.mutedText} />
+                </TouchableOpacity>
+
+                {selectedOptions.length > 0 && !dropdownOpen && (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalChipStrip}>
+                        {selectedOptions.map((opt) => (
+                            <TouchableOpacity
+                                key={`sel-${opt.value}`}
+                                onPress={() => handlePress(opt.value)}
+                                style={[styles.chip, { borderColor: ft.accentBlue, backgroundColor: ft.accentSoft, flexDirection: 'row', alignItems: 'center', gap: 4 }]}
+                            >
+                                <Text style={[styles.chipText, { color: ft.accentBlue, fontWeight: '700' }]} numberOfLines={1}>
+                                    {opt.label}
+                                </Text>
+                                <Ionicons name="close" size={12} color={ft.accentBlue} />
+                            </TouchableOpacity>
+                        ))}
+                    </ScrollView>
+                )}
+
+                {dropdownOpen && (
+                    <View style={[styles.dropdownBox, { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg }]}>
+                        <View style={[styles.dropdownSearchRow, { borderBottomColor: ft.cardBorder }]}>
+                            <Ionicons name="search-outline" size={15} color={ft.mutedText} />
+                            <TextInput
+                                value={query}
+                                onChangeText={setQuery}
+                                placeholder={placeholder || 'Search options...'}
+                                placeholderTextColor={ft.mutedText}
+                                style={[styles.dropdownSearchInput, { color: ft.primaryText }]}
+                            />
+                            {query ? (
+                                <TouchableOpacity onPress={() => setQuery('')}>
+                                    <Ionicons name="close-circle" size={15} color={ft.mutedText} />
+                                </TouchableOpacity>
+                            ) : null}
+                        </View>
+                        <ScrollView style={{ maxHeight: 210 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                            {filteredOptions.length === 0 ? (
+                                <Text style={{ padding: 12, fontSize: 12, color: ft.mutedText, textAlign: 'center' }}>
+                                    {emptyText}
+                                </Text>
+                            ) : (
+                                filteredOptions.map((opt) => {
+                                    const isSelected = selectedArr.includes(opt.value);
+                                    const activeColor = opt.toneColor || toneColor || ft.accentBlue;
+                                    return (
+                                        <TouchableOpacity
+                                            key={opt.value}
+                                            onPress={() => handlePress(opt.value)}
+                                            style={[styles.dropdownRow, { borderBottomColor: ft.cardBorder }]}
+                                        >
+                                            <Ionicons
+                                                name={
+                                                    multi
+                                                        ? (isSelected ? 'checkbox' : 'square-outline')
+                                                        : (isSelected ? 'radio-button-on' : 'radio-button-off')
+                                                }
+                                                size={18}
+                                                color={isSelected ? activeColor : ft.mutedText}
+                                            />
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.dropdownLabel, { color: ft.primaryText }]} numberOfLines={1}>
+                                                    {opt.label}
+                                                </Text>
+                                                {opt.sublabel ? (
+                                                    <Text style={{ fontSize: 10.5, color: ft.mutedText }} numberOfLines={1}>
+                                                        {opt.sublabel}
+                                                    </Text>
+                                                ) : null}
+                                            </View>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </ScrollView>
+                    </View>
+                )}
+            </View>
+        );
+    }
+
+    if (mode === 'horizontal') {
+        return (
+            <View style={styles.fieldBlock} testID={testID}>
+                {label ? (
+                    <View style={styles.fieldLabelRow}>
+                        <Text style={[styles.fieldLabel, { color: ft.secondaryText }]}>{label}</Text>
+                        <Text style={[styles.fieldMetaBadge, { color: ft.mutedText, backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder }]}>
+                            {options.length} · Swipe →
+                        </Text>
+                    </View>
+                ) : null}
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.horizontalChipStrip}
+                >
+                    {options.map((opt) => renderChip(opt))}
+                </ScrollView>
+            </View>
+        );
+    }
+
     return (
-        <View style={styles.fieldBlock}>
+        <View style={styles.fieldBlock} testID={testID}>
             {label ? <Text style={[styles.fieldLabel, { color: ft.secondaryText }]}>{label}</Text> : null}
             <View style={styles.chipGrid}>
-                {options.map((opt) => {
-                    const isSelected = selectedArr.includes(opt.value);
-                    return (
-                        <TouchableOpacity
-                            key={opt.value}
-                            onPress={() => handlePress(opt.value)}
-                            style={[
-                                styles.chip,
-                                { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg },
-                                isSelected && { borderColor: ft.accentBlue, backgroundColor: ft.accentSoft },
-                            ]}
-                        >
-                            <Text
-                                style={[
-                                    styles.chipText,
-                                    { color: ft.secondaryText },
-                                    isSelected && { color: ft.accentBlue, fontWeight: '700' },
-                                ]}
-                            >
-                                {opt.label}
-                            </Text>
-                        </TouchableOpacity>
-                    );
-                })}
+                {options.map((opt) => renderChip(opt))}
             </View>
         </View>
     );
@@ -349,128 +548,21 @@ export function FilterSearchableMultiSelect({
     onChange,
     placeholder = 'Search options...',
     emptyText = 'No options available',
-    maxPreviewChips = 8,
+    maxPreviewChips = ADAPTIVE_DROPDOWN_MIN - 1,
 }: FilterSearchableMultiSelectProps) {
-    const ft = useFormTheme();
-    const [expanded, setExpanded] = useState(false);
-    const [query, setQuery] = useState('');
-
-    const filteredOptions = useMemo(() => {
-        const q = query.trim().toLowerCase();
-        if (!q) return options;
-        return options.filter(
-            (o) =>
-                o.label.toLowerCase().includes(q) ||
-                (o.sublabel && o.sublabel.toLowerCase().includes(q))
-        );
-    }, [options, query]);
-
-    const selectedOptions = useMemo(
-        () => options.filter((o) => selected.includes(o.value)),
-        [options, selected]
-    );
-
-    const toggle = (val: string) => {
-        const exists = selected.includes(val);
-        onChange(exists ? selected.filter((v) => v !== val) : [...selected, val]);
-    };
-
-    if (options.length <= maxPreviewChips && !expanded) {
-        return (
-            <FilterChipGroup
-                label={label}
-                options={options}
-                selected={selected}
-                multi
-                onChange={onChange}
-            />
-        );
-    }
-
+    const forcedLayout: AdaptiveOptionLayout =
+        options.length > maxPreviewChips ? 'dropdown' : 'auto';
     return (
-        <View style={styles.fieldBlock}>
-            <Text style={[styles.fieldLabel, { color: ft.secondaryText }]}>{label}</Text>
-            <TouchableOpacity
-                onPress={() => setExpanded((e) => !e)}
-                style={[styles.selectorTrigger, { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg }]}
-            >
-                <Text style={[styles.selectorTriggerText, { color: selected.length > 0 ? ft.primaryText : ft.mutedText }]} numberOfLines={1}>
-                    {selected.length > 0
-                        ? `${selected.length} selected (${selectedOptions.map((o) => o.label).slice(0, 2).join(', ')}${selected.length > 2 ? '...' : ''})`
-                        : placeholder}
-                </Text>
-                <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={ft.mutedText} />
-            </TouchableOpacity>
-
-            {selectedOptions.length > 0 && !expanded && (
-                <View style={[styles.chipGrid, { marginTop: 6 }]}>
-                    {selectedOptions.map((opt) => (
-                        <TouchableOpacity
-                            key={opt.value}
-                            onPress={() => toggle(opt.value)}
-                            style={[styles.chip, { borderColor: ft.accentBlue, backgroundColor: ft.accentSoft, flexDirection: 'row', alignItems: 'center', gap: 4 }]}
-                        >
-                            <Text style={[styles.chipText, { color: ft.accentBlue, fontWeight: '700' }]}>{opt.label}</Text>
-                            <Ionicons name="close" size={12} color={ft.accentBlue} />
-                        </TouchableOpacity>
-                    ))}
-                </View>
-            )}
-
-            {expanded && (
-                <View style={[styles.dropdownBox, { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg }]}>
-                    <View style={[styles.dropdownSearchRow, { borderBottomColor: ft.cardBorder }]}>
-                        <Ionicons name="search-outline" size={15} color={ft.mutedText} />
-                        <TextInput
-                            value={query}
-                            onChangeText={setQuery}
-                            placeholder={placeholder}
-                            placeholderTextColor={ft.mutedText}
-                            style={[styles.dropdownSearchInput, { color: ft.primaryText }]}
-                        />
-                        {query ? (
-                            <TouchableOpacity onPress={() => setQuery('')}>
-                                <Ionicons name="close-circle" size={15} color={ft.mutedText} />
-                            </TouchableOpacity>
-                        ) : null}
-                    </View>
-                    <ScrollView style={{ maxHeight: 190 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                        {filteredOptions.length === 0 ? (
-                            <Text style={{ padding: 12, fontSize: 12, color: ft.mutedText, textAlign: 'center' }}>
-                                {emptyText}
-                            </Text>
-                        ) : (
-                            filteredOptions.map((opt) => {
-                                const isSelected = selected.includes(opt.value);
-                                return (
-                                    <TouchableOpacity
-                                        key={opt.value}
-                                        onPress={() => toggle(opt.value)}
-                                        style={[styles.dropdownRow, { borderBottomColor: ft.cardBorder }]}
-                                    >
-                                        <Ionicons
-                                            name={isSelected ? 'checkbox' : 'square-outline'}
-                                            size={18}
-                                            color={isSelected ? ft.accentBlue : ft.mutedText}
-                                        />
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={[styles.dropdownLabel, { color: ft.primaryText }]} numberOfLines={1}>
-                                                {opt.label}
-                                            </Text>
-                                            {opt.sublabel ? (
-                                                <Text style={{ fontSize: 10.5, color: ft.mutedText }} numberOfLines={1}>
-                                                    {opt.sublabel}
-                                                </Text>
-                                            ) : null}
-                                        </View>
-                                    </TouchableOpacity>
-                                );
-                            })
-                        )}
-                    </ScrollView>
-                </View>
-            )}
-        </View>
+        <FilterChipGroup
+            label={label}
+            options={options}
+            selected={selected}
+            multi
+            layout={forcedLayout}
+            placeholder={placeholder}
+            emptyText={emptyText}
+            onChange={onChange}
+        />
     );
 }
 
@@ -755,16 +847,38 @@ const styles = StyleSheet.create({
     fieldBlock: {
         gap: 7,
     },
+    fieldLabelRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
     fieldLabel: {
         fontSize: 11.5,
         fontWeight: '800',
         textTransform: 'uppercase',
         letterSpacing: 0.5,
     },
+    fieldMetaBadge: {
+        fontSize: 10,
+        fontWeight: '700',
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+        overflow: 'hidden',
+    },
     chipGrid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
         gap: 7,
+    },
+    horizontalChipStrip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 7,
+        paddingVertical: 2,
+        paddingRight: 8,
     },
     chip: {
         paddingHorizontal: 12,

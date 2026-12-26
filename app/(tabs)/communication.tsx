@@ -152,6 +152,7 @@ export default function CommunicationHub() {
                 streamParams.subTab = subTab;
                 aiParams.subTab = subTab;
             } else if (subTab === 'unread') {
+                streamParams.unreadOnly = 'true';
                 aiParams.unreadOnly = 'true';
             }
 

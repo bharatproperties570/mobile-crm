@@ -7,7 +7,11 @@ import DealFilterModal from '../DealFilterModal';
 import CommunicationFilterModal from '../CommunicationFilterModal';
 import CompanyFilterModal from '../CompanyFilterModal';
 import ProjectFilterModal from '../ProjectFilterModal';
-import { ActiveFilterChipsBar } from '../EnterpriseFilterPrimitives';
+import InventoryFilterModal from '@/app/(tabs)/inventory/InventoryFilterModal';
+import BookingFilterModal from '@/app/(tabs)/bookings/BookingFilterModal';
+import { ActiveFilterChipsBar, FilterChipGroup, resolveAdaptiveOptionMode } from '../EnterpriseFilterPrimitives';
+import { DEFAULT_INVENTORY_FILTERS } from '@/utils/inventoryFilterUtils';
+import { DEFAULT_BOOKING_FILTERS, DEFAULT_BOOKING_SORT } from '@/utils/bookingFilterUtils';
 import { EMPTY_LEAD_FILTERS } from '@/utils/leadFilterUtils';
 import { EMPTY_CONTACT_FILTERS } from '@/utils/contactFilterUtils';
 import { EMPTY_DEAL_FILTERS } from '@/utils/dealFilterUtils';
@@ -259,5 +263,106 @@ describe('Enterprise Web-CRM Filter Modals Integration', () => {
         expect(onRemove).toHaveBeenCalled();
         fireEvent.press(getByText('Clear All'));
         expect(onClearAll).toHaveBeenCalled();
+    });
+
+    it('enforces adaptive filter layout: <=5 wrap, 6..12 horizontal swipe, >12 searchable dropdown', () => {
+        expect(resolveAdaptiveOptionMode(0)).toBe('wrap');
+        expect(resolveAdaptiveOptionMode(5)).toBe('wrap');
+        expect(resolveAdaptiveOptionMode(6)).toBe('horizontal');
+        expect(resolveAdaptiveOptionMode(12)).toBe('horizontal');
+        expect(resolveAdaptiveOptionMode(13)).toBe('dropdown');
+
+        const { ScrollView } = require('react-native');
+        const makeOpts = (n: number) =>
+            Array.from({ length: n }, (_, i) => ({ value: `opt_${i + 1}`, label: `Option ${i + 1}` }));
+
+        // 1. <= 5 options: wrap grid (no horizontal ScrollView, no dropdown trigger)
+        const wrapOnChange = jest.fn();
+        const wrapTree = render(
+            <FilterChipGroup label="Compact Field" options={makeOpts(5)} selected={[]} onChange={wrapOnChange} />
+        );
+        expect(wrapTree.UNSAFE_queryAllByType(ScrollView).filter((s: any) => s.props.horizontal)).toHaveLength(0);
+        expect(wrapTree.queryByText(/Swipe/)).toBeNull();
+        expect(wrapTree.queryByText(/Select from/)).toBeNull();
+
+        // 2. 6..12 options: horizontal left-right swipe strip
+        const swipeOnChange = jest.fn();
+        const swipeTree = render(
+            <FilterChipGroup label="Swipe Field" options={makeOpts(8)} selected={[]} onChange={swipeOnChange} />
+        );
+        const hScrolls = swipeTree.UNSAFE_queryAllByType(ScrollView).filter((s: any) => s.props.horizontal);
+        expect(hScrolls.length).toBeGreaterThanOrEqual(1);
+        expect(swipeTree.getByText('8 · Swipe →')).toBeTruthy();
+        fireEvent.press(swipeTree.getByText('Option 7'));
+        expect(swipeOnChange).toHaveBeenCalledWith(['opt_7']);
+
+        // 3. > 12 options: searchable dropdown (works for both multi and single select)
+        const ddOnChange = jest.fn();
+        const ddTree = render(
+            <FilterChipGroup
+                label="Dropdown Field"
+                options={makeOpts(15)}
+                selected={[]}
+                multi
+                onChange={ddOnChange}
+            />
+        );
+        expect(ddTree.getByText('15 options')).toBeTruthy();
+        fireEvent.press(ddTree.getByText('Select from 15 options...'));
+        fireEvent.changeText(ddTree.getByPlaceholderText('Search options...'), 'Option 14');
+        expect(ddTree.queryByText('Option 2')).toBeNull();
+        fireEvent.press(ddTree.getByText('Option 14'));
+        expect(ddOnChange).toHaveBeenCalledWith(['opt_14']);
+    });
+
+    it('InventoryFilterModal and BookingFilterModal render 6-12 horizontal swipe and >12 project dropdown', () => {
+        const manyProjects = Array.from({ length: 15 }, (_, i) => ({
+            _id: `p_${i + 1}`,
+            name: `Project Alpha ${i + 1}`,
+        }));
+
+        const invOnApply = jest.fn();
+        const invTree = render(
+            <InventoryFilterModal
+                visible
+                onClose={jest.fn()}
+                filters={DEFAULT_INVENTORY_FILTERS}
+                statusCategory=""
+                onStatusCategoryChange={jest.fn()}
+                onApply={invOnApply}
+                onReset={jest.fn()}
+                projects={manyProjects}
+            />
+        );
+        // 15 projects -> Searchable Dropdown in InventoryFilterModal
+        expect(invTree.getByText('15 options')).toBeTruthy();
+        fireEvent.press(invTree.getByText('Filter projects by name...'));
+        fireEvent.changeText(invTree.getAllByPlaceholderText('Filter projects by name...')[0], 'Alpha 12');
+        fireEvent.press(invTree.getByText('Project Alpha 12'));
+        fireEvent.press(invTree.getByText('Apply Filters (1)'));
+        expect(invOnApply).toHaveBeenCalledWith(expect.objectContaining({ project: ['Project Alpha 12'] }));
+
+        const bookOnApply = jest.fn();
+        const bookTree = render(
+            <BookingFilterModal
+                visible
+                onClose={jest.fn()}
+                filters={DEFAULT_BOOKING_FILTERS}
+                sortConfig={DEFAULT_BOOKING_SORT}
+                onApply={bookOnApply}
+                onReset={jest.fn()}
+                projects={manyProjects}
+            />
+        );
+        // 9 sort options -> horizontal swipe, 15 projects -> dropdown
+        expect(bookTree.getByText('9 · Swipe →')).toBeTruthy();
+        expect(bookTree.getByText('15 options')).toBeTruthy();
+        fireEvent.press(bookTree.getByText('Search project / sector...'));
+        fireEvent.press(bookTree.getByText('Project Alpha 15'));
+        fireEvent.press(bookTree.getByText('Apply Filters (1)'));
+        expect(bookOnApply).toHaveBeenCalledWith(
+            expect.objectContaining({ project: ['Project Alpha 15'] }),
+            expect.any(Object)
+        );
     });
 });
