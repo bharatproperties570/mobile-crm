@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,17 +8,46 @@ import {
   TextInput,
   Animated,
   Dimensions,
+  PanResponder,
   ScrollView,
   KeyboardAvoidingView,
-  Platform
+  Platform,
+  useWindowDimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import jarvisMobileService from '@/services/jarvis.service';
 import { useTheme } from '@/context/ThemeContext';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+
+export const JARVIS_ORB_POS_KEY = '@jarvis_orb_position_v1';
+const ORB_SIZE = 58;
+const DEFAULT_ORB_RIGHT = 20;
+const DEFAULT_ORB_BOTTOM = 84;
+const EDGE_MARGIN = 10;
+
+export function clampOrbOffset(
+  x: number,
+  y: number,
+  winWidth: number,
+  winHeight: number,
+  topInset = 0,
+  bottomInset = 0
+): { x: number; y: number } {
+  const minX = -(Math.max(0, winWidth - ORB_SIZE - DEFAULT_ORB_RIGHT - EDGE_MARGIN));
+  const maxX = DEFAULT_ORB_RIGHT - EDGE_MARGIN;
+  const minY = -(Math.max(0, winHeight - ORB_SIZE - DEFAULT_ORB_BOTTOM - topInset - EDGE_MARGIN));
+  const maxY = Math.max(0, DEFAULT_ORB_BOTTOM - Math.max(bottomInset, EDGE_MARGIN));
+
+  return {
+    x: Math.min(maxX, Math.max(minX, Number.isFinite(x) ? x : 0)),
+    y: Math.min(maxY, Math.max(minY, Number.isFinite(y) ? y : 0)),
+  };
+}
 
 const QUICK_COMMANDS = [
   "Puri sales team ki performance batao",
@@ -32,6 +61,8 @@ const QUICK_COMMANDS = [
 export const JarvisOrb: React.FC = () => {
   const router = useRouter();
   const { theme } = useTheme();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
 
   const [modalVisible, setModalVisible] = useState(false);
   const [status, setStatus] = useState<'idle' | 'processing' | 'speaking'>('idle');
@@ -40,10 +71,116 @@ export const JarvisOrb: React.FC = () => {
   const [displayData, setDisplayData] = useState<any>(null);
   const [pendingAction, setPendingAction] = useState<any>(null);
   const [isDrivingMode, setIsDrivingMode] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
-  // Animations
+  // Animations & Draggable Position State
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const rotateAnim = useRef(new Animated.Value(0)).current;
+  const pan = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const currentOffsetRef = useRef({ x: 0, y: 0 });
+  const dragStartRef = useRef({ x: 0, y: 0 });
+  const isDraggingRef = useRef(false);
+  const lastDragEndAtRef = useRef(0);
+  const boundsRef = useRef({ winWidth, winHeight, top: insets?.top ?? 0, bottom: insets?.bottom ?? 0 });
+  boundsRef.current = { winWidth, winHeight, top: insets?.top ?? 0, bottom: insets?.bottom ?? 0 };
+
+  // Restore saved position and clamp cleanly on screen size changes
+  useEffect(() => {
+    let mounted = true;
+    AsyncStorage.getItem(JARVIS_ORB_POS_KEY)
+      .then((raw) => {
+        if (!mounted || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+          const clamped = clampOrbOffset(
+            parsed.x,
+            parsed.y,
+            boundsRef.current.winWidth,
+            boundsRef.current.winHeight,
+            boundsRef.current.top,
+            boundsRef.current.bottom
+          );
+          currentOffsetRef.current = clamped;
+          pan.setValue(clamped);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [pan]);
+
+  useEffect(() => {
+    const clamped = clampOrbOffset(
+      currentOffsetRef.current.x,
+      currentOffsetRef.current.y,
+      winWidth,
+      winHeight,
+      insets?.top ?? 0,
+      insets?.bottom ?? 0
+    );
+    if (clamped.x !== currentOffsetRef.current.x || clamped.y !== currentOffsetRef.current.y) {
+      currentOffsetRef.current = clamped;
+      pan.setValue(clamped);
+    }
+  }, [winWidth, winHeight, insets?.top, insets?.bottom, pan]);
+
+  const finishDrag = useCallback((dx: number, dy: number) => {
+    if (!isDraggingRef.current) return;
+    const rawX = dragStartRef.current.x + dx;
+    const rawY = dragStartRef.current.y + dy;
+    const clamped = clampOrbOffset(
+      rawX,
+      rawY,
+      boundsRef.current.winWidth,
+      boundsRef.current.winHeight,
+      boundsRef.current.top,
+      boundsRef.current.bottom
+    );
+    currentOffsetRef.current = clamped;
+    pan.setValue(clamped);
+    isDraggingRef.current = false;
+    lastDragEndAtRef.current = Date.now();
+    setIsDragging(false);
+    AsyncStorage.setItem(JARVIS_ORB_POS_KEY, JSON.stringify(clamped)).catch(() => {});
+  }, [pan]);
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, gestureState) =>
+          Math.hypot(gestureState.dx, gestureState.dy) > 6,
+        onMoveShouldSetPanResponderCapture: (_evt, gestureState) =>
+          Math.hypot(gestureState.dx, gestureState.dy) > 6,
+        onPanResponderGrant: () => {
+          isDraggingRef.current = true;
+          setIsDragging(true);
+          dragStartRef.current = { ...currentOffsetRef.current };
+          Haptics.selectionAsync?.().catch?.(() => {});
+        },
+        onPanResponderMove: (_evt, gestureState) => {
+          const clamped = clampOrbOffset(
+            dragStartRef.current.x + gestureState.dx,
+            dragStartRef.current.y + gestureState.dy,
+            boundsRef.current.winWidth,
+            boundsRef.current.winHeight,
+            boundsRef.current.top,
+            boundsRef.current.bottom
+          );
+          currentOffsetRef.current = clamped;
+          pan.setValue(clamped);
+        },
+        onPanResponderRelease: (_evt, gestureState) => {
+          finishDrag(gestureState.dx, gestureState.dy);
+        },
+        onPanResponderTerminate: (_evt, gestureState) => {
+          finishDrag(gestureState.dx, gestureState.dy);
+        },
+        onPanResponderTerminationRequest: () => false,
+      }),
+    [pan, finishDrag]
+  );
 
   useEffect(() => {
     // Ambient breathing pulse animation
@@ -86,6 +223,9 @@ export const JarvisOrb: React.FC = () => {
   });
 
   const handleOpenJarvis = () => {
+    if (isDraggingRef.current || Date.now() - lastDragEndAtRef.current < 180) {
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setModalVisible(true);
   };
@@ -252,19 +392,34 @@ export const JarvisOrb: React.FC = () => {
 
   return (
     <>
-      {/* ⚛️ FLOATING TRIGGER ORB (Mobile Tab Bar Layer) */}
-      <View style={styles.floatingContainer} pointerEvents="box-none">
+      {/* ⚛️ FLOATING TRIGGER ORB (Mobile Tab Bar Layer - Draggable) */}
+      <Animated.View
+        testID="jarvis-floating-orb"
+        style={[
+          styles.floatingContainer,
+          {
+            transform: pan.getTranslateTransform(),
+          },
+          Platform.OS === 'web' ? ({ cursor: isDragging ? 'grabbing' : 'grab', userSelect: 'none' } as any) : null,
+        ]}
+        pointerEvents="box-none"
+        {...panResponder.panHandlers}
+      >
         <TouchableOpacity
           onPress={handleOpenJarvis}
           onLongPress={() => {
+            if (isDraggingRef.current || Date.now() - lastDragEndAtRef.current < 180) return;
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
             setModalVisible(true);
             setTimeout(() => {
               handleDailyBriefing();
             }, 300);
           }}
-          activeOpacity={0.8}
-          style={styles.orbTouchable}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Jarvis AI Assistant"
+          accessibilityHint="Tap to open Jarvis or drag to move"
+          style={[styles.orbTouchable, isDragging && styles.orbTouchableDragging]}
         >
           <Animated.View
             style={[
@@ -274,11 +429,11 @@ export const JarvisOrb: React.FC = () => {
               },
             ]}
           />
-          <View style={styles.orbCore}>
+          <View style={[styles.orbCore, isDragging && styles.orbCoreDragging]}>
             <Ionicons name="hardware-chip-outline" size={24} color="#38bdf8" />
           </View>
         </TouchableOpacity>
-      </View>
+      </Animated.View>
 
       {/* 🌌 JARVIS HUD MODAL */}
       <Modal
@@ -749,6 +904,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  orbTouchableDragging: {
+    transform: [{ scale: 1.08 }],
+  },
   orbOuterRing: {
     position: 'absolute',
     width: 64,
@@ -772,6 +930,11 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.8,
     shadowRadius: 10,
     elevation: 8,
+  },
+  orbCoreDragging: {
+    borderColor: '#38bdf8',
+    shadowOpacity: 1,
+    shadowRadius: 16,
   },
   modalOverlay: {
     flex: 1,

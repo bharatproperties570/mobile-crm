@@ -30,6 +30,11 @@ import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import { getSizeLabel, formatSize, formatPrice } from "@/utils/format.utils";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
 import * as Clipboard from "expo-clipboard";
 import Toast from "react-native-toast-message";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
@@ -92,11 +97,16 @@ export default function InventoryDetailScreen() {
     const { trackCall } = useCallTracking();
     const { getLookupValue } = useLookup();
     const { findUser, findTeam } = useUsers();
-    const [inv, setInv] = useState<any>(null);
-    const [activities, setActivities] = useState<any[]>([]);
+    const initialCached = id ? getDetailMemoryCache<any>("inventory", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("inventory", String(id)) : null;
+
+    const [inv, setInv] = useState<any>(() => initialCached?.inv || initialSeeded || null);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
     const [authorityLinks, setAuthorityLinks] = useState<any[]>([]);
     const [matchedLeads, setMatchedLeads] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
+    const hasInitialRenderData = Boolean(initialCached?.inv || initialSeeded || _unitNo);
+    const [loading, setLoading] = useState(!hasInitialRenderData);
+    const hasRenderedRef = useRef(hasInitialRenderData);
     const {
         activeTab,
         tabScrollViewRef,
@@ -174,7 +184,7 @@ export default function InventoryDetailScreen() {
         await shareContent({ title: "Property Details", message: generateShareText() });
     };
 
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
 
     const fetchData = useCallback(
         async (isRefresh = false) => {
@@ -184,33 +194,22 @@ export default function InventoryDetailScreen() {
             if (!isRefresh && lastFetchRef.current && now - lastFetchRef.current < 120000) return;
 
             try {
-                if (loading) {
+                if (!hasRenderedRef.current) {
                     const cachedData = await AsyncStorage.getItem(cacheKey);
                     if (cachedData) {
                         const parsed = JSON.parse(cachedData);
-                        setInv(parsed.inv);
-                        setActivities(parsed.activities);
-                        setLoading(false);
-                        Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
+                        if (parsed.inv) {
+                            setInv(parsed.inv);
+                            setActivities(parsed.activities || []);
+                            hasRenderedRef.current = true;
+                            setLoading(false);
+                            fadeAnim.setValue(1);
+                        }
                     }
                 }
 
-                const [invRes, actRes] = await Promise.all([
-                    api.get(`/inventory/${id}`),
-                    getActivities({ entityId: id, limit: 20 }),
-                ]);
-
-                const currentInv = invRes.data?.data ?? invRes.data;
-                const currentActivities = Array.isArray(actRes?.data)
-                    ? actRes.data
-                    : Array.isArray(actRes)
-                    ? actRes
-                    : [];
-
-                setInv(currentInv);
-                setActivities(currentActivities);
-                lastFetchRef.current = Date.now();
-
+                // Phase 1: Render inventory immediately; activities + authority + matches complete non-blocking
+                const actPromise = getActivities({ entityId: id, limit: 20 }).catch(() => null);
                 Promise.allSettled([
                     api.get(`/authority/links/${encodeURIComponent(String(id))}`).catch(() => null),
                     api.get(`/inventory/match`, { params: { inventoryId: id } }).catch(() => null),
@@ -225,17 +224,38 @@ export default function InventoryDetailScreen() {
                     }
                 });
 
-                AsyncStorage.setItem(
-                    cacheKey,
-                    JSON.stringify({
+                const invRes = await api.get(`/inventory/${id}`);
+                const currentInv = invRes.data?.data ?? invRes.data;
+                if (currentInv) {
+                    setInv(currentInv);
+                    if (!hasRenderedRef.current) {
+                        hasRenderedRef.current = true;
+                        setLoading(false);
+                        Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                    }
+                }
+
+                const actRes = await actPromise;
+                const currentActivities = Array.isArray(actRes?.data)
+                    ? actRes.data
+                    : Array.isArray(actRes)
+                    ? actRes
+                    : [];
+
+                setActivities(currentActivities);
+                lastFetchRef.current = Date.now();
+
+                if (currentInv) {
+                    writeDetailSnapshot("inventory", String(id), {
                         inv: currentInv,
                         activities: currentActivities,
                         timestamp: Date.now(),
-                    })
-                ).catch((e) => console.warn("Cache save error:", e));
+                    }).catch((e) => console.warn("Cache save error:", e));
+                }
 
-                if (loading) {
-                    Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+                if (!hasRenderedRef.current) {
+                    hasRenderedRef.current = true;
+                    Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
                 }
             } catch (error) {
                 console.error("Inventory Detail Fetch error:", error);
@@ -243,7 +263,7 @@ export default function InventoryDetailScreen() {
                 setLoading(false);
             }
         },
-        [id, loading, fadeAnim]
+        [id, fadeAnim]
     );
 
     useFocusEffect(

@@ -161,8 +161,25 @@ export const snoozeLeadMatch = async (
     return res.data;
 };
 
-export const createCuratedPortfolio = async (payload: { leadId: string; dealIds?: string[]; inventoryIds?: string[]; title?: string }) => {
-    const res = await api.post("/portfolio", payload);
+export const createCuratedPortfolio = async (payload: {
+    leadId: string;
+    dealIds?: string[];
+    inventoryIds?: string[];
+    itemIds?: string[];
+    title?: string;
+}) => {
+    const resolvedItemIds =
+        Array.isArray(payload.itemIds) && payload.itemIds.length > 0
+            ? payload.itemIds
+            : Array.isArray(payload.inventoryIds) && payload.inventoryIds.length > 0
+              ? payload.inventoryIds
+              : Array.isArray(payload.dealIds)
+                ? payload.dealIds
+                : [];
+    const res = await api.post("/portfolios", {
+        ...payload,
+        itemIds: resolvedItemIds,
+    });
     return res.data;
 };
 

@@ -205,6 +205,11 @@ describe('LeadsScreen Lead-Style UI & Full Field Preservation', () => {
     expect(getByText('SMS')).toBeTruthy();
     expect(getByText('Email')).toBeTruthy();
 
+    // Filter button uses unified funnel-outline icon matching sibling list screens
+    const filterBtn = getByLabelText('Filter leads');
+    const filterIcons = filterBtn.findAllByType('Ionicons' as any);
+    expect(filterIcons[0]?.props?.name).toBe('funnel-outline');
+
     // Add Lead trigger & ActionSheet
     fireEvent.press(getByLabelText('Add lead'));
     expect(mockPush).toHaveBeenCalledWith('/add-lead');

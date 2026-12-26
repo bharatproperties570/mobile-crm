@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Linking } from 'react-native';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearDetailCacheForTests } from '@/utils/detailCache';
 import LeadDetailScreen from '../lead-detail';
 import { getLeadById, getMatchingInventory } from '@/services/leads.service';
 import { getActivities, getUnifiedTimeline } from '@/services/activities.service';
@@ -235,6 +236,7 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    clearDetailCacheForTests();
     await AsyncStorage.clear();
     jest.spyOn(Linking, 'openURL').mockResolvedValue(true as any);
     jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());

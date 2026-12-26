@@ -30,21 +30,25 @@ interface UseDocumentManagerProps {
     entityType: string;
     entityId: string;
     legacyDocuments?: any[]; // legacy string URLs or objects
+    enabled?: boolean;
 }
 
-export function useDocumentManager({ entityType, entityId, legacyDocuments = [] }: UseDocumentManagerProps) {
+export function useDocumentManager({ entityType, entityId, legacyDocuments = [], enabled = true }: UseDocumentManagerProps) {
     const [phase11Docs, setPhase11Docs] = useState<Phase11Document[]>([]);
     const [loading, setLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
     const fallbackTimestamp = useRef(new Date().toISOString()).current;
+    const lastFetchedAtRef = useRef<number>(0);
 
     // Feature Flag: Enable new document upload flow.
     const FEATURE_FLAG_NEW_DOCUMENTS = true;
 
     // Fetch Phase 11 documents ONLY when entityType or entityId changes (prevents infinite loops when callers pass inline legacy arrays)
-    const fetchPhase11Documents = useCallback(async () => {
+    const fetchPhase11Documents = useCallback(async (force = false) => {
         if (!entityType || !entityId || entityId === 'undefined') return;
-        
+        const now = Date.now();
+        if (!force && lastFetchedAtRef.current && now - lastFetchedAtRef.current < 15_000) return;
+
         setLoading(true);
         setError(null);
         
@@ -56,6 +60,7 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [] 
                     setError(res.backendMessage || res.error);
                 } else if (res.data) {
                     setPhase11Docs(res.data);
+                    lastFetchedAtRef.current = Date.now();
                 }
             }
         } catch (err: any) {
@@ -66,8 +71,14 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [] 
     }, [entityType, entityId]);
 
     useEffect(() => {
-        fetchPhase11Documents();
-    }, [fetchPhase11Documents]);
+        lastFetchedAtRef.current = 0;
+    }, [entityType, entityId]);
+
+    useEffect(() => {
+        if (enabled) {
+            fetchPhase11Documents();
+        }
+    }, [enabled, fetchPhase11Documents]);
 
     const documents = useMemo<NormalizedDocument[]>(() => {
         const mappedPhase11: NormalizedDocument[] = phase11Docs.map(doc => ({

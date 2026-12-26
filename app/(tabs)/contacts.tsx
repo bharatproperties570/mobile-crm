@@ -19,6 +19,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
+import { seedDetailEntity } from "@/utils/detailCache";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable } from "react-native-gesture-handler";
 import {
@@ -549,6 +550,7 @@ export default function ContactsScreen() {
             activeRowRef.current = null;
             return;
         }
+        seedDetailEntity("contact", item._id, item);
         router.push(`/contact-detail?id=${item._id}`);
     }, [router]);
 

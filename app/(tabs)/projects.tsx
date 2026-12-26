@@ -10,6 +10,7 @@ import { getProjects, updateProject, type Project } from "@/services/projects.se
 import { lookupVal, safeApiCall, extractList } from "@/services/api.helpers";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
+import { seedDetailEntity } from "@/utils/detailCache";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import ProjectFilterModal from "@/components/filter/ProjectFilterModal";
@@ -400,6 +401,7 @@ export default function ProjectsScreen() {
     }, [filteredProjects]);
 
     const handleProjectPress = useCallback((item: Project) => {
+        seedDetailEntity("project", item._id, item);
         router.push(`/project-detail?id=${item._id}`);
     }, [router]);
 

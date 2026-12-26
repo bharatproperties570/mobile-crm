@@ -3,6 +3,8 @@ import {
     ActivityIndicator,
     Alert,
     Modal,
+    Platform,
+    Pressable,
     ScrollView,
     StyleSheet,
     Switch,
@@ -76,8 +78,99 @@ export interface UnifiedMatchCenterProps {
 
 type MatchFilterTab = "all" | "preferred" | "excluded";
 type DispatchChannelKey = "whatsapp" | "email" | "sms" | "rcs";
+interface FeedbackBannerState {
+    type: "error" | "success" | "info";
+    title: string;
+    message: string;
+}
 
 const FLEX_PRESETS = [0, 10, 20, 35, 50];
+
+function notifyNativeAlert(title: string, message: string) {
+    if (Platform.OS !== "web") {
+        Alert.alert(title, message);
+    }
+}
+
+export function analyzeManualDispatchResponse(
+    data: any,
+    selectedChannels: DispatchChannelKey[]
+): { ok: boolean; partial: boolean; title: string; message: string } {
+    if (data && data.success === false) {
+        return {
+            ok: false,
+            partial: false,
+            title: "Dispatch Failed",
+            message: String(data.error || data.message || "Unable to complete dispatch."),
+        };
+    }
+
+    const rawEntries = Array.isArray(data?.results) ? data.results : [];
+    const channelResults = rawEntries.flatMap((entry: any) =>
+        Array.isArray(entry?.results) ? entry.results : entry?.channel ? [entry] : []
+    );
+
+    if (channelResults.length > 0) {
+        const succeeded = channelResults.filter(
+            (r: any) => r?.status === "success" || r?.status === "simulated_success"
+        );
+        const failed = channelResults.filter(
+            (r: any) => r?.status !== "success" && r?.status !== "simulated_success"
+        );
+
+        const formatFailure = (r: any) =>
+            `${String(r?.channel || "CHANNEL").toUpperCase()}: ${r?.error || r?.status || "failed"}`;
+
+        if (succeeded.length === 0) {
+            return {
+                ok: false,
+                partial: false,
+                title: "Dispatch Failed",
+                message:
+                    failed.map(formatFailure).join(" • ") ||
+                    "No selected communication channel could deliver this match.",
+            };
+        }
+
+        const okList = Array.from(
+            new Set(succeeded.map((r: any) => String(r?.channel || "").toUpperCase()).filter(Boolean))
+        ).join(", ");
+
+        if (failed.length > 0) {
+            return {
+                ok: true,
+                partial: true,
+                title: "Partially Dispatched",
+                message: `Sent via ${okList}. Failed/skipped: ${failed.map(formatFailure).join(" • ")}`,
+            };
+        }
+
+        return {
+            ok: true,
+            partial: false,
+            title: "Dispatched",
+            message: data?.message || `Successfully dispatched via ${okList}.`,
+        };
+    }
+
+    if (data?.success === true) {
+        return {
+            ok: true,
+            partial: false,
+            title: "Dispatched",
+            message:
+                data?.message ||
+                `Successfully dispatched via ${selectedChannels.map((c) => c.toUpperCase()).join(", ")}.`,
+        };
+    }
+
+    return {
+        ok: false,
+        partial: false,
+        title: "Dispatch Failed",
+        message: String(data?.error || data?.message || "Unexpected response from dispatch service."),
+    };
+}
 
 const CHANNEL_OPTIONS: {
     key: DispatchChannelKey;
@@ -226,6 +319,8 @@ export function UnifiedMatchCenter({
     const [sharingPortfolio, setSharingPortfolio] = useState(false);
     const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>({});
     const [busyActionId, setBusyActionId] = useState<string | null>(null);
+    const [modalFeedback, setModalFeedback] = useState<FeedbackBannerState | null>(null);
+    const [toastFeedback, setToastFeedback] = useState<FeedbackBannerState | null>(null);
 
     const safeMatches = Array.isArray(matches) ? matches : [];
     const safeExcluded = Array.isArray(excluded) ? excluded : [];
@@ -247,6 +342,16 @@ export function UnifiedMatchCenter({
         return selectedIds;
     }, [singleTargetId, selectedIds]);
 
+    const dispatchTargetSummaries = useMemo(() => {
+        if (dispatchTargetIds.length === 0) return [];
+        return dispatchTargetIds
+            .map((targetId) => {
+                const found = safeMatches.find((m: any, idx: number) => String(m?._id || idx) === targetId);
+                return found ? resolveItemTitle(found, mode) : null;
+            })
+            .filter((t): t is string => Boolean(t));
+    }, [dispatchTargetIds, safeMatches, mode]);
+
     const toggleSelectId = (id: string) => {
         if (!id) return;
         setSelectedIds((prev) =>
@@ -255,6 +360,7 @@ export function UnifiedMatchCenter({
     };
 
     const toggleChannel = (channel: DispatchChannelKey) => {
+        setModalFeedback(null);
         setSelectedChannels((prev) =>
             prev.includes(channel) ? prev.filter((c) => c !== channel) : [...prev, channel]
         );
@@ -302,21 +408,40 @@ export function UnifiedMatchCenter({
         await Promise.resolve(onRefreshMatches?.(buildApiTuneParams(next)));
     };
 
+    const closeDispatchModal = () => {
+        if (sending) return;
+        setDispatchModalVisible(false);
+        setSingleTargetId(null);
+        setModalFeedback(null);
+    };
+
     const openDispatchForIds = (overrideId?: string) => {
         setSingleTargetId(overrideId || null);
+        setModalFeedback(null);
         setDispatchModalVisible(true);
     };
 
     const handleSendDispatch = async () => {
+        if (!entityId) {
+            const msg = "Missing lead or deal identifier. Please reload and try again.";
+            setModalFeedback({ type: "error", title: "Invalid Record", message: msg });
+            notifyNativeAlert("Invalid Record", msg);
+            return;
+        }
         if (dispatchTargetIds.length === 0) {
-            Alert.alert("Select Match", "Please select at least one item to dispatch.");
+            const msg = "Please select at least one item to dispatch.";
+            setModalFeedback({ type: "error", title: "Select Match", message: msg });
+            notifyNativeAlert("Select Match", msg);
             return;
         }
         if (selectedChannels.length === 0) {
-            Alert.alert("Select Channel", "Please select at least one communication channel.");
+            const msg = "Please select at least one communication channel.";
+            setModalFeedback({ type: "error", title: "Select Channel", message: msg });
+            notifyNativeAlert("Select Channel", msg);
             return;
         }
 
+        setModalFeedback(null);
         setSending(true);
         try {
             const toggles = {
@@ -346,18 +471,22 @@ export function UnifiedMatchCenter({
                       };
 
             const res = await api.post("/marketing/send-manual", payload);
-            if (res.data?.success || res.status === 200) {
+            const outcome = analyzeManualDispatchResponse(res?.data, selectedChannels);
+            if (outcome.ok) {
                 setDispatchModalVisible(false);
+                setModalFeedback(null);
                 if (!singleTargetId) setSelectedIds([]);
                 setSingleTargetId(null);
                 await Promise.resolve(onPostDispatch?.());
-                Alert.alert(
-                    "Dispatched",
-                    res.data?.message ||
-                        `Successfully dispatched via ${selectedChannels.map((c) => c.toUpperCase()).join(", ")}.`
-                );
+                setToastFeedback({
+                    type: outcome.partial ? "info" : "success",
+                    title: outcome.title,
+                    message: outcome.message,
+                });
+                notifyNativeAlert(outcome.title, outcome.message);
             } else {
-                Alert.alert("Dispatch Failed", res.data?.error || "Unable to complete dispatch.");
+                setModalFeedback({ type: "error", title: outcome.title, message: outcome.message });
+                notifyNativeAlert(outcome.title, outcome.message);
             }
         } catch (err: any) {
             const msg =
@@ -365,29 +494,50 @@ export function UnifiedMatchCenter({
                 err?.response?.data?.message ||
                 err?.message ||
                 "Failed to dispatch matches.";
-            Alert.alert("Dispatch Error", msg);
+            setModalFeedback({ type: "error", title: "Dispatch Error", message: msg });
+            notifyNativeAlert("Dispatch Error", msg);
         } finally {
             setSending(false);
         }
     };
 
     const handleSharePortfolio = async () => {
-        if (mode !== "lead" || dispatchTargetIds.length === 0) return;
+        if (mode !== "lead") return;
+        if (dispatchTargetIds.length === 0) {
+            const msg = "Please select at least one matched property first.";
+            setModalFeedback({ type: "error", title: "Select Match", message: msg });
+            notifyNativeAlert("Select Match", msg);
+            return;
+        }
+        setModalFeedback(null);
         setSharingPortfolio(true);
         try {
             const leadTitleName = entity
                 ? `${entity.firstName || ""} ${entity.lastName || ""}`.trim() || "Client"
                 : "Client";
+            const resolvedInventoryIds = dispatchTargetIds
+                .map((targetId) => {
+                    const matched = safeMatches.find(
+                        (m: any, idx: number) => String(m?._id || idx) === targetId
+                    );
+                    const inv = matched?.inventoryId?._id || matched?.inventoryId;
+                    return inv ? String(inv) : "";
+                })
+                .filter(Boolean);
+
             const res = await createCuratedPortfolio({
                 leadId: entityId,
                 dealIds: dispatchTargetIds,
+                ...(resolvedInventoryIds.length > 0 ? { inventoryIds: resolvedInventoryIds } : {}),
                 title: `Curated Properties for ${leadTitleName}`,
             });
             const token = res?.data?.token || res?.token;
             const url =
+                res?.data?.shareUrl ||
                 res?.data?.url ||
+                res?.shareUrl ||
                 res?.url ||
-                (token ? `https://bharatproperties.co/public/portfolio/${token}` : "");
+                (token ? `https://bharatproperties.co/p/${token}` : "");
             if (!url) {
                 throw new Error("Portfolio link could not be generated.");
             }
@@ -397,10 +547,20 @@ export function UnifiedMatchCenter({
                 url,
             });
             if (!shared) {
-                Alert.alert("Unavailable", "Unable to share portfolio link on this device.");
+                const msg = "Unable to share portfolio link on this device.";
+                setModalFeedback({ type: "error", title: "Unavailable", message: msg });
+                notifyNativeAlert("Unavailable", msg);
+            } else {
+                setModalFeedback({
+                    type: "success",
+                    title: "Portfolio Link Ready",
+                    message: Platform.OS === "web" ? `Copied link to clipboard: ${url}` : `Shared link: ${url}`,
+                });
             }
         } catch (err: any) {
-            Alert.alert("Portfolio Error", err?.response?.data?.error || err?.message || "Failed to generate link.");
+            const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || "Failed to generate link.";
+            setModalFeedback({ type: "error", title: "Portfolio Error", message: msg });
+            notifyNativeAlert("Portfolio Error", msg);
         } finally {
             setSharingPortfolio(false);
         }
@@ -467,6 +627,53 @@ export function UnifiedMatchCenter({
 
     return (
         <View style={styles.root}>
+            {toastFeedback && (
+                <View
+                    style={[
+                        styles.feedbackBanner,
+                        styles.rootToastBanner,
+                        toastFeedback.type === "error"
+                            ? styles.feedbackError
+                            : toastFeedback.type === "info"
+                              ? styles.feedbackInfo
+                              : styles.feedbackSuccess,
+                    ]}
+                    accessibilityRole="alert"
+                >
+                    <Ionicons
+                        name={
+                            toastFeedback.type === "error"
+                                ? "alert-circle-outline"
+                                : toastFeedback.type === "info"
+                                  ? "information-circle-outline"
+                                  : "checkmark-circle-outline"
+                        }
+                        size={18}
+                        color={
+                            toastFeedback.type === "error"
+                                ? "#DC2626"
+                                : toastFeedback.type === "info"
+                                  ? "#D97706"
+                                  : "#059669"
+                        }
+                    />
+                    <View style={{ flex: 1 }}>
+                        <Text style={[styles.feedbackTitle, { color: theme.text }]}>
+                            {toastFeedback.title}
+                        </Text>
+                        <Text style={[styles.feedbackMessage, { color: theme.textSecondary }]}>
+                            {toastFeedback.message}
+                        </Text>
+                    </View>
+                    <TouchableOpacity
+                        onPress={() => setToastFeedback(null)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Dismiss notification"
+                    >
+                        <Ionicons name="close" size={16} color={theme.textSecondary} />
+                    </TouchableOpacity>
+                </View>
+            )}
             <ScrollView
                 contentContainerStyle={[
                     styles.scrollContent,
@@ -1152,13 +1359,18 @@ export function UnifiedMatchCenter({
                 animationType="slide"
                 onRequestClose={() => setTuneModalVisible(false)}
             >
-                <View style={styles.modalBackdrop}>
-                    <View
+                <Pressable style={styles.modalBackdrop} onPress={() => setTuneModalVisible(false)}>
+                    <Pressable
                         style={[
                             styles.modalSheet,
                             { backgroundColor: isDark ? "#111827" : "#FFFFFF" },
                         ]}
+                        onPress={(e) => e.stopPropagation()}
                     >
+                        <ScrollView
+                            showsVerticalScrollIndicator={false}
+                            keyboardShouldPersistTaps="handled"
+                        >
                         <View style={styles.modalHeader}>
                             <View>
                                 <Text style={[styles.modalTitle, { color: theme.text }]}>
@@ -1312,8 +1524,9 @@ export function UnifiedMatchCenter({
                                 <Text style={styles.applyBtnText}>Apply & Re-Sync</Text>
                             </TouchableOpacity>
                         </View>
-                    </View>
-                </View>
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
             </Modal>
             )}
 
@@ -1323,37 +1536,81 @@ export function UnifiedMatchCenter({
                 visible={dispatchModalVisible}
                 transparent
                 animationType="fade"
-                onRequestClose={() => {
-                    setDispatchModalVisible(false);
-                    setSingleTargetId(null);
-                }}
+                onRequestClose={closeDispatchModal}
             >
-                <View style={styles.modalBackdrop}>
-                    <View
+                <Pressable style={styles.modalBackdrop} onPress={closeDispatchModal}>
+                    <Pressable
                         style={[
                             styles.modalSheet,
                             { backgroundColor: isDark ? "#111827" : "#FFFFFF" },
                         ]}
+                        onPress={(e) => e.stopPropagation()}
                     >
+                        <ScrollView
+                            showsVerticalScrollIndicator={false}
+                            keyboardShouldPersistTaps="handled"
+                        >
                         <View style={styles.modalHeader}>
-                            <View>
+                            <View style={{ flex: 1, paddingRight: 12 }}>
                                 <Text style={[styles.modalTitle, { color: theme.text }]}>
                                     Dispatch Strategy
                                 </Text>
                                 <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
                                     Sending {dispatchTargetIds.length} matched{" "}
                                     {mode === "deal" ? "lead(s)" : "property(s)"}
+                                    {dispatchTargetSummaries.length > 0
+                                        ? ` • ${dispatchTargetSummaries.slice(0, 2).join(", ")}${dispatchTargetSummaries.length > 2 ? ` +${dispatchTargetSummaries.length - 2}` : ""}`
+                                        : ""}
                                 </Text>
                             </View>
                             <TouchableOpacity
-                                onPress={() => {
-                                    setDispatchModalVisible(false);
-                                    setSingleTargetId(null);
-                                }}
+                                onPress={closeDispatchModal}
+                                accessibilityRole="button"
+                                accessibilityLabel="Close Dispatch Strategy"
                             >
                                 <Ionicons name="close" size={22} color={theme.textSecondary} />
                             </TouchableOpacity>
                         </View>
+
+                        {modalFeedback && (
+                            <View
+                                style={[
+                                    styles.feedbackBanner,
+                                    modalFeedback.type === "error"
+                                        ? styles.feedbackError
+                                        : modalFeedback.type === "info"
+                                          ? styles.feedbackInfo
+                                          : styles.feedbackSuccess,
+                                ]}
+                                accessibilityRole="alert"
+                            >
+                                <Ionicons
+                                    name={
+                                        modalFeedback.type === "error"
+                                            ? "alert-circle-outline"
+                                            : modalFeedback.type === "info"
+                                              ? "information-circle-outline"
+                                              : "checkmark-circle-outline"
+                                    }
+                                    size={17}
+                                    color={
+                                        modalFeedback.type === "error"
+                                            ? "#DC2626"
+                                            : modalFeedback.type === "info"
+                                              ? "#D97706"
+                                              : "#059669"
+                                    }
+                                />
+                                <View style={{ flex: 1 }}>
+                                    <Text style={[styles.feedbackTitle, { color: theme.text }]}>
+                                        {modalFeedback.title}
+                                    </Text>
+                                    <Text style={[styles.feedbackMessage, { color: theme.textSecondary }]}>
+                                        {modalFeedback.message}
+                                    </Text>
+                                </View>
+                            </View>
+                        )}
 
                         {/* Web-CRM Privacy Toggles */}
                         <Text style={[styles.tuneSectionLabel, { color: theme.textSecondary }]}>
@@ -1474,10 +1731,10 @@ export function UnifiedMatchCenter({
                         <View style={styles.modalFooterRow}>
                             <TouchableOpacity
                                 style={[styles.resetBtn, { borderColor: subtleBorder }]}
-                                onPress={() => {
-                                    setDispatchModalVisible(false);
-                                    setSingleTargetId(null);
-                                }}
+                                onPress={closeDispatchModal}
+                                disabled={sending}
+                                accessibilityRole="button"
+                                accessibilityLabel="Cancel Dispatch"
                             >
                                 <Text style={[styles.resetBtnText, { color: theme.textSecondary }]}>
                                     Cancel
@@ -1487,6 +1744,8 @@ export function UnifiedMatchCenter({
                                 style={[styles.applyBtn, sending && { opacity: 0.7 }]}
                                 onPress={handleSendDispatch}
                                 disabled={sending}
+                                accessibilityRole="button"
+                                accessibilityLabel="Dispatch Now"
                             >
                                 {sending ? (
                                     <ActivityIndicator size="small" color="#FFFFFF" />
@@ -1495,8 +1754,9 @@ export function UnifiedMatchCenter({
                                 )}
                             </TouchableOpacity>
                         </View>
-                    </View>
-                </View>
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
             </Modal>
             )}
         </View>
@@ -1742,7 +2002,39 @@ const styles = StyleSheet.create({
         borderTopRightRadius: 22,
         padding: 18,
         maxHeight: "88%",
+        width: "100%",
+        maxWidth: 540,
+        alignSelf: "center",
     },
+    feedbackBanner: {
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 10,
+    },
+    rootToastBanner: {
+        marginHorizontal: 14,
+        marginTop: 10,
+        marginBottom: 0,
+    },
+    feedbackError: {
+        backgroundColor: "rgba(239, 68, 68, 0.1)",
+        borderColor: "rgba(239, 68, 68, 0.35)",
+    },
+    feedbackSuccess: {
+        backgroundColor: "rgba(16, 185, 129, 0.1)",
+        borderColor: "rgba(16, 185, 129, 0.35)",
+    },
+    feedbackInfo: {
+        backgroundColor: "rgba(245, 158, 11, 0.1)",
+        borderColor: "rgba(245, 158, 11, 0.35)",
+    },
+    feedbackTitle: { fontSize: 12.5, fontWeight: "800" },
+    feedbackMessage: { fontSize: 12, fontWeight: "500", lineHeight: 16, marginTop: 1 },
     modalHeader: {
         flexDirection: "row",
         justifyContent: "space-between",

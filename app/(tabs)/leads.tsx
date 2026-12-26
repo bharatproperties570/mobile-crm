@@ -22,6 +22,7 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import { extractList, extractTotal, safeApiCall } from "@/services/api.helpers";
+import { seedDetailEntity } from "@/utils/detailCache";
 import api from "@/services/api";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
@@ -1168,7 +1169,7 @@ export default function LeadsScreen() {
                             accessibilityRole="button"
                             accessibilityLabel="Filter leads"
                         >
-                            <Ionicons name="options-outline" size={18} color="#FFFFFF" />
+                            <Ionicons name="funnel-outline" size={17} color="#FFFFFF" />
                             {activeFilterCount > 0 && (
                                 <View style={styles.filterBadge}>
                                     <Text style={[styles.filterBadgeText, { color: accents.heroBg }]}>{activeFilterCount}</Text>
@@ -1216,6 +1217,7 @@ export default function LeadsScreen() {
             activeRowRef.current = null;
             return;
         }
+        seedDetailEntity("lead", item._id, item);
         router.push(`/lead-detail?id=${item._id}`);
     }, [router]);
 

@@ -19,6 +19,12 @@ import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { getActivities } from "@/services/activities.service";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    readDetailSnapshot,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
@@ -91,9 +97,12 @@ export default function CompanyDetailScreen() {
     const getLookupValue = lookupCtx.getLookupValue;
     const { findUser, findTeam } = useUsers();
 
-    const [loading, setLoading] = useState(true);
-    const [company, setCompany] = useState<any>(null);
-    const [stats, setStats] = useState({ projects: 0, inventory: 0, deals: 0, revenue: 0 });
+    const initialCached = id ? getDetailMemoryCache<any>("company", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("company", String(id)) : null;
+
+    const [loading, setLoading] = useState(!Boolean(initialCached?.company || initialSeeded));
+    const [company, setCompany] = useState<any>(() => initialCached?.company || initialSeeded || null);
+    const [stats, setStats] = useState(() => initialCached?.stats || { projects: 0, inventory: 0, deals: 0, revenue: 0 });
     const {
         activeTab,
         tabScrollViewRef,
@@ -103,15 +112,16 @@ export default function CompanyDetailScreen() {
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
-    const [projects, setProjects] = useState<any[]>([]);
-    const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
-    const [associateInventory, setAssociateInventory] = useState<any[]>([]);
-    const [deals, setDeals] = useState<any[]>([]);
-    const [employees, setEmployees] = useState<any[]>([]);
-    const [activities, setActivities] = useState<any[]>([]);
+    const [projects, setProjects] = useState<any[]>(() => initialCached?.projects || []);
+    const [ownedInventory, setOwnedInventory] = useState<any[]>(() => initialCached?.ownedInventory || []);
+    const [associateInventory, setAssociateInventory] = useState<any[]>(() => initialCached?.associateInventory || []);
+    const [deals, setDeals] = useState<any[]>(() => initialCached?.deals || []);
+    const [employees, setEmployees] = useState<any[]>(() => initialCached?.employees || initialSeeded?.employees || []);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
 
     const lastFetchRef = useRef<number>(0);
     const lastFetchedIdRef = useRef<string | null>(null);
+    const hasRenderedRef = useRef<boolean>(Boolean(initialCached?.company || initialSeeded));
 
     const fetchAssociatedData = async (comp: any) => {
         try {
@@ -190,21 +200,34 @@ export default function CompanyDetailScreen() {
                 }
             });
 
+            const nextActs = Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : [];
             setProjects(projs);
             setDeals(fetchedDeals);
             setOwnedInventory(ownedList);
             setAssociateInventory(assocList);
-            setActivities(Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : []);
+            setActivities(nextActs);
 
             const rev = fetchedDeals
                 .filter((d: any) => d.stage === "Closed")
                 .reduce((acc: number, curr: any) => acc + (curr.price || curr.amount || 0), 0);
-            setStats({
+            const nextStats = {
                 projects: projs.length,
                 inventory: allInv.length,
                 deals: fetchedDeals.length,
                 revenue: rev,
-            });
+            };
+            setStats(nextStats);
+            writeDetailSnapshot("company", String(compId), {
+                company: comp,
+                stats: nextStats,
+                projects: projs,
+                ownedInventory: ownedList,
+                associateInventory: assocList,
+                deals: fetchedDeals,
+                employees: emps,
+                activities: nextActs,
+                timestamp: Date.now(),
+            }).catch(() => {});
         } catch (err) {
             console.error("Aggregation error:", err);
         }
@@ -218,23 +241,42 @@ export default function CompanyDetailScreen() {
             setLoading(false);
             return;
         }
-        if (lastFetchedIdRef.current !== idStr) {
-            setLoading(true);
+        if (lastFetchedIdRef.current !== idStr && !hasRenderedRef.current) {
+            const snap = await readDetailSnapshot<any>("company", idStr);
+            if (snap?.company) {
+                setCompany(snap.company);
+                if (snap.stats) setStats(snap.stats);
+                if (snap.projects) setProjects(snap.projects);
+                if (snap.ownedInventory) setOwnedInventory(snap.ownedInventory);
+                if (snap.associateInventory) setAssociateInventory(snap.associateInventory);
+                if (snap.deals) setDeals(snap.deals);
+                if (snap.employees) setEmployees(snap.employees);
+                if (snap.activities) setActivities(snap.activities);
+                hasRenderedRef.current = true;
+                setLoading(false);
+            } else {
+                setLoading(true);
+            }
         }
         try {
             const res = await api.get(`/companies/${id}`);
             if (res.data?.success) {
                 const compData = res.data.data;
                 setCompany(compData);
-                await fetchAssociatedData(compData);
+                hasRenderedRef.current = true;
+                setLoading(false);
                 lastFetchedIdRef.current = idStr;
                 lastFetchRef.current = Date.now();
-            } else {
+                // Load associated assets in background so company header/overview renders immediately
+                void fetchAssociatedData(compData);
+            } else if (!hasRenderedRef.current) {
                 Alert.alert("Error", "Company details not found");
             }
         } catch (error) {
             console.error("Failed to load company:", error);
-            Alert.alert("Error", "Could not load company details from server");
+            if (!hasRenderedRef.current) {
+                Alert.alert("Error", "Could not load company details from server");
+            }
         } finally {
             setLoading(false);
         }

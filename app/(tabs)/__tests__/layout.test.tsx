@@ -73,7 +73,7 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
     expect(navigate).toHaveBeenCalledWith('leads');
   });
 
-  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Bookings and keeps Rental Ops last', () => {
+  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Company -> Inventory -> Bookings and keeps Rental Ops last', () => {
     expect(TABS_CONFIG[TABS_CONFIG.length - 1].name).toBe('rental-field');
 
     const unsortedRoutes = [...routes].reverse();
@@ -87,7 +87,16 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
 
     const tabs = getAllByRole('tab');
     const labels = tabs.map((t: any) => t.props.accessibilityLabel);
-    expect(labels.slice(0, 6)).toEqual(['Home', 'Activities', 'Leads', 'Deals', 'Contacts', 'Bookings']);
+    expect(labels.slice(0, 8)).toEqual([
+      'Home',
+      'Activities',
+      'Leads',
+      'Deals',
+      'Contacts',
+      'Company',
+      'Inventory',
+      'Bookings',
+    ]);
     expect(labels[labels.length - 1]).toBe('Rental Ops');
   });
 

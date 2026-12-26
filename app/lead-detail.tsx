@@ -35,6 +35,11 @@ import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
 import { useLeadIntelligence } from "@/hooks/useLeadIntelligence";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
@@ -239,14 +244,19 @@ export default function LeadDetailScreen() {
     const { getLookupValue } = useLookup();
     const { findUser, findTeam } = useUsers();
 
-    const [lead, setLead] = useState<any>(null);
-    const [activities, setActivities] = useState<any[]>([]);
-    const [matchingDeals, setMatchingDeals] = useState<any[]>([]);
+    const initialCached = id ? getDetailMemoryCache<any>("lead", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("lead", String(id)) : null;
+
+    const [lead, setLead] = useState<any>(() => initialCached?.lead || initialSeeded || null);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+    const [matchingDeals, setMatchingDeals] = useState<any[]>(() => initialCached?.matchingDeals || []);
     const [matchExcluded, setMatchExcluded] = useState<any[]>([]);
     const [matchSuggestions, setMatchSuggestions] = useState<any[]>([]);
     const [matchLoading, setMatchLoading] = useState(false);
-    const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
+    const [ownedInventory, setOwnedInventory] = useState<any[]>(() => initialCached?.ownedInventory || []);
+    const hasInitialRenderData = Boolean(initialCached?.lead || initialSeeded);
+    const [loading, setLoading] = useState(!hasInitialRenderData);
+    const hasRenderedRef = useRef(hasInitialRenderData);
 
     const {
         activeTab,
@@ -266,9 +276,9 @@ export default function LeadDetailScreen() {
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
     const lastFetchRef = useRef<number>(0);
 
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
 
-    const [stageHistory, setStageHistory] = useState<any[]>([]);
+    const [stageHistory, setStageHistory] = useState<any[]>(() => initialCached?.stageHistory || []);
     const [leadScoreInfo, setLeadScoreInfo] = useState<any>(null);
     const [deleting, setDeleting] = useState(false);
 
@@ -328,31 +338,29 @@ export default function LeadDetailScreen() {
             }
 
             try {
-                console.log("[LeadDetail] Fetching data for ID:", id);
-
-                if (loading) {
+                if (!hasRenderedRef.current) {
                     const cachedData = await AsyncStorage.getItem(cacheKey);
                     if (cachedData) {
                         try {
                             const parsed = JSON.parse(cachedData);
-                            setLead(parsed.lead);
-                            setActivities(parsed.activities || []);
-                            setMatchingDeals(parsed.matchingDeals || []);
-                            setOwnedInventory(parsed.ownedInventory || []);
-                            setStageHistory(parsed.stageHistory || []);
-                            setLoading(false);
-                            Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
+                            if (parsed.lead) {
+                                setLead(parsed.lead);
+                                setActivities(parsed.activities || []);
+                                setMatchingDeals(parsed.matchingDeals || []);
+                                setOwnedInventory(parsed.ownedInventory || []);
+                                setStageHistory(parsed.stageHistory || []);
+                                hasRenderedRef.current = true;
+                                setLoading(false);
+                                fadeAnim.setValue(1);
+                            }
                         } catch {
                             console.warn("[LeadDetail] Cache parse error");
                         }
                     }
                 }
 
-                const [leadRes, timelineRes, matchRes, historyRes, scoreRes] = await Promise.all([
-                    getLeadById(id as string).catch((e) => {
-                        console.warn("Lead Fetch Error:", e);
-                        return null;
-                    }),
+                // Phase 1 (Critical Path): Fetch lead first & render immediately; secondary tabs hydrate in parallel
+                const secondaryPromise = Promise.all([
                     getUnifiedTimeline("Lead", id as string).catch((e) => {
                         console.warn("Timeline Fetch Error:", e);
                         return null;
@@ -368,10 +376,32 @@ export default function LeadDetailScreen() {
                     api.get(`/stage-engine/leads/scores`, { params: { leadId: id } }).catch(() => null),
                 ]);
 
+                const leadRes = await getLeadById(id as string).catch((e) => {
+                    console.warn("Lead Fetch Error:", e);
+                    return null;
+                });
+
                 const currentLead = leadRes?.data ?? leadRes;
                 if (!currentLead) {
                     console.warn("[LeadDetail] Lead not found in API response");
+                } else {
+                    setLead(currentLead);
+                    if (!hasRenderedRef.current) {
+                        hasRenderedRef.current = true;
+                        setLoading(false);
+                        Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                    }
                 }
+
+                // Start owned inventory in parallel with secondary endpoints rather than sequentially after them
+                const ownedInventoryPromise = currentLead?.contactDetails?._id
+                    ? getInventoryByContact(currentLead.contactDetails._id).catch(() => null)
+                    : Promise.resolve(null);
+
+                const [[timelineRes, matchRes, historyRes, scoreRes], ownedRes] = await Promise.all([
+                    secondaryPromise,
+                    ownedInventoryPromise,
+                ]);
 
                 const currentActivities = Array.isArray(timelineRes?.data)
                     ? timelineRes.data
@@ -389,23 +419,14 @@ export default function LeadDetailScreen() {
                 const scoreMap = scoreRes?.data?.scores || {};
                 const currentScoreInfo = id ? (scoreMap[String(id)] || null) : null;
 
-                let currentOwnedInventory: any[] = [];
-                if (currentLead && currentLead.contactDetails?._id) {
-                    try {
-                        const ownedRes = await getInventoryByContact(currentLead.contactDetails._id).catch(() => null);
-                        currentOwnedInventory = Array.isArray(ownedRes?.records)
-                            ? ownedRes.records
-                            : Array.isArray(ownedRes?.data)
-                            ? ownedRes.data
-                            : Array.isArray(ownedRes)
-                            ? ownedRes
-                            : [];
-                    } catch {
-                        console.warn("Owned Inventory Error");
-                    }
-                }
+                const currentOwnedInventory: any[] = Array.isArray(ownedRes?.records)
+                    ? ownedRes.records
+                    : Array.isArray(ownedRes?.data)
+                    ? ownedRes.data
+                    : Array.isArray(ownedRes)
+                    ? ownedRes
+                    : [];
 
-                setLead(currentLead);
                 setActivities(currentActivities);
                 setMatchingDeals(currentMatchingDeals);
                 setMatchExcluded(currentExcluded);
@@ -415,26 +436,28 @@ export default function LeadDetailScreen() {
                 setLeadScoreInfo(currentScoreInfo);
                 lastFetchRef.current = Date.now();
 
-                AsyncStorage.setItem(
-                    cacheKey,
-                    JSON.stringify({
+                if (currentLead) {
+                    writeDetailSnapshot("lead", String(id), {
                         lead: currentLead,
                         activities: currentActivities,
                         matchingDeals: currentMatchingDeals,
                         ownedInventory: currentOwnedInventory,
                         stageHistory: currentHistory,
                         timestamp: Date.now(),
-                    })
-                ).catch(() => {});
+                    }).catch(() => {});
+                }
 
-                Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+                if (!hasRenderedRef.current) {
+                    hasRenderedRef.current = true;
+                    Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                }
             } catch (error) {
                 console.error("Lead Detail Fetch Critical Error:", error);
             } finally {
                 setLoading(false);
             }
         },
-        [id, loading, fadeAnim]
+        [id, fadeAnim]
     );
 
     useFocusEffect(

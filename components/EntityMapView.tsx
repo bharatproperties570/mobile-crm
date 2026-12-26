@@ -10,8 +10,17 @@ import {
 } from 'react-native';
 import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MapView, Marker } from '@/components/MapComponent';
 import { getMapRegion, LatLngPoint } from '@/utils/mapCoordinates';
+
+export const MAP_TAB_BAR_HEIGHT = 66;
+export const MAP_TAB_BAR_MIN_OFFSET = 12;
+export const MAP_DECK_TAB_GAP = 12;
+
+export function getMapBottomDeckOffset(bottomInset = 0): number {
+    return Math.max(bottomInset || 0, MAP_TAB_BAR_MIN_OFFSET) + MAP_TAB_BAR_HEIGHT + MAP_DECK_TAB_GAP;
+}
 
 export interface MappedEntityEntry<T = any> {
     item: T;
@@ -122,7 +131,8 @@ function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | 
     document.getElementById('map').innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#64748b;font-size:13px;">Map tiles unavailable offline. Use the cards below to inspect coordinates.</div>';
     return;
   }
-  var map = L.map('map', { zoomControl: true }).setView([29.9695, 76.8783], 12);
+  var map = L.map('map', { zoomControl: false }).setView([29.9695, 76.8783], 12);
+  L.control.zoom({ position: 'topright' }).addTo(map);
   L.tileLayer('${tileUrl}', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
   var markersById = {};
   var bounds = [];
@@ -144,7 +154,7 @@ function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | 
   if (bounds.length === 1) {
     map.setView(bounds[0], 15);
   } else if (bounds.length > 1) {
-    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 15 });
+    map.fitBounds(bounds, { paddingTopLeft: [48, 56], paddingBottomRight: [48, 220], maxZoom: 15 });
   }
   window.addEventListener('message', function(ev) {
     var d = ev && ev.data;
@@ -170,6 +180,8 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
     onOpenItem,
     onSwitchToList,
 }: EntityMapViewProps<T, E>) {
+    const insets = useSafeAreaInsets();
+    const bottomDeckOffset = getMapBottomDeckOffset(insets?.bottom);
     const mapRef = useRef<any>(null);
     const iframeRef = useRef<any>(null);
     const [selectedId, setSelectedId] = useState<string | null>(entries[0]?.id || null);
@@ -220,7 +232,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
                 } else if (entries.length > 1 && mapRef.current?.fitToCoordinates) {
                     mapRef.current.fitToCoordinates(
                         entries.map((e) => e.coordinate),
-                        { edgePadding: { top: 70, right: 48, bottom: 160, left: 48 }, animated: true }
+                        { edgePadding: { top: 70, right: 48, bottom: bottomDeckOffset + 145, left: 48 }, animated: true }
                     );
                 }
             } catch {
@@ -228,7 +240,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
             }
         }, 120);
         return () => clearTimeout(timer);
-    }, [entries]);
+    }, [entries, bottomDeckOffset]);
 
     const handleSelectEntry = (entry: E) => {
         setSelectedId(entry.id);
@@ -272,7 +284,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
 
     if (entries.length === 0) {
         return (
-            <View style={[styles.emptyWrap, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
+            <View style={[styles.emptyWrap, { backgroundColor: isDark ? theme.background : '#F8FAFC', paddingBottom: bottomDeckOffset }]}>
                 <View style={[styles.emptyIconBox, { backgroundColor: accentColor + '15' }]}>
                     <Ionicons name="location-outline" size={40} color={accentColor} />
                 </View>
@@ -300,7 +312,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
                     {reasonMessage}
                 </Text>
             </View>
-            <ScrollView contentContainerStyle={styles.fallbackGrid} showsVerticalScrollIndicator={false}>
+            <ScrollView contentContainerStyle={[styles.fallbackGrid, { paddingBottom: bottomDeckOffset + 16 }]} showsVerticalScrollIndicator={false}>
                 {entries.map((entry) => {
                     const active = selectedEntry?.id === entry.id;
                     return (
@@ -357,14 +369,19 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
 
     const renderBottomDeck = () => {
         if (!selectedEntry) return null;
+        const selectedIndex = Math.max(0, entries.findIndex((e) => e.id === selectedEntry.id));
         return (
-            <View style={styles.bottomDeck} pointerEvents="box-none">
+            <View
+                testID="entity-map-bottom-deck"
+                style={[styles.bottomDeck, { bottom: bottomDeckOffset }]}
+                pointerEvents="box-none"
+            >
                 <View
                     style={[
                         styles.previewCard,
                         {
                             backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
-                            borderColor: theme.border,
+                            borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : theme.border,
                         },
                     ]}
                 >
@@ -375,8 +392,15 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
                                     <Text style={styles.pinBadgeText}>{selectedEntry.unitNo}</Text>
                                 </View>
                                 {Boolean(selectedEntry.badgeText && selectedEntry.badgeText !== '—') && (
-                                    <Text style={[styles.previewBadge, { color: theme.textMuted }]} numberOfLines={1}>
-                                        {selectedEntry.badgeText}
+                                    <View style={[styles.previewBadgePill, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F1F5F9' }]}>
+                                        <Text style={[styles.previewBadge, { color: theme.textMuted }]} numberOfLines={1}>
+                                            {selectedEntry.badgeText}
+                                        </Text>
+                                    </View>
+                                )}
+                                {entries.length > 1 && (
+                                    <Text style={[styles.previewCounter, { color: theme.textMuted }]}>
+                                        {selectedIndex + 1}/{entries.length}
                                     </Text>
                                 )}
                             </View>
@@ -541,20 +565,21 @@ const styles = StyleSheet.create({
         position: 'absolute',
         left: 12,
         right: 12,
-        bottom: 16,
+        bottom: 90,
         zIndex: 25,
     },
     previewCard: {
-        borderRadius: 16,
+        borderRadius: 18,
         borderWidth: 1,
         padding: 12,
         shadowColor: '#000',
-        shadowOpacity: 0.18,
-        shadowRadius: 12,
-        elevation: 8,
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.2,
+        shadowRadius: 14,
+        elevation: 10,
     },
     previewRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    previewTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+    previewTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4, flexWrap: 'wrap' },
     pinBadge: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -564,7 +589,14 @@ const styles = StyleSheet.create({
         borderRadius: 8,
     },
     pinBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
-    previewBadge: { fontSize: 11, fontWeight: '700', flexShrink: 1 },
+    previewBadgePill: {
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+        maxWidth: 130,
+    },
+    previewBadge: { fontSize: 10.5, fontWeight: '700' },
+    previewCounter: { fontSize: 10.5, fontWeight: '700', marginLeft: 'auto' },
     previewProject: { fontSize: 14, fontWeight: '800' },
     previewMetric: { fontSize: 13.5, fontWeight: '800', marginTop: 2 },
     previewBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },

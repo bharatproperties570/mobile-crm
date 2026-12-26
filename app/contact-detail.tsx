@@ -25,6 +25,11 @@ import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
@@ -102,11 +107,14 @@ export default function ContactDetailScreen() {
     const { getLookupValue } = useLookup();
     const { findUser, findTeam } = useUsers();
     const resolveField = (field: unknown, hint = "Any") => lv(field, hint, getLookupValue, findUser, findTeam);
-    const [contact, setContact] = useState<any>(null);
-    const [activities, setActivities] = useState<any[]>([]);
-    const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
-    const [historyInventory, setHistoryInventory] = useState<any[]>([]);
-    const [deals, setDeals] = useState<any[]>([]);
+    const initialCached = id ? getDetailMemoryCache<any>("contact", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("contact", String(id)) : null;
+
+    const [contact, setContact] = useState<any>(() => initialCached?.contact || initialSeeded || null);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+    const [ownedInventory, setOwnedInventory] = useState<any[]>(() => initialCached?.ownedInventory || []);
+    const [historyInventory, setHistoryInventory] = useState<any[]>(() => initialCached?.historyInventory || []);
+    const [deals, setDeals] = useState<any[]>(() => initialCached?.deals || []);
     const [rentalSummary, setRentalSummary] = useState<any>(null);
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
@@ -129,7 +137,9 @@ export default function ContactDetailScreen() {
         legacyDocuments: aggregatedLegacyDocs,
     });
     const hasFocusedDocsRef = useRef<boolean>(false);
-    const [loading, setLoading] = useState(true);
+    const hasInitialRenderData = Boolean(initialCached?.contact || initialSeeded);
+    const [loading, setLoading] = useState(!hasInitialRenderData);
+    const hasRenderedRef = useRef(hasInitialRenderData);
     const {
         activeTab,
         tabScrollViewRef,
@@ -139,7 +149,7 @@ export default function ContactDetailScreen() {
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const lastFetchRef = useRef<number>(0);
 
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
 
     const fetchData = useCallback(
         async (isRefresh = false) => {
@@ -149,17 +159,20 @@ export default function ContactDetailScreen() {
             if (!isRefresh && lastFetchRef.current && now - lastFetchRef.current < 120000) return;
 
             try {
-                if (loading) {
+                if (!hasRenderedRef.current) {
                     const cachedData = await AsyncStorage.getItem(cacheKey);
                     if (cachedData) {
                         const parsed = JSON.parse(cachedData);
-                        setContact(parsed.contact);
-                        setActivities(parsed.activities || []);
-                        setOwnedInventory(parsed.ownedInventory || []);
-                        setHistoryInventory(parsed.historyInventory || []);
-                        setDeals(parsed.deals || []);
-                        setLoading(false);
-                        Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
+                        if (parsed.contact) {
+                            setContact(parsed.contact);
+                            setActivities(parsed.activities || []);
+                            setOwnedInventory(parsed.ownedInventory || []);
+                            setHistoryInventory(parsed.historyInventory || []);
+                            setDeals(parsed.deals || []);
+                            hasRenderedRef.current = true;
+                            setLoading(false);
+                            fadeAnim.setValue(1);
+                        }
                     }
                 }
 
@@ -175,20 +188,17 @@ export default function ContactDetailScreen() {
                     }
                 };
 
-                const contactTask = getContactById(id as string).then((res) => res?.data ?? res);
-                const timelineTask = getUnifiedTimeline("contact", id as string).then((res) =>
-                    Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []
-                );
-
-                const [currentContact, currentActivities] = await Promise.all([
-                    contactTask.catch((e) => {
-                        console.error("Contact fetch failed:", e.message);
-                        return null;
-                    }),
-                    timelineTask.catch((e) => {
+                // Fire secondary endpoints immediately in parallel while rendering core contact first
+                const timelinePromise = getUnifiedTimeline("contact", id as string)
+                    .then((res) => (Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []))
+                    .catch((e) => {
                         console.error("Timeline fetch failed:", e.message);
                         return [];
-                    }),
+                    });
+                const secondaryAssetsPromise = Promise.all([
+                    safeFetch(getInventoryByContact(id as string), [], "Inventory"),
+                    safeFetch(getInventoryHistoryByContact(id as string), [], "History"),
+                    safeFetch(getDeals({ contactId: id as string }), [], "Deals"),
                 ]);
                 if (typeof getContactRentalSummary === "function") {
                     getContactRentalSummary(id as string)
@@ -196,36 +206,47 @@ export default function ContactDetailScreen() {
                         .catch(() => {});
                 }
 
+                const currentContact = await getContactById(id as string)
+                    .then((res) => res?.data ?? res)
+                    .catch((e) => {
+                        console.error("Contact fetch failed:", e.message);
+                        return null;
+                    });
+
                 if (currentContact) {
                     setContact(currentContact);
+                    if (!hasRenderedRef.current) {
+                        hasRenderedRef.current = true;
+                        setLoading(false);
+                        Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                    }
                 }
-                setActivities(currentActivities);
 
-                const [currentInventory, currentHistory, currentDeals] = await Promise.all([
-                    safeFetch(getInventoryByContact(id as string), [], "Inventory"),
-                    safeFetch(getInventoryHistoryByContact(id as string), [], "History"),
-                    safeFetch(getDeals({ contactId: id as string }), [], "Deals"),
+                const [currentActivities, [currentInventory, currentHistory, currentDeals]] = await Promise.all([
+                    timelinePromise,
+                    secondaryAssetsPromise,
                 ]);
 
+                setActivities(currentActivities);
                 setOwnedInventory(currentInventory);
                 setHistoryInventory(currentHistory);
                 setDeals(currentDeals);
                 lastFetchRef.current = Date.now();
 
-                AsyncStorage.setItem(
-                    cacheKey,
-                    JSON.stringify({
+                if (currentContact || contact) {
+                    writeDetailSnapshot("contact", String(id), {
                         contact: currentContact || contact,
                         activities: currentActivities,
                         ownedInventory: currentInventory,
                         historyInventory: currentHistory,
                         deals: currentDeals,
                         timestamp: Date.now(),
-                    })
-                ).catch((e) => console.warn("Cache save error:", e));
+                    }).catch((e) => console.warn("Cache save error:", e));
+                }
 
-                if (loading) {
-                    Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+                if (!hasRenderedRef.current) {
+                    hasRenderedRef.current = true;
+                    Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
                 }
             } catch (error: any) {
                 console.error("Contact Detail Fetch error:", error.message, error.response?.status);
@@ -233,7 +254,7 @@ export default function ContactDetailScreen() {
                 setLoading(false);
             }
         },
-        [id, loading, fadeAnim]
+        [id, fadeAnim]
     );
 
     useFocusEffect(

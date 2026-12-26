@@ -23,6 +23,12 @@ import { getProjectById, deleteProject, getProjectAnalytics, getProjectLeads, ty
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
 import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    readDetailSnapshot,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
+import {
     getDocumentLifecycleInfo,
     isInventoryMediaVideo,
     partitionInventoryDocuments,
@@ -65,14 +71,19 @@ export default function ProjectDetailScreen() {
     const { findUser, findTeam } = useUsers();
     const resolveField = (field: unknown, hint = "Any") => lv(field, hint, getLookupValue, findUser, findTeam);
 
-    const [project, setProject] = useState<Project | null>(null);
-    const [activities, setActivities] = useState<any[]>([]);
-    const [projectLeads, setProjectLeads] = useState<any[]>([]);
-    const [projectAnalytics, setProjectAnalytics] = useState<any>(null);
-    const [loading, setLoading] = useState(true);
+    const initialCached = id ? getDetailMemoryCache<any>("project", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("project", String(id)) : null;
+    const hasInitialRenderData = Boolean(initialCached?.project || initialSeeded);
+
+    const [project, setProject] = useState<Project | null>(() => initialCached?.project || initialSeeded || null);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+    const [projectLeads, setProjectLeads] = useState<any[]>(() => initialCached?.projectLeads || []);
+    const [projectAnalytics, setProjectAnalytics] = useState<any>(() => initialCached?.projectAnalytics || null);
+    const [loading, setLoading] = useState(!hasInitialRenderData);
     const hasFocusedOnceRef = useRef<boolean>(false);
     const lastFetchRef = useRef<number>(0);
     const lastFetchedIdRef = useRef<string | null>(null);
+    const hasRenderedRef = useRef<boolean>(hasInitialRenderData);
 
     const legacyProjectResources = (() => {
         const tagged = [
@@ -106,7 +117,7 @@ export default function ProjectDetailScreen() {
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
 
     const fetchData = useCallback(async (isRefresh = false) => {
         if (!id) return;
@@ -116,36 +127,69 @@ export default function ProjectDetailScreen() {
             setLoading(false);
             return;
         }
-        if (lastFetchedIdRef.current !== idStr) setLoading(true);
+        if (lastFetchedIdRef.current !== idStr && !hasRenderedRef.current) {
+            const snap = await readDetailSnapshot<any>("project", idStr);
+            if (snap?.project) {
+                setProject(snap.project);
+                if (snap.activities) setActivities(snap.activities);
+                if (snap.projectLeads) setProjectLeads(snap.projectLeads);
+                if (snap.projectAnalytics) setProjectAnalytics(snap.projectAnalytics);
+                hasRenderedRef.current = true;
+                setLoading(false);
+                fadeAnim.setValue(1);
+            } else {
+                setLoading(true);
+            }
+        }
         try {
-            const [projRes, actRes] = await Promise.all([
-                getProjectById(id as string),
-                getActivities({ entityId: id as string, limit: 100 }),
-            ]);
+            const actPromise = getActivities({ entityId: id as string, limit: 100 }).catch(() => null);
+            const leadsPromise =
+                typeof getProjectLeads === "function" ? getProjectLeads(id as string).catch(() => null) : Promise.resolve(null);
+            const analyticsPromise =
+                typeof getProjectAnalytics === "function" ? getProjectAnalytics(id as string).catch(() => null) : Promise.resolve(null);
 
+            // Phase 1: Render project core immediately
+            const projRes = await getProjectById(id as string);
             const found = projRes.data || projRes.record || projRes;
-            setProject(found || null);
-            setActivities(Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : []);
+            if (found) {
+                setProject(found);
+                if (!hasRenderedRef.current) {
+                    hasRenderedRef.current = true;
+                    setLoading(false);
+                    Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                }
+            }
             lastFetchedIdRef.current = idStr;
             lastFetchRef.current = Date.now();
 
-            Promise.allSettled([
-                typeof getProjectLeads === "function" ? getProjectLeads(id as string).catch(() => null) : Promise.resolve(null),
-                typeof getProjectAnalytics === "function" ? getProjectAnalytics(id as string).catch(() => null) : Promise.resolve(null),
-            ]).then(([leadsR, analyticsR]) => {
-                if (leadsR.status === "fulfilled" && leadsR.value) {
-                    const list = Array.isArray(leadsR.value?.data) ? leadsR.value.data : (Array.isArray(leadsR.value) ? leadsR.value : []);
-                    setProjectLeads(list);
-                }
-                if (analyticsR.status === "fulfilled" && analyticsR.value) {
-                    setProjectAnalytics(analyticsR.value?.data || analyticsR.value);
-                }
-            });
+            const [actRes, leadsRes, analyticsRes] = await Promise.all([actPromise, leadsPromise, analyticsPromise]);
+            const nextActs = Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : [];
+            const nextLeads = Array.isArray(leadsRes?.data) ? leadsRes.data : Array.isArray(leadsRes) ? leadsRes : [];
+            const nextAnalytics = analyticsRes?.data || analyticsRes || null;
 
-            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
+            setActivities(nextActs);
+            if (leadsRes) setProjectLeads(nextLeads);
+            if (analyticsRes) setProjectAnalytics(nextAnalytics);
+
+            if (found) {
+                writeDetailSnapshot("project", idStr, {
+                    project: found,
+                    activities: nextActs,
+                    projectLeads: nextLeads,
+                    projectAnalytics: nextAnalytics,
+                    timestamp: Date.now(),
+                }).catch(() => {});
+            }
+
+            if (!hasRenderedRef.current) {
+                hasRenderedRef.current = true;
+                Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+            }
         } catch (err) {
             console.error("[ProjectDetail] Fetch error:", err);
-            Alert.alert("Error", "Could not load project info. Please try again.");
+            if (!hasRenderedRef.current) {
+                Alert.alert("Error", "Could not load project info. Please try again.");
+            }
         } finally {
             setLoading(false);
             setRefreshing(false);

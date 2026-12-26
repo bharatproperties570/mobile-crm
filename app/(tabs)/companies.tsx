@@ -11,6 +11,7 @@ import { Swipeable } from "react-native-gesture-handler";
 import { getCompanies, type Company } from "@/services/companies.service";
 import { lookupVal, safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
 import { useTheme } from "@/context/ThemeContext";
+import { seedDetailEntity } from "@/utils/detailCache";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
@@ -556,6 +557,7 @@ export default function CompaniesScreen() {
             activeRowRef.current = null;
             return;
         }
+        seedDetailEntity("company", item._id, item);
         router.push(`/company-detail?id=${item._id}`);
     }, [router]);
 

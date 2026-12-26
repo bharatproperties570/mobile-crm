@@ -268,19 +268,120 @@ describe('UnifiedMatchCenter', () => {
     });
 
     // Curated Portfolio Share inside Dispatch modal
+    (createCuratedPortfolio as jest.Mock).mockResolvedValueOnce({
+      data: { token: 'tok-123', shareUrl: 'https://bharatproperties.co/p/tok-123' },
+    });
     fireEvent.press(getByLabelText('Send to A-101 • Skyline Residency'));
     fireEvent.press(getByText('Share Curated Portfolio Link'));
     await waitFor(() => {
       expect(createCuratedPortfolio).toHaveBeenCalledWith({
         leadId: 'lead-500',
         dealIds: ['deal-55'],
+        inventoryIds: ['inv-55'],
         title: 'Curated Properties for Aarav Mehta',
       });
       expect(shareContent).toHaveBeenCalledWith(
         expect.objectContaining({
-          url: 'https://bharatproperties.co/public/portfolio/tok-123',
+          url: 'https://bharatproperties.co/p/tok-123',
         })
       );
+    });
+  });
+
+  it('keeps Dispatch Strategy modal open with inline error on validation, HTTP 200 success:false, or all-channel failure, and renders toast on partial/success dispatch', async () => {
+    const onPostDispatch = jest.fn();
+    const sampleDealMatches = [
+      {
+        _id: 'deal-77',
+        inventoryId: 'inv-77',
+        unitNo: 'B-204',
+        projectName: 'Crown Plaza',
+        stage: 'Open',
+        price: 8200000,
+        score: 84,
+      },
+    ];
+
+    const { getByText, getAllByText, getByLabelText, queryByText } = render(
+      <UnifiedMatchCenter
+        mode="lead"
+        entityId="lead-700"
+        entity={{ _id: 'lead-700', firstName: 'Riya', lastName: 'Kapoor' }}
+        matches={sampleDealMatches}
+        onPostDispatch={onPostDispatch}
+      />
+    );
+
+    // Open Dispatch Strategy via checkbox + sticky Send button
+    fireEvent.press(getByLabelText('Select B-204 • Crown Plaza'));
+    const sendButtons = getAllByText('Send (1)');
+    fireEvent.press(sendButtons[sendButtons.length - 1]);
+    expect(getByText('Dispatch Strategy')).toBeTruthy();
+
+    // 1. Validation error when no channels are selected
+    fireEvent.press(getByLabelText('WhatsApp API'));
+    fireEvent.press(getByLabelText('Email'));
+    fireEvent.press(getByLabelText('Dispatch Now'));
+    expect(getByText('Select Channel')).toBeTruthy();
+    expect(getByText('Please select at least one communication channel.')).toBeTruthy();
+    expect(api.post).not.toHaveBeenCalled();
+
+    // 2. Backend HTTP 200 with all channels failed stays open and shows exact channel failure
+    fireEvent.press(getByLabelText('WhatsApp API'));
+    (api.post as jest.Mock).mockResolvedValueOnce({
+      status: 200,
+      data: {
+        success: true,
+        results: [
+          {
+            leadId: 'lead-700',
+            results: [{ channel: 'whatsapp', status: 'failed', error: 'Template rejected' }],
+          },
+        ],
+      },
+    });
+    fireEvent.press(getByLabelText('Dispatch Now'));
+    await waitFor(() => {
+      expect(getByText('Dispatch Failed')).toBeTruthy();
+      expect(getByText('WHATSAPP: Template rejected')).toBeTruthy();
+    });
+    expect(getByText('Dispatch Strategy')).toBeTruthy();
+    expect(onPostDispatch).not.toHaveBeenCalled();
+
+    // 3. Backend HTTP 200 with success:false & message stays open and surfaces message
+    (api.post as jest.Mock).mockResolvedValueOnce({
+      status: 200,
+      data: { success: false, message: 'No properties found.' },
+    });
+    fireEvent.press(getByLabelText('Dispatch Now'));
+    await waitFor(() => {
+      expect(getByText('No properties found.')).toBeTruthy();
+    });
+
+    // 4. Partial channel success closes modal, refreshes matches, and shows inline banner
+    fireEvent.press(getByLabelText('Email'));
+    (api.post as jest.Mock).mockResolvedValueOnce({
+      status: 200,
+      data: {
+        success: true,
+        results: [
+          {
+            leadId: 'lead-700',
+            results: [
+              { channel: 'whatsapp', status: 'success' },
+              { channel: 'email', status: 'skipped', error: 'Lead email missing' },
+            ],
+          },
+        ],
+      },
+    });
+    fireEvent.press(getByLabelText('Dispatch Now'));
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledTimes(3);
+      expect(onPostDispatch).toHaveBeenCalled();
+      expect(getByText('Partially Dispatched')).toBeTruthy();
+      expect(getByText(/Sent via WHATSAPP\. Failed\/skipped: EMAIL: Lead email missing/)).toBeTruthy();
+      expect(queryByText('Dispatch Strategy')).toBeNull();
     });
   });
 });

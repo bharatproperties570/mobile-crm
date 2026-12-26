@@ -22,6 +22,7 @@ import { resolveThemeAccents } from "@/utils/themeAccents";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { useAuth } from "@/context/AuthContext";
+import { seedDetailEntity } from "@/utils/detailCache";
 import DealFilterModal from "@/components/filter/DealFilterModal";
 import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
 import {
@@ -1098,6 +1099,7 @@ export default function DealsScreen() {
         const amount = item.price || item.amount || 0;
         const associate = resolveName(item.associatedContact, getLookupValue, findUser);
 
+        seedDetailEntity("deal", item._id, item);
         router.push({
             pathname: "/deal-detail",
             params: {

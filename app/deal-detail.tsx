@@ -39,6 +39,11 @@ import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import { getDealHealth } from "@/services/stageEngine.service";
 import { getSizeLabel } from "@/utils/format.utils";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
 import { safeApiCall } from "@/services/api.helpers";
 import DealPriceJourneyCard from "./components/DealPriceJourneyCard";
 import { shareContent } from "@/utils/share";
@@ -266,7 +271,12 @@ export default function DealDetailScreen() {
     const { getLookupValue } = useLookup();
     const { findUser, findTeam } = useUsers();
 
+    const initialCached = id ? getDetailMemoryCache<any>("deal", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("deal", String(id)) : null;
+
     const [deal, setDeal] = useState<any>(() => {
+        if (initialCached?.deal) return initialCached.deal;
+        if (initialSeeded) return initialSeeded;
         if (ghost_unitNo) {
             return {
                 _id: id,
@@ -280,12 +290,14 @@ export default function DealDetailScreen() {
         }
         return null;
     });
-    const [activities, setActivities] = useState<any[]>([]);
-    const [matchingLeads, setMatchingLeads] = useState<any[]>([]);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+    const [matchingLeads, setMatchingLeads] = useState<any[]>(() => initialCached?.matchingLeads || []);
     const [matchExcluded, setMatchExcluded] = useState<any[]>([]);
     const [matchSuggestions, setMatchSuggestions] = useState<any[]>([]);
     const [matchLoading, setMatchLoading] = useState(false);
-    const [loading, setLoading] = useState(!ghost_unitNo);
+    const hasInitialRenderData = Boolean(initialCached?.deal || initialSeeded || ghost_unitNo);
+    const [loading, setLoading] = useState(!hasInitialRenderData);
+    const hasRenderedRef = useRef(hasInitialRenderData);
     const {
         activeTab,
         setActiveTab,
@@ -295,14 +307,16 @@ export default function DealDetailScreen() {
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
     const [isActionModalVisible, setIsActionModalVisible] = useState(false);
-    const [dealHealth, setDealHealth] = useState<{ score: number; label: string; color: string } | null>(null);
-    const [valuation, setValuation] = useState<any>(null);
+    const [dealHealth, setDealHealth] = useState<{ score: number; label: string; color: string } | null>(
+        () => initialCached?.dealHealth || null
+    );
+    const [valuation, setValuation] = useState<any>(() => initialCached?.valuation || null);
     const [showCostSheet, setShowCostSheet] = useState(false);
     const [selectedStageIntel, setSelectedStageIntel] = useState<SelectedStageIntelPayload | null>(null);
     const lastFetchRef = useRef<number>(0);
 
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const [stageHistory, setStageHistory] = useState<any[]>([]);
+    const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
+    const [stageHistory, setStageHistory] = useState<any[]>(() => initialCached?.stageHistory || []);
     const [generatingPdf, setGeneratingPdf] = useState(false);
     const [sanitizing, setSanitizing] = useState(false);
     const [analytics, setAnalytics] = useState<any>(null);
@@ -431,7 +445,7 @@ export default function DealDetailScreen() {
             if (!isRefresh && lastFetchRef.current && now - lastFetchRef.current < 120000) return;
 
             try {
-                if (loading) {
+                if (!hasRenderedRef.current) {
                     const cacheData = await AsyncStorage.getItem(cacheKey);
                     if (cacheData) {
                         const parsed = JSON.parse(cacheData);
@@ -439,42 +453,56 @@ export default function DealDetailScreen() {
                         if (parsed.activities) setActivities(parsed.activities);
                         if (parsed.matchingLeads) setMatchingLeads(parsed.matchingLeads);
                         if (parsed.dealHealth) setDealHealth(parsed.dealHealth);
+                        if (parsed.valuation) setValuation(parsed.valuation);
+                        if (parsed.stageHistory) setStageHistory(parsed.stageHistory);
+                        hasRenderedRef.current = true;
                         setLoading(false);
-                        Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
+                        fadeAnim.setValue(1);
                     }
                 }
 
-                const [dealRes, timelineRes, matchRes, healthRes, valuationRes, historyRes] =
-                    await Promise.all([
-                        getDealById(id as string).catch((e) => {
-                            console.warn("Deal Fetch Error:", e);
+                // Phase 1 (Critical Path): Hydrate core deal immediately so screen never blocks on secondary tabs
+                const secondaryPromise = Promise.all([
+                    getUnifiedTimeline("deal", id as string).catch((e) => {
+                        console.warn("Timeline Fetch Error:", e);
+                        return null;
+                    }),
+                    getMatchingLeads(id as string).catch((e) => {
+                        console.warn("Match Fetch Error:", e);
+                        return null;
+                    }),
+                    getDealHealth(id as string).catch((e) => {
+                        console.warn("Health Fetch Error:", e);
+                        return null;
+                    }),
+                    api
+                        .post("/valuation/calculate", { dealId: id, buyerGender: "male" })
+                        .catch((e) => {
+                            console.warn("Valuation Error:", e);
                             return null;
                         }),
-                        getUnifiedTimeline("deal", id as string).catch((e) => {
-                            console.warn("Timeline Fetch Error:", e);
-                            return null;
-                        }),
-                        getMatchingLeads(id as string).catch((e) => {
-                            console.warn("Match Fetch Error:", e);
-                            return null;
-                        }),
-                        getDealHealth(id as string).catch((e) => {
-                            console.warn("Health Fetch Error:", e);
-                            return null;
-                        }),
-                        api
-                            .post("/valuation/calculate", { dealId: id, buyerGender: "male" })
-                            .catch((e) => {
-                                console.warn("Valuation Error:", e);
-                                return null;
-                            }),
-                        api.get(`/stage-engine/deals/${id}/history`).catch((e) => {
-                            console.warn("History Fetch Error:", e);
-                            return null;
-                        }),
-                    ]);
+                    api.get(`/stage-engine/deals/${id}/history`).catch((e) => {
+                        console.warn("History Fetch Error:", e);
+                        return null;
+                    }),
+                ]);
 
+                const dealRes = await getDealById(id as string).catch((e) => {
+                    console.warn("Deal Fetch Error:", e);
+                    return null;
+                });
                 const currentDeal = dealRes?.data ?? dealRes?.deal ?? dealRes;
+                if (currentDeal) {
+                    setDeal(currentDeal);
+                    if (!hasRenderedRef.current) {
+                        hasRenderedRef.current = true;
+                        setLoading(false);
+                        Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                    }
+                }
+
+                const [timelineRes, matchRes, healthRes, valuationRes, historyRes] = await secondaryPromise;
+
                 const currentActivities = Array.isArray(timelineRes?.data)
                     ? timelineRes.data
                     : Array.isArray(timelineRes)
@@ -495,7 +523,6 @@ export default function DealDetailScreen() {
                 const currentValuation = valuationRes?.data?.data || null;
                 const currentHistory = historyRes?.data?.stageHistory || [];
 
-                setDeal(currentDeal);
                 setActivities(currentActivities);
                 setMatchingLeads(currentMatchingLeads);
                 setMatchExcluded(currentExcluded);
@@ -506,22 +533,20 @@ export default function DealDetailScreen() {
                 lastFetchRef.current = Date.now();
 
                 if (currentDeal) {
-                    AsyncStorage.setItem(
-                        cacheKey,
-                        JSON.stringify({
-                            deal: currentDeal,
-                            activities: currentActivities,
-                            matchingLeads: currentMatchingLeads,
-                            dealHealth: currentHealth,
-                            valuation: currentValuation,
-                            stageHistory: currentHistory,
-                            timestamp: Date.now(),
-                        })
-                    ).catch((e) => console.warn("Cache save error:", e));
+                    writeDetailSnapshot("deal", String(id), {
+                        deal: currentDeal,
+                        activities: currentActivities,
+                        matchingLeads: currentMatchingLeads,
+                        dealHealth: currentHealth,
+                        valuation: currentValuation,
+                        stageHistory: currentHistory,
+                        timestamp: Date.now(),
+                    }).catch((e) => console.warn("Cache save error:", e));
                 }
 
-                if (loading) {
-                    Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+                if (!hasRenderedRef.current) {
+                    hasRenderedRef.current = true;
+                    Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
                 }
             } catch (error) {
                 console.error("Deal Detail Fetch error:", error);
@@ -529,7 +554,7 @@ export default function DealDetailScreen() {
                 setLoading(false);
             }
         },
-        [id, loading, fadeAnim]
+        [id, fadeAnim]
     );
 
     const refreshMatches = useCallback(async (tune?: MatchTuneParams) => {
@@ -702,13 +727,6 @@ export default function DealDetailScreen() {
                 buyerEmail
                     ? Linking.openURL(`mailto:${buyerEmail}`)
                     : Alert.alert("No Email", "Email address not available"),
-        },
-        {
-            key: "promote",
-            label: "Promote",
-            icon: "megaphone-outline",
-            color: "#A78BFA",
-            onPress: () => router.push(`/promote-studio?dealId=${id}&type=Deal`),
         },
         {
             key: "share",

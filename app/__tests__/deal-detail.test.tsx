@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Linking } from 'react-native';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearDetailCacheForTests } from '@/utils/detailCache';
 import DealDetailScreen from '../deal-detail';
 import { getDealById } from '@/services/deals.service';
 import { getUnifiedTimeline } from '@/services/activities.service';
@@ -241,6 +242,7 @@ describe('DealDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    clearDetailCacheForTests();
     await AsyncStorage.clear();
     jest.spyOn(Linking, 'openURL').mockResolvedValue(true as any);
     jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
@@ -459,6 +461,8 @@ describe('DealDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     const { getAllByText, getByTestId, getByText, queryByText } = render(<DealDetailScreen />);
 
     await waitFor(() => expect(getByText('Deal Details')).toBeTruthy(), { timeout: 4000 });
+    expect(queryByText('Promote')).toBeNull();
+    expect(getByText('Share')).toBeTruthy();
     expect(getAllByText('Match')).toHaveLength(1);
     expect(getByText('Matched Leads')).toBeTruthy();
     expect(queryByText('Negotiation · Sell')).toBeNull();

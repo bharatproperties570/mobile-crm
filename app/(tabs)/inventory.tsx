@@ -18,6 +18,7 @@ import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
+import { seedDetailEntity } from "@/utils/detailCache";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import InventoryFilterModal from "./inventory/InventoryFilterModal";
@@ -719,6 +720,7 @@ export default function InventoryScreen() {
             activeRowRef.current = null;
             return;
         }
+        seedDetailEntity("inventory", item._id, item);
         router.push({
             pathname: "/inventory-detail",
             params: {
