@@ -68,11 +68,6 @@ const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project;
 
                     <View style={styles.identityGroup}>
                         <View style={styles.codePillRow}>
-                            <View style={[styles.projectIdPill, { backgroundColor: accents.primaryTint }]}>
-                                <Text style={[styles.projectId, { color: accents.primary }]}>
-                                    PRJ-{project._id.substring(0, 6).toUpperCase()}
-                                </Text>
-                            </View>
                             {Boolean(project.isPublished) && (
                                 <View style={[styles.livePill, { backgroundColor: isDark ? "rgba(52, 211, 153, 0.15)" : "#10B98115" }]}>
                                     <Ionicons name="globe" size={11} color={isDark ? "#34D399" : "#10B981"} />
@@ -976,12 +971,6 @@ const styles = StyleSheet.create({
         gap: 6,
         marginBottom: 4,
     },
-    projectIdPill: {
-        paddingHorizontal: 7,
-        paddingVertical: 2,
-        borderRadius: 6,
-    },
-    projectId: { fontSize: 10, fontWeight: "800", textTransform: "uppercase", letterSpacing: 0.3 },
     livePill: {
         flexDirection: "row",
         alignItems: "center",
