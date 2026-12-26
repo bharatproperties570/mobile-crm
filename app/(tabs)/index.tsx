@@ -13,7 +13,6 @@ import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
-import { useCallTracking } from "@/context/CallTrackingContext";
 import { useUsers } from "@/context/UserContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/context/AuthContext";
@@ -445,7 +444,6 @@ export default function MissionControlScreen() {
     const appWidth = useAppWidth();
     const { isDark, accents, pageBg, cardBg, cardBorder, subBoxBg, primaryText, secondaryText, mutedText, accentBlue } = getDashColors(themeCtx);
     const { getLookupValue } = useLookup();
-    const { simulateIncomingCall } = useCallTracking();
     const { isAuthenticated, user } = useAuth();
     const { canView, hasRentalCapability } = usePermissions();
     const { unreadCount } = useNotifications();
@@ -1309,14 +1307,6 @@ export default function MissionControlScreen() {
                                         }}>
                                             <Ionicons name="settings-outline" size={19} color="#FFFFFF" />
                                         </Animated.View>
-                                    </TouchableOpacity>
-                                    {/* Simulation Button for Testing */}
-                                    <TouchableOpacity
-                                        style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
-                                        onPress={() => simulateIncomingCall('9416031737')}
-                                        accessibilityLabel="Simulate incoming call"
-                                    >
-                                        <Ionicons name="flask" size={18} color="#FFFFFF" />
                                     </TouchableOpacity>
                                 </View>
                             </View>

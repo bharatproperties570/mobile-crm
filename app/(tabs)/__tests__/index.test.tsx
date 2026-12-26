@@ -237,7 +237,7 @@ describe('MissionControlScreen (Dashboard)', () => {
   });
 
   it('renders Sales Dashboard with Navy Hero Header and preserves every KPI, widget, and handler', async () => {
-    const { getByText, getAllByText, getByLabelText } = render(<MissionControlScreen />);
+    const { getByText, getAllByText, getByLabelText, queryByLabelText } = render(<MissionControlScreen />);
 
     await waitFor(() => expect(getByText('Intelligence Pulse')).toBeTruthy());
 
@@ -276,9 +276,8 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('Prioritize Sector 82 hot inquiries today.')).toBeTruthy();
     expect(getByText('Follow-up Call with Karan')).toBeTruthy();
 
-    // Quick action + Hero actions work
-    fireEvent.press(getByLabelText('Simulate incoming call'));
-    expect(mockSimulateIncomingCall).toHaveBeenCalledWith('9416031737');
+    // Quick action + Hero actions work (simulation flask button removed)
+    expect(queryByLabelText('Simulate incoming call')).toBeNull();
 
     fireEvent.press(getByLabelText('Search CRM'));
     expect(mockPush).toHaveBeenCalledWith('/search');
