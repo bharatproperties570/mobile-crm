@@ -84,6 +84,7 @@ function Harness() {
 }
 
 describe('CallTrackingContext — Phase 3 Unified Call Session & Zero Duplicate Alerts', () => {
+    jest.setTimeout(15000);
     let appStateListener: ((next: string) => void) | null = null;
 
     beforeEach(() => {

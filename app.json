@@ -64,7 +64,8 @@
       "expo-splash-screen",
       "expo-status-bar",
       "expo-web-browser",
-      "./plugins/withCallKeep"
+      "./plugins/withCallKeep",
+      "./plugins/withCallerOverlay"
     ],
     "experiments": {
       "typedRoutes": true

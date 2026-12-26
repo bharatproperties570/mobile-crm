@@ -55,6 +55,23 @@ jest.mock('@/context/CallTrackingContext', () => ({
   }),
 }));
 
+jest.mock('@/services/CallerOverlayService', () => ({
+  __esModule: true,
+  default: {
+    getStatus: jest.fn().mockResolvedValue({
+      nativeAvailable: false,
+      supported: false,
+      permissionGranted: false,
+      enabled: false,
+    }),
+    setOverlayEnabled: jest.fn().mockResolvedValue({
+      enabled: true,
+      nativeAvailable: false,
+      needsPermission: false,
+    }),
+  },
+}));
+
 jest.mock('@/hooks/useOfflineSync', () => ({
   useOfflineSync: () => ({
     isConnected: true,
@@ -189,5 +206,6 @@ describe('SettingsScreen — Permission Refresh & Conflict Clearing (M16-R2.6)',
 
     fireEvent.press(getByText('Theme'));
     expect(mockPush).toHaveBeenCalledWith('/theme-settings');
+    expect(getByText('Floating Caller-ID Overlay')).toBeTruthy();
   });
 });

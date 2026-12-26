@@ -1,11 +1,12 @@
 import React, { memo, useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator, Platform } from 'react-native';
 import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
+import CallerOverlayService, { OverlayStatusSnapshot } from "@/services/CallerOverlayService";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { useFormTheme } from "@/components/form/FormPrimitives";
@@ -63,6 +64,18 @@ export default function SettingsScreen() {
     const [notifications, setNotifications] = useState(true);
     const [biometrics, setBiometrics] = useState(true);
     const [refreshingPerms, setRefreshingPerms] = useState(false);
+    const [overlayStatus, setOverlayStatus] = useState<OverlayStatusSnapshot>({
+        nativeAvailable: false,
+        supported: false,
+        permissionGranted: false,
+        enabled: false,
+    });
+
+    const loadOverlayStatus = useCallback(() => {
+        CallerOverlayService.getStatus()
+            .then((snap) => setOverlayStatus(snap))
+            .catch(() => {});
+    }, []);
 
     useEffect(() => {
         Promise.all([
@@ -72,7 +85,26 @@ export default function SettingsScreen() {
             if (notifPref !== null) setNotifications(notifPref === 'true');
             if (bioPref !== null) setBiometrics(bioPref === 'true');
         });
-    }, []);
+        loadOverlayStatus();
+    }, [loadOverlayStatus]);
+
+    const handleToggleCallerOverlay = async (val: boolean) => {
+        const res = await CallerOverlayService.setOverlayEnabled(val);
+        loadOverlayStatus();
+        if (val && res.needsPermission) {
+            Alert.alert(
+                "Overlay Permission Required",
+                "Allow 'Display over other apps' in Android Settings so incoming lead calls appear above the phone dialer."
+            );
+        } else if (val && !res.nativeAvailable) {
+            Alert.alert(
+                "Android Custom Build Required",
+                Platform.OS === 'android'
+                    ? "Your preference is saved. Floating system overlay activates on EAS Custom Dev/APK builds with native modules."
+                    : "Floating dialer overlay is an Android-only feature. In-app Call Banner continues to work here."
+            );
+        }
+    };
 
     const handleToggleNotifications = (val: boolean) => {
         setNotifications(val);
@@ -102,7 +134,8 @@ export default function SettingsScreen() {
     useFocusEffect(
         useCallback(() => {
             refreshQueueStats();
-        }, [refreshQueueStats])
+            loadOverlayStatus();
+        }, [refreshQueueStats, loadOverlayStatus])
     );
 
     const handleSyncOfflineQueue = async () => {
@@ -233,6 +266,29 @@ export default function SettingsScreen() {
                         sublabel="English (United States)"
                         color="#10B981"
                         onPress={() => Alert.alert("Language", "Workspace language is currently set to English (IN/US).")}
+                    />
+                    <SettingsItem
+                        icon="layers-outline"
+                        label="Floating Caller-ID Overlay"
+                        sublabel={
+                            overlayStatus.nativeAvailable
+                                ? (overlayStatus.enabled
+                                    ? (overlayStatus.permissionGranted
+                                        ? "Active · Shows CRM lead card over Android dialer"
+                                        : "Tap to allow 'Display over other apps'")
+                                    : "Disabled · In-app Call Banner only")
+                                : "Android Custom APK feature (Preference saved)"
+                        }
+                        color="#0EA5E9"
+                        rightElement={
+                            <Switch
+                                value={overlayStatus.enabled}
+                                onValueChange={handleToggleCallerOverlay}
+                                trackColor={{ true: '#0EA5E9', false: theme.borderStrong }}
+                                accessibilityLabel="Toggle floating caller ID overlay"
+                            />
+                        }
+                        onPress={() => handleToggleCallerOverlay(!overlayStatus.enabled)}
                     />
                 </View>
                 {/* Security Section */}

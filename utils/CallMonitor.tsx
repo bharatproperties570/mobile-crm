@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { getLeads } from '../services/leads.service';
 import CallSyncService from '../services/CallSyncService';
+import CallerOverlayService from '../services/CallerOverlayService';
 import { useAuth } from '../context/AuthContext';
 import { useOptionalCallTracking } from '../context/CallTrackingContext';
 
@@ -57,11 +58,22 @@ export const useCallMonitor = () => {
     callTrackingRef.current = callTracking;
 
     useEffect(() => {
-        if (Platform.OS !== 'android' || !isAuthenticated) return;
+        if (!isAuthenticated) {
+            CallerOverlayService.clearOverlayCredentials?.().catch(() => {});
+            return;
+        }
+        if (Platform.OS !== 'android') return;
+
+        CallerOverlayService.syncOverlayConfig?.().catch(() => {});
 
         let isCancelled = false;
         let interval: ReturnType<typeof setInterval> | null = null;
         let syncTimer: ReturnType<typeof setTimeout> | null = null;
+        const appStateSub = AppState.addEventListener?.('change', (nextState) => {
+            if (nextState === 'active' && !isCancelled) {
+                CallerOverlayService.syncOverlayConfig?.().catch(() => {});
+            }
+        });
 
         const handlePendingResolutions = (res: any) => {
             if (isCancelled) return;
@@ -158,6 +170,7 @@ export const useCallMonitor = () => {
 
         return () => {
             isCancelled = true;
+            appStateSub?.remove?.();
             if (interval) clearInterval(interval);
             if (syncTimer) clearTimeout(syncTimer);
             if (CallKeep?.removeEventListener) {
