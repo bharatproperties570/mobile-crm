@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AppState, Platform, Alert, PermissionsAndroid } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { getLeads } from '../services/leads.service';
 import CallSyncService from '../services/CallSyncService';
 import { useAuth } from '../context/AuthContext';
+import { useOptionalCallTracking } from '../context/CallTrackingContext';
 
 let CallKeep: any = null;
 
@@ -51,6 +52,9 @@ export async function ensurePhoneStatePermission(forcePrompt = false): Promise<b
 export const useCallMonitor = () => {
     const router = useRouter();
     const { isAuthenticated } = useAuth();
+    const callTracking = useOptionalCallTracking();
+    const callTrackingRef = useRef(callTracking);
+    callTrackingRef.current = callTracking;
 
     useEffect(() => {
         if (Platform.OS !== 'android' || !isAuthenticated) return;
@@ -63,6 +67,16 @@ export const useCallMonitor = () => {
             if (isCancelled) return;
             if (res?.success && res.pendingResolutions && res.pendingResolutions.length > 0) {
                 const pending = res.pendingResolutions[0];
+                const tracker = callTrackingRef.current;
+                if (tracker?.openPostCallSheet) {
+                    tracker.openPostCallSheet({
+                        mobile: pending.mobile || '',
+                        entityName: pending.entityName || 'CRM Contact',
+                        direction: 'Incoming Call',
+                        pendingActivityId: pending.activityId ? String(pending.activityId) : null,
+                    });
+                    return;
+                }
                 Alert.alert(
                     "📞 Complete Call Activity",
                     `You have a pending Call activity for ${pending.entityName}. Would you like to complete it now?`,
@@ -155,6 +169,11 @@ export const useCallMonitor = () => {
 
     const identifyCaller = async (phoneNumber: string) => {
         try {
+            const tracker = callTrackingRef.current;
+            if (tracker?.notifyIncomingCall) {
+                tracker.notifyIncomingCall(phoneNumber);
+                return;
+            }
             const clean = phoneNumber.replace(/[^0-9]/g, '').slice(-10);
             if (!clean) return;
 

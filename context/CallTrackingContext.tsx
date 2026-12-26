@@ -1,10 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { AppState, AppStateStatus, Linking, Alert } from 'react-native';
-import { useRouter } from 'expo-router';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AppState, Linking } from 'react-native';
 import { getActivities } from "@/services/activities.service";
 import { safeApiCall, extractList } from "@/services/api.helpers";
 import { lookupCallerInfo, CallerInfo } from "@/services/contacts.service";
 import CallBanner from "@/components/CallBanner";
+import PostCallOutcomeSheet, { PostCallSession } from "@/components/PostCallOutcomeSheet";
 
 export interface ActiveCallBannerInfo extends CallerInfo {
     direction?: 'Incoming Call' | 'Outgoing Call';
@@ -12,20 +12,39 @@ export interface ActiveCallBannerInfo extends CallerInfo {
     autoDial?: boolean;
 }
 
+export interface OpenPostCallOptions {
+    mobile?: string;
+    entityId?: string;
+    entityType?: string;
+    entityName: string;
+    direction?: 'Incoming Call' | 'Outgoing Call' | 'Missed Call' | string;
+    startTime?: number;
+    durationSec?: number;
+    pendingActivityId?: string | null;
+}
+
 interface CallTrackingContextType {
     trackCall: (mobile: string, entityId: string, entityType: string, entityName: string) => void;
+    notifyIncomingCall: (mobile: string) => void;
     simulateIncomingCall: (mobile: string) => void;
+    openPostCallSheet: (opts: OpenPostCallOptions) => void;
+    closePostCallSheet: () => void;
     activeBanner: ActiveCallBannerInfo | null;
+    postCallSession: PostCallSession | null;
     closeBanner: () => void;
     initiateDial: (mobile: string) => void;
 }
 
 const CallTrackingContext = createContext<CallTrackingContextType | undefined>(undefined);
 
+const DEDUP_WINDOW_MS = 45_000;
+const MIN_OUTGOING_APP_RETURN_MS = 4_000;
+
 export function CallTrackingProvider({ children }: { children: React.ReactNode }) {
-    const router = useRouter();
     const [activeBanner, setActiveBanner] = useState<ActiveCallBannerInfo | null>(null);
+    const [postCallSession, setPostCallSession] = useState<PostCallSession | null>(null);
     const lookupAbortRef = useRef<AbortController | null>(null);
+    const recentSessionMapRef = useRef<Map<string, number>>(new Map());
     const lastCallRef = useRef<{
         mobile: string;
         entityId: string;
@@ -33,21 +52,68 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
         entityName: string;
         startTime: number;
         direction: string;
+        pendingActivityId?: string | null;
     } | null>(null);
 
     const updateLastCall = (next: typeof lastCallRef.current) => {
         lastCallRef.current = next;
     };
 
+    const openPostCallSheet = useCallback((opts: OpenPostCallOptions) => {
+        const cleanDigits = String(opts.mobile || '').replace(/\D/g, '').slice(-10);
+        const dedupKey = cleanDigits || opts.pendingActivityId || opts.entityId || opts.entityName;
+        const now = Date.now();
+
+        if (dedupKey) {
+            const lastShownAt = recentSessionMapRef.current.get(dedupKey);
+            if (lastShownAt && now - lastShownAt < DEDUP_WINDOW_MS) {
+                return;
+            }
+            recentSessionMapRef.current.set(dedupKey, now);
+            // Prune stale entries
+            for (const [k, ts] of recentSessionMapRef.current.entries()) {
+                if (now - ts >= DEDUP_WINDOW_MS) recentSessionMapRef.current.delete(k);
+            }
+        }
+
+        const startTime = opts.startTime || now;
+        const elapsedSec =
+            typeof opts.durationSec === 'number'
+                ? opts.durationSec
+                : Math.max(0, Math.round((now - startTime) / 1000));
+
+        setActiveBanner(null);
+        setPostCallSession({
+            sessionId: `${dedupKey || 'call'}_${now}`,
+            mobile: opts.mobile || '',
+            entityId: opts.entityId || '',
+            entityType: opts.entityType || 'Lead',
+            entityName: opts.entityName || 'CRM Caller',
+            direction: opts.direction || 'Outgoing Call',
+            startTime,
+            durationSec: elapsedSec > 0 && elapsedSec < 7200 ? elapsedSec : undefined,
+            pendingActivityId: opts.pendingActivityId || null,
+        });
+    }, []);
+
+    const closePostCallSheet = useCallback(() => {
+        setPostCallSession(null);
+    }, []);
+
     const appState = useRef(AppState.currentState);
+    const backgroundedAtRef = useRef<number | null>(null);
 
     useEffect(() => {
         const subscription = AppState.addEventListener('change', nextAppState => {
-            if (
+            if (nextAppState.match(/inactive|background/)) {
+                backgroundedAtRef.current = Date.now();
+            } else if (
                 appState.current.match(/inactive|background/) &&
                 nextAppState === 'active'
             ) {
-                handleAppReturn();
+                const bgDuration = backgroundedAtRef.current ? Date.now() - backgroundedAtRef.current : 0;
+                backgroundedAtRef.current = null;
+                handleAppReturn(bgDuration);
             }
             appState.current = nextAppState;
         });
@@ -138,139 +204,78 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
                 entityType: overrideCall?.entityType || activeCall?.entityType || info.type,
                 entityName: overrideCall?.entityName || activeCall?.entityName || info.name,
                 startTime: overrideCall?.startTime || activeCall?.startTime || Date.now(),
-                direction: overrideCall?.direction || activeCall?.direction || 'Outgoing Call'
+                direction: overrideCall?.direction || activeCall?.direction || 'Outgoing Call',
+                pendingActivityId: info.pendingActivityId || activeCall?.pendingActivityId || null,
             });
         } else {
-            updateLastCall({
-                mobile,
-                entityId: info.entityId,
-                entityType: info.type,
-                entityName: info.name,
-                startTime: Date.now(),
-                direction: 'Incoming Call'
-            });
+            // Simulation/preview only sets CallBanner; real call-end hooks open PostCallOutcomeSheet
+            if (overrideCall) {
+                updateLastCall({
+                    mobile,
+                    entityId: info.entityId,
+                    entityType: info.type,
+                    entityName: info.name,
+                    startTime: Date.now(),
+                    direction: 'Incoming Call',
+                    pendingActivityId: info.pendingActivityId || null,
+                });
+            }
         }
     };
 
-    const simulateIncomingCall = (mobile: string) => {
-        handleIncomingCall(mobile);
-    };
+    const notifyIncomingCall = useCallback((mobile: string) => {
+        handleIncomingCall(mobile, { direction: 'Incoming Call', startTime: Date.now() });
+    }, []);
 
-    const handleAppReturn = async () => {
+    const simulateIncomingCall = useCallback((mobile: string) => {
+        handleIncomingCall(mobile);
+    }, []);
+
+    const handleAppReturn = async (bgDurationMs = 0) => {
         const currentCall = lastCallRef.current;
         if (!currentCall) return;
 
         const timeSinceCall = Date.now() - currentCall.startTime;
-        // If they return within 2 hours, ask to log
-        if (timeSinceCall < 2 * 60 * 60 * 1000) {
-            // Fetch pending activities for this entity
-            const activityRes = await safeApiCall(() => getActivities({
-                entityId: currentCall.entityId,
-                status: 'Pending',
-                type: 'Call'
-            }));
-            const pendingActivities = extractList(activityRes.data);
-
-            if (pendingActivities.length > 0) {
-                Alert.alert(
-                    "Call Finished",
-                    `Call with ${currentCall.entityName} ended. How would you like to log the intelligence?`,
-                    [
-                        { text: "Not Now", onPress: () => updateLastCall(null), style: "cancel" },
-                        {
-                            text: "📝 Manual Form",
-                            onPress: () => {
-                                const callData = { ...currentCall };
-                                updateLastCall(null);
-                                router.push({
-                                    pathname: "/outcome",
-                                    params: {
-                                        id: pendingActivities[0]._id,
-                                        entityId: callData.entityId,
-                                        entityType: callData.entityType,
-                                        entityName: callData.entityName,
-                                        actType: 'Call',
-                                        mobile: callData.mobile,
-                                        direction: callData.direction
-                                    }
-                                });
-                            }
-                        },
-                        {
-                            text: "🎙️ JARVIS AI Intelligence",
-                            onPress: () => {
-                                const callData = { ...currentCall };
-                                updateLastCall(null);
-                                router.push({
-                                    pathname: "/outcome",
-                                    params: {
-                                        id: pendingActivities[0]._id,
-                                        entityId: callData.entityId,
-                                        entityType: callData.entityType,
-                                        entityName: callData.entityName,
-                                        actType: 'Call',
-                                        mobile: callData.mobile,
-                                        direction: callData.direction,
-                                        jarvisAutoAnalyze: 'true'
-                                    }
-                                });
-                            }
-                        }
-                    ]
-                );
-            } else {
-                Alert.alert(
-                    "Call Finished",
-                    `Log results for ${currentCall.entityName}?`,
-                    [
-                        { text: "No", onPress: () => updateLastCall(null), style: "cancel" },
-                        {
-                            text: "📝 Manual",
-                            onPress: () => {
-                                const callData = { ...currentCall };
-                                updateLastCall(null);
-                                router.push({
-                                    pathname: "/outcome",
-                                    params: {
-                                        id: 'new',
-                                        entityId: callData.entityId,
-                                        entityType: callData.entityType,
-                                        entityName: callData.entityName,
-                                        actType: 'Call',
-                                        status: 'Completed',
-                                        mobile: callData.mobile,
-                                        direction: callData.direction
-                                    }
-                                });
-                            }
-                        },
-                        {
-                            text: "🎙️ JARVIS AI Intelligence",
-                            onPress: () => {
-                                const callData = { ...currentCall };
-                                updateLastCall(null);
-                                router.push({
-                                    pathname: "/outcome",
-                                    params: {
-                                        id: 'new',
-                                        entityId: callData.entityId,
-                                        entityType: callData.entityType,
-                                        entityName: callData.entityName,
-                                        actType: 'Call',
-                                        status: 'Completed',
-                                        mobile: callData.mobile,
-                                        direction: callData.direction,
-                                        jarvisAutoAnalyze: 'true'
-                                    }
-                                });
-                            }
-                        }
-                    ]
-                );
-            }
-        } else {
+        // Ignore accidental/cancelled instant dialer opens (< 4s) and stale (> 2h) calls
+        if (timeSinceCall >= 2 * 60 * 60 * 1000) {
             updateLastCall(null);
+            return;
         }
+        if (bgDurationMs > 0 && bgDurationMs < MIN_OUTGOING_APP_RETURN_MS) {
+            return;
+        }
+
+        const callSnapshot = { ...currentCall };
+        updateLastCall(null);
+
+        let pendingActId = callSnapshot.pendingActivityId || null;
+        if (!pendingActId && callSnapshot.entityId && callSnapshot.entityId !== 'anonymous') {
+            try {
+                const activityRes = await safeApiCall(() => getActivities({
+                    entityId: callSnapshot.entityId,
+                    status: 'Pending',
+                    type: 'Call',
+                    limit: '1',
+                }));
+                const pendingActivities = extractList(activityRes.data);
+                if (pendingActivities.length > 0) {
+                    pendingActId = String(pendingActivities[0]._id);
+                }
+            } catch {
+                // Non-fatal: still open quick disposition sheet
+            }
+        }
+
+        openPostCallSheet({
+            mobile: callSnapshot.mobile,
+            entityId: callSnapshot.entityId,
+            entityType: callSnapshot.entityType,
+            entityName: callSnapshot.entityName,
+            direction: callSnapshot.direction,
+            startTime: callSnapshot.startTime,
+            durationSec: Math.round(timeSinceCall / 1000),
+            pendingActivityId: pendingActId,
+        });
     };
 
     const initiateDial = (mobile: string) => {
@@ -303,18 +308,26 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
     };
 
     return (
-        <CallTrackingContext.Provider value={{ 
-            trackCall, 
-            simulateIncomingCall, 
-            activeBanner, 
+        <CallTrackingContext.Provider value={{
+            trackCall,
+            notifyIncomingCall,
+            simulateIncomingCall,
+            openPostCallSheet,
+            closePostCallSheet,
+            activeBanner,
+            postCallSession,
             closeBanner: () => setActiveBanner(null),
             initiateDial
         }}>
             {children}
-            <CallBanner 
-                info={activeBanner} 
-                onClose={() => setActiveBanner(null)} 
+            <CallBanner
+                info={activeBanner}
+                onClose={() => setActiveBanner(null)}
                 onDial={initiateDial}
+            />
+            <PostCallOutcomeSheet
+                session={postCallSession}
+                onClose={closePostCallSheet}
             />
         </CallTrackingContext.Provider>
     );
@@ -324,4 +337,8 @@ export const useCallTracking = () => {
     const context = useContext(CallTrackingContext);
     if (!context) throw new Error('useCallTracking must be used within CallTrackingProvider');
     return context;
+};
+
+export const useOptionalCallTracking = () => {
+    return useContext(CallTrackingContext);
 };
