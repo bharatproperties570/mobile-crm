@@ -7,6 +7,13 @@ import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import CallerOverlayService, { OverlayStatusSnapshot } from "@/services/CallerOverlayService";
+import {
+    authenticateWithBiometrics,
+    BiometricCapability,
+    getBiometricCapability,
+    getBiometricPreference,
+    setBiometricPreference,
+} from "@/services/biometricAuth.service";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { useFormTheme } from "@/components/form/FormPrimitives";
@@ -62,7 +69,13 @@ export default function SettingsScreen() {
         clearConflicts,
     } = useOfflineSync();
     const [notifications, setNotifications] = useState(true);
-    const [biometrics, setBiometrics] = useState(true);
+    const [biometrics, setBiometrics] = useState(false);
+    const [biometricCap, setBiometricCap] = useState<BiometricCapability>({
+        supported: false,
+        hardwareAvailable: false,
+        enrolled: false,
+        label: 'Biometrics',
+    });
     const [refreshingPerms, setRefreshingPerms] = useState(false);
     const [overlayStatus, setOverlayStatus] = useState<OverlayStatusSnapshot>({
         nativeAvailable: false,
@@ -77,16 +90,24 @@ export default function SettingsScreen() {
             .catch(() => {});
     }, []);
 
+    const loadBiometricState = useCallback(() => {
+        Promise.all([getBiometricPreference(), getBiometricCapability()])
+            .then(([prefEnabled, cap]) => {
+                setBiometricCap(cap);
+                setBiometrics(Boolean(prefEnabled && cap.supported));
+            })
+            .catch(() => {});
+    }, []);
+
     useEffect(() => {
-        Promise.all([
-            AsyncStorage.getItem('@pref_push_notifications').catch(() => null),
-            AsyncStorage.getItem('@pref_biometrics').catch(() => null),
-        ]).then(([notifPref, bioPref]) => {
-            if (notifPref !== null) setNotifications(notifPref === 'true');
-            if (bioPref !== null) setBiometrics(bioPref === 'true');
-        });
+        AsyncStorage.getItem('@pref_push_notifications')
+            .catch(() => null)
+            .then((notifPref) => {
+                if (notifPref !== null) setNotifications(notifPref === 'true');
+            });
+        loadBiometricState();
         loadOverlayStatus();
-    }, [loadOverlayStatus]);
+    }, [loadBiometricState, loadOverlayStatus]);
 
     const handleToggleCallerOverlay = async (val: boolean) => {
         const res = await CallerOverlayService.setOverlayEnabled(val);
@@ -111,31 +132,51 @@ export default function SettingsScreen() {
         AsyncStorage.setItem('@pref_push_notifications', String(val)).catch(() => {});
     };
 
-    const handleToggleBiometrics = (val: boolean) => {
-        setBiometrics(val);
-        AsyncStorage.setItem('@pref_biometrics', String(val)).catch(() => {});
-    };
-
-    const handleChangePassword = async () => {
-        const email = user?.email;
-        if (!email) {
-            Alert.alert("Account Email Missing", "Unable to locate your registered email address.");
+    const handleToggleBiometrics = async (val: boolean) => {
+        if (val) {
+            const cap = await getBiometricCapability();
+            setBiometricCap(cap);
+            if (!cap.supported) {
+                setBiometrics(false);
+                Alert.alert(
+                    "Biometric Lock Unavailable",
+                    cap.reason || "Please enroll Fingerprint or Face ID in your device Settings first."
+                );
+                return;
+            }
+            const verify = await authenticateWithBiometrics(`Verify ${cap.label} to enable Biometric Lock`);
+            if (!verify.success) {
+                setBiometrics(false);
+                if (verify.error && !verify.error.toLowerCase().includes("cancel")) {
+                    Alert.alert("Verification Failed", verify.error);
+                }
+                return;
+            }
+            setBiometrics(true);
+            await setBiometricPreference(true);
             return;
         }
-        try {
-            const { default: api } = await import('@/services/api');
-            await api.post('/auth/forgot-password', { email });
-            Alert.alert("Reset Link Sent", `Password reset instructions have been sent to ${email}.`);
-        } catch (err: any) {
-            Alert.alert("Reset Failed", err?.response?.data?.message || "Unable to send password reset email right now.");
+
+        if (biometricCap.supported) {
+            const verify = await authenticateWithBiometrics(`Verify ${biometricCap.label} to disable Biometric Lock`);
+            if (!verify.success) {
+                return;
+            }
         }
+        setBiometrics(false);
+        await setBiometricPreference(false);
+    };
+
+    const handleChangePassword = () => {
+        router.push('/change-password');
     };
 
     useFocusEffect(
         useCallback(() => {
             refreshQueueStats();
             loadOverlayStatus();
-        }, [refreshQueueStats, loadOverlayStatus])
+            loadBiometricState();
+        }, [refreshQueueStats, loadOverlayStatus, loadBiometricState])
     );
 
     const handleSyncOfflineQueue = async () => {
@@ -297,8 +338,15 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="finger-print-outline"
                         label="Biometric Lock"
-                        sublabel="Secure Face ID / Touch ID"
+                        sublabel={
+                            biometricCap.supported
+                                ? (biometrics
+                                    ? `Active · Locks app with ${biometricCap.label}`
+                                    : `Unlock app with ${biometricCap.label}`)
+                                : (biometricCap.reason || "Device hardware / enrollment unavailable")
+                        }
                         color="#EC4899"
+                        onPress={() => handleToggleBiometrics(!biometrics)}
                         rightElement={<Switch value={biometrics} onValueChange={handleToggleBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
                     />
                     <SettingsItem
@@ -311,6 +359,7 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="key-outline"
                         label="Change Password"
+                        sublabel="Update account password securely"
                         color="#F59E0B"
                         onPress={handleChangePassword}
                     />

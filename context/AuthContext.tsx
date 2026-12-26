@@ -7,6 +7,7 @@ import { clearOfflineQueue } from "@/services/offlineQueue.service";
 import jarvisService from "@/services/jarvis.service";
 import CallSyncService from "@/services/CallSyncService";
 import EncryptedCacheService from "@/services/encryptedCache.service";
+import { clearBiometricPreference } from "@/services/biometricAuth.service";
 import * as SplashScreen from "expo-splash-screen";
 import {
     AUTH_ASYNC_DIRTY_KEY,
@@ -148,6 +149,7 @@ interface AuthContextType {
     logout: (skipServerRevoke?: boolean) => Promise<CacheCleanupResult>;
     checkAuth: () => Promise<void>;
     refreshSessionUser: () => Promise<RefreshSessionUserResult>;
+    updateSessionTokens: (newToken: string, newRefreshToken?: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -753,6 +755,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         CallSyncService.setActiveUserId(nextId);
     };
 
+    const updateSessionTokens = async (newToken: string, newRefreshToken?: string) => {
+        if (!newToken) return;
+        await storage.setItemStrict("authToken", newToken).catch(() => {});
+        setToken(newToken);
+        if (newRefreshToken) {
+            await storage.setItemStrict("refreshToken", newRefreshToken).catch(() => {});
+            setRefreshToken(newRefreshToken);
+        }
+    };
+
     const logout = async (skipServerRevoke = false): Promise<CacheCleanupResult> => {
         // Immediately cancel any in-flight sync and block new syncs during logout transition
         CallSyncService.setLogoutInProgress(true);
@@ -778,6 +790,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             await CallSyncService.clearSyncCursor(priorUserId);
+            await clearBiometricPreference().catch(() => {});
             setToken(null);
             setRefreshToken(null);
             setUser(null);
@@ -863,6 +876,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 logout,
                 checkAuth,
                 refreshSessionUser,
+                updateSessionTokens,
             }}
         >
             {children}

@@ -27,6 +27,8 @@
         "READ_CONTACTS",
         "SYSTEM_ALERT_WINDOW",
         "FOREGROUND_SERVICE",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
         "CALL_PHONE",
         "android.permission.BIND_TELECOM_CONNECTION_SERVICE",
         "android.permission.READ_CALENDAR",
@@ -56,6 +58,12 @@
         "expo-contacts",
         {
           "contactsPermission": "Allow Bharat Properties CRM to access your contacts to easily add leads."
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Bharat Properties CRM to use Face ID / Biometrics to unlock the app."
         }
       ],
       "expo-font",

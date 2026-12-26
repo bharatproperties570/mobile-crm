@@ -27,6 +27,7 @@ import { reportError } from "../services/observability.service";
 import { useFonts } from "expo-font";
 import { Ionicons } from "@expo/vector-icons";
 import Toast from "react-native-toast-message";
+import BiometricLockGate from "../components/auth/BiometricLockGate";
 
 // ── Prevent native splash from auto-hiding ──────────────────────────────────
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -99,6 +100,7 @@ function RootContent() {
                                 <DepartmentProvider>
                                     <CallTrackingProvider>
                                         <NavigatorContent />
+                                        <BiometricLockGate />
                                     </CallTrackingProvider>
                                 </DepartmentProvider>
                             </LookupProvider>

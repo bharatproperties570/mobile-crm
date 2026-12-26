@@ -72,6 +72,23 @@ jest.mock('@/services/CallerOverlayService', () => ({
   },
 }));
 
+const mockGetBiometricCap = jest.fn().mockResolvedValue({
+  supported: true,
+  hardwareAvailable: true,
+  enrolled: true,
+  label: 'Fingerprint',
+});
+const mockGetBiometricPref = jest.fn().mockResolvedValue(false);
+const mockSetBiometricPref = jest.fn().mockResolvedValue(undefined);
+const mockAuthWithBiometrics = jest.fn().mockResolvedValue({ success: true });
+
+jest.mock('@/services/biometricAuth.service', () => ({
+  getBiometricCapability: (...args: any[]) => mockGetBiometricCap(...args),
+  getBiometricPreference: (...args: any[]) => mockGetBiometricPref(...args),
+  setBiometricPreference: (...args: any[]) => mockSetBiometricPref(...args),
+  authenticateWithBiometrics: (...args: any[]) => mockAuthWithBiometrics(...args),
+}));
+
 jest.mock('@/hooks/useOfflineSync', () => ({
   useOfflineSync: () => ({
     isConnected: true,
@@ -207,5 +224,20 @@ describe('SettingsScreen — Permission Refresh & Conflict Clearing (M16-R2.6)',
     fireEvent.press(getByText('Theme'));
     expect(mockPush).toHaveBeenCalledWith('/theme-settings');
     expect(getByText('Floating Caller-ID Overlay')).toBeTruthy();
+
+    fireEvent.press(getByText('Change Password'));
+    expect(mockPush).toHaveBeenCalledWith('/change-password');
+  });
+
+  it('requires live biometric verification before enabling Biometric Lock', async () => {
+    const { getByText } = render(<SettingsScreen />);
+    await waitFor(() => expect(getByText('Unlock app with Fingerprint')).toBeTruthy());
+
+    await act(async () => {
+      fireEvent.press(getByText('Biometric Lock'));
+    });
+
+    expect(mockAuthWithBiometrics).toHaveBeenCalledWith('Verify Fingerprint to enable Biometric Lock');
+    expect(mockSetBiometricPref).toHaveBeenCalledWith(true);
   });
 });
