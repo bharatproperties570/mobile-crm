@@ -24,6 +24,7 @@ import {
     AcquisitionRevenuePanel,
     AIIntelligenceROICard,
     DashboardChapter,
+    LeadIntakeTrendBlock,
     MarketPulseAndPriceCard,
     RentalCommandDashboard,
     SLAComplianceCard,
@@ -1088,6 +1089,7 @@ export default function MissionControlScreen() {
                                 <Text key={i} style={[styles.segLabelMuted, { color: mutedText }]}>{s}</Text>
                             ))}
                         </View>
+                        <LeadIntakeTrendBlock leadTrend={dashboardData?.leadTrend} palette={dashPalette} />
                     </View>
 
                     <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
@@ -1136,6 +1138,7 @@ export default function MissionControlScreen() {
                         dashboardData={dashboardData}
                         palette={dashPalette}
                         onOpenDeals={() => router.push("/(tabs)/deals")}
+                        showLeadIntake={false}
                     />
 
                     {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
@@ -1722,25 +1725,27 @@ export default function MissionControlScreen() {
                                 <Text style={{ fontSize: 11, fontWeight: '800', color: accentBlue }}>Manage</Text>
                             </TouchableOpacity>
                         )}
-                        {renderRentalFieldSection()}
-
                         {loading ? (
                             <ActivityIndicator size="large" color={accentBlue} style={{ marginTop: 48 }} />
                         ) : rentalCommandMode ? (
-                            <RentalCommandDashboard
-                                rentalDashboard={rentalDashboard}
-                                rentalPerf={rentalPerf}
-                                periodKey={rentalPeriodKey}
-                                palette={dashPalette}
-                                onOpenRentalHub={() => router.push("/(tabs)/rental-field" as any)}
-                                onOpenDeals={() => router.push("/(tabs)/deals")}
-                                onOpenBookings={() => router.push("/(tabs)/bookings")}
-                            />
+                            <>
+                                <RentalCommandDashboard
+                                    rentalDashboard={rentalDashboard}
+                                    rentalPerf={rentalPerf}
+                                    periodKey={rentalPeriodKey}
+                                    palette={dashPalette}
+                                    onOpenRentalHub={() => router.push("/(tabs)/rental-field" as any)}
+                                    onOpenDeals={() => router.push("/(tabs)/deals")}
+                                    onOpenBookings={() => router.push("/(tabs)/bookings")}
+                                />
+                                {renderRentalFieldSection()}
+                            </>
                         ) : (
                             <>
                                 {currentDept === 'Sales' && (canView('leads') || canView('deals') || canView('activities')) && renderSalesDashboard()}
                                 {currentDept === 'Inventory' && (canView('inventory') || canView('projects')) && renderInventoryDashboard()}
                                 {currentDept === 'Post-Sales' && (canView('bookings') || canView('deals')) && renderPostSalesDashboard()}
+                                {renderRentalFieldSection()}
                             </>
                         )}
 

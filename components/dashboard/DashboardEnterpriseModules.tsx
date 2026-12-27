@@ -220,6 +220,53 @@ export function SLAComplianceCard({
 }
 
 /**
+ * Standalone 6-Month Lead Intake bar chart so Lead Pipeline and intake trends
+ * stay unified inside one cohesive section.
+ */
+export function LeadIntakeTrendBlock({
+    leadTrend,
+    palette,
+}: {
+    leadTrend?: DashboardStats["leadTrend"];
+    palette: PaletteProps;
+}) {
+    const trendCounts = Array.isArray(leadTrend?.series?.[0]?.data) ? leadTrend.series[0].data : [];
+    const trendLabels = Array.isArray(leadTrend?.categories) ? leadTrend.categories : [];
+    if (trendCounts.length === 0) return null;
+
+    const { cardBorder, subBoxBg, primaryText, mutedText, accentBlue } = palette;
+    const maxTrend = Math.max(1, ...trendCounts.map((n) => Number(n) || 0));
+
+    return (
+        <View style={[styles.trendWrap, { backgroundColor: subBoxBg, borderColor: cardBorder }]}>
+            <Text style={[styles.miniBlockTitle, { color: mutedText }]}>6-MONTH LEAD INTAKE</Text>
+            <View style={styles.barsRow}>
+                {trendCounts.slice(-6).map((val, idx) => {
+                    const label = trendLabels.slice(-6)[idx] || "";
+                    const pct = Math.max(12, Math.round(((Number(val) || 0) / maxTrend) * 100));
+                    return (
+                        <View key={`${label}-${idx}`} style={styles.barCol}>
+                            <Text style={[styles.barTopVal, { color: primaryText }]}>{val}</Text>
+                            <View style={styles.barTrack}>
+                                <View
+                                    style={[
+                                        styles.barFill,
+                                        { height: `${pct}%`, backgroundColor: accentBlue },
+                                    ]}
+                                />
+                            </View>
+                            <Text style={[styles.barBottomLab, { color: mutedText }]} numberOfLines={1}>
+                                {label.split(" ")[0]}
+                            </Text>
+                        </View>
+                    );
+                })}
+            </View>
+        </View>
+    );
+}
+
+/**
  * Surfaces Web CRM Acquisition & Revenue Telemetry already delivered by /dashboard/stats:
  * Pipeline Value, Pending Commission, Avg Response Time, Lead Velocity, 6m Lead Trend & Recent Deals.
  */
@@ -227,10 +274,12 @@ export function AcquisitionRevenuePanel({
     dashboardData,
     palette,
     onOpenDeals,
+    showLeadIntake = true,
 }: {
     dashboardData: DashboardStats | null;
     palette: PaletteProps;
     onOpenDeals: () => void;
+    showLeadIntake?: boolean;
 }) {
     const perf = dashboardData?.performance;
     const leadTrend = dashboardData?.leadTrend;
@@ -240,15 +289,12 @@ export function AcquisitionRevenuePanel({
         Boolean(perf?.pipelineValue) ||
         Boolean(perf?.pendingCommission) ||
         Boolean(perf?.avgResponseTime && perf.avgResponseTime !== "N/A") ||
-        (leadTrend?.categories?.length || 0) > 0 ||
+        (showLeadIntake && (leadTrend?.categories?.length || 0) > 0) ||
         recentDeals.length > 0;
 
     if (!hasAnyTelemetry) return null;
 
     const { cardBg, cardBorder, subBoxBg, primaryText, mutedText, accentBlue, isDark } = palette;
-    const trendCounts = Array.isArray(leadTrend?.series?.[0]?.data) ? leadTrend.series[0].data : [];
-    const trendLabels = Array.isArray(leadTrend?.categories) ? leadTrend.categories : [];
-    const maxTrend = Math.max(1, ...trendCounts.map((n) => Number(n) || 0));
 
     return (
         <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
@@ -293,33 +339,7 @@ export function AcquisitionRevenuePanel({
                 </View>
             </View>
 
-            {trendCounts.length > 0 && (
-                <View style={[styles.trendWrap, { backgroundColor: subBoxBg, borderColor: cardBorder }]}>
-                    <Text style={[styles.miniBlockTitle, { color: mutedText }]}>6-MONTH LEAD INTAKE</Text>
-                    <View style={styles.barsRow}>
-                        {trendCounts.slice(-6).map((val, idx) => {
-                            const label = trendLabels.slice(-6)[idx] || "";
-                            const pct = Math.max(12, Math.round(((Number(val) || 0) / maxTrend) * 100));
-                            return (
-                                <View key={`${label}-${idx}`} style={styles.barCol}>
-                                    <Text style={[styles.barTopVal, { color: primaryText }]}>{val}</Text>
-                                    <View style={styles.barTrack}>
-                                        <View
-                                            style={[
-                                                styles.barFill,
-                                                { height: `${pct}%`, backgroundColor: accentBlue },
-                                            ]}
-                                        />
-                                    </View>
-                                    <Text style={[styles.barBottomLab, { color: mutedText }]} numberOfLines={1}>
-                                        {label.split(" ")[0]}
-                                    </Text>
-                                </View>
-                            );
-                        })}
-                    </View>
-                </View>
-            )}
+            {showLeadIntake ? <LeadIntakeTrendBlock leadTrend={leadTrend} palette={palette} /> : null}
 
             {recentDeals.length > 0 && (
                 <View style={{ marginTop: 12 }}>

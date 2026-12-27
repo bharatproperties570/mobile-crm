@@ -93,10 +93,11 @@ jest.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true, user: { fullName: 'Suraj Kumar' } }),
 }));
 
+const mockHasRentalCapability = jest.fn(() => false);
 jest.mock('@/hooks/usePermissions', () => ({
   usePermissions: () => ({
     canView: () => true,
-    hasRentalCapability: () => false,
+    hasRentalCapability: () => mockHasRentalCapability(),
   }),
 }));
 
@@ -219,6 +220,7 @@ describe('MissionControlScreen (Dashboard)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockCurrentDept = 'Sales';
+    mockHasRentalCapability.mockReturnValue(false);
     jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -484,8 +486,29 @@ describe('MissionControlScreen (Dashboard)', () => {
       performance: { monthlyCollectionRatePercent: 78.8 },
     });
 
-    const { getByText, getByLabelText } = render(<MissionControlScreen />);
+    mockHasRentalCapability.mockReturnValue(true);
+    const { getByText, getByLabelText, getAllByText, toJSON } = render(<MissionControlScreen />);
     await waitFor(() => expect(getByText('Acquisition & Revenue Telemetry')).toBeTruthy());
+
+    // Verify 6-Month Lead Intake renders once and is paired with Lead Pipeline before Deal Pipeline
+    expect(getAllByText('6-MONTH LEAD INTAKE').length).toBe(1);
+    const collectText = (node: any): string => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(collectText).join('|');
+      if (typeof node === 'object' && Array.isArray(node.children)) {
+        return node.children.map(collectText).join('|');
+      }
+      return '';
+    };
+    const renderedStr = collectText(toJSON());
+    expect(renderedStr.indexOf('Lead Pipeline')).toBeLessThan(renderedStr.indexOf('6-MONTH LEAD INTAKE'));
+    expect(renderedStr.indexOf('6-MONTH LEAD INTAKE')).toBeLessThan(renderedStr.indexOf('Deal Pipeline'));
+
+    // Verify Revenue & Market section sits strictly ABOVE RENTAL & FIELD OPS
+    expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeGreaterThan(-1);
+    expect(renderedStr.indexOf('RENTAL & FIELD OPS')).toBeGreaterThan(-1);
+    expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeLessThan(renderedStr.indexOf('RENTAL & FIELD OPS'));
 
     // 1. SLA Compliance (real counts, clickable)
     expect(getByText('SLA Compliance')).toBeTruthy();
