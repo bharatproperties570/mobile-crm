@@ -276,8 +276,8 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(queryByText('New Lead')).toBeNull();
     expect(queryByText('Log Call')).toBeNull();
     expect(queryByText('Schedule')).toBeNull();
-    expect(getByText('Activities & Execution')).toBeTruthy();
-    expect(getByText('Follow-up Risk & SLA')).toBeTruthy();
+    expect(getByText('Activities, Execution & SLA')).toBeTruthy();
+    expect(queryByText('Follow-up Risk & SLA')).toBeNull();
     expect(getByText('AI Hot Leads & Insights')).toBeTruthy();
     expect(getByText('Pipelines, Revenue & Market')).toBeTruthy();
     expect(getByText('AI Hot Leads')).toBeTruthy();
@@ -434,6 +434,19 @@ describe('MissionControlScreen (Dashboard)', () => {
         priceTrendDeals: [
           { locationName: 'Sector 29', price: 9500000 },
         ],
+        agenda: {
+          siteVisits: [
+            { id: 'sv-1', target: 'Plot 101 Sector 41', client: 'Amit', time: '10:00 AM' },
+            { id: 'sv-2', target: 'Plot 102 Sector 41', client: 'Rohan', time: '11:00 AM' },
+          ],
+          tasks: [
+            { id: 'tk-1', title: 'Task 1', target: 'Client A', time: '12:00 PM', status: 'pending' },
+            { id: 'tk-2', title: 'Task 2', target: 'Client B', time: '01:00 PM', status: 'pending' },
+            { id: 'tk-3', title: 'Task 3', target: 'Client C', time: '02:00 PM', status: 'pending' },
+            { id: 'tk-4', title: 'Task 4', target: 'Client D', time: '03:00 PM', status: 'overdue' },
+            { id: 'tk-5', title: 'Task 5', target: 'Client E', time: '04:00 PM', status: 'pending' },
+          ],
+        },
       },
     });
     (getAIIntelligenceStats as jest.Mock).mockResolvedValueOnce({
@@ -484,10 +497,10 @@ describe('MissionControlScreen (Dashboard)', () => {
     });
 
     mockHasRentalCapability.mockReturnValue(true);
-    const { getByText, getByLabelText, getAllByText, toJSON } = render(<MissionControlScreen />);
+    const { getByText, getByLabelText, getAllByText, queryByText, toJSON } = render(<MissionControlScreen />);
     await waitFor(() => expect(getByText('Acquisition & Revenue Telemetry')).toBeTruthy());
 
-    // Verify exact order: Revenue & Market ABOVE Daily Execution, Deal Pipeline inside Acquisition, Market Pulse above RECENT PIPELINE FLOW
+    // Verify 6-Month Lead Intake and Top Lead Sources render inside Lead Pipeline before Deal Pipeline
     expect(getAllByText('6-MONTH LEAD INTAKE').length).toBe(1);
     expect(getAllByText('Top Lead Sources').length).toBe(1);
     expect(getAllByText('Deal Pipeline').length).toBe(1);
@@ -502,7 +515,7 @@ describe('MissionControlScreen (Dashboard)', () => {
       return '';
     };
     const renderedStr = collectText(toJSON());
-    expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeLessThan(renderedStr.indexOf('Activities & Execution'));
+    expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeLessThan(renderedStr.indexOf('Activities, Execution & SLA'));
     expect(renderedStr.indexOf('Lead Pipeline')).toBeLessThan(renderedStr.indexOf('6-MONTH LEAD INTAKE'));
     expect(renderedStr.indexOf('6-MONTH LEAD INTAKE')).toBeLessThan(renderedStr.indexOf('Top Lead Sources'));
     expect(renderedStr.indexOf('Top Lead Sources')).toBeLessThan(renderedStr.indexOf('Acquisition & Revenue Telemetry'));
@@ -510,6 +523,18 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(renderedStr.indexOf('Deal Pipeline')).toBeLessThan(renderedStr.indexOf('PIPELINE VALUE'));
     expect(renderedStr.indexOf('PIPELINE VALUE')).toBeLessThan(renderedStr.indexOf('Market Pulse & Price Index'));
     expect(renderedStr.indexOf('Market Pulse & Price Index')).toBeLessThan(renderedStr.indexOf('RECENT PIPELINE FLOW'));
+
+    // Verify High-Value Agenda shows only top 5 items initially and expands all on toggle press
+    expect(getByText('High-Value Agenda')).toBeTruthy();
+    expect(getByText('Plot 101 Sector 41')).toBeTruthy();
+    expect(getByText('Task 3')).toBeTruthy();
+    expect(queryByText('Task 4')).toBeNull();
+    expect(queryByText('Task 5')).toBeNull();
+    fireEvent.press(getByLabelText('View all 7 high-value agenda items'));
+    expect(getByText('Task 4')).toBeTruthy();
+    expect(getByText('Task 5')).toBeTruthy();
+    fireEvent.press(getByLabelText('Show fewer high-value agenda items'));
+    expect(queryByText('Task 5')).toBeNull();
 
     // Verify Revenue & Market section sits strictly ABOVE RENTAL & FIELD OPS
     expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeGreaterThan(-1);

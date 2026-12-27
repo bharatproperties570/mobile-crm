@@ -557,6 +557,7 @@ export default function MissionControlScreen() {
     const { users, teams } = useUsers();
     const [selectedFilter, setSelectedFilter] = useState('all');
     const [scopeSearch, setScopeSearch] = useState('');
+    const [showAllAgenda, setShowAllAgenda] = useState(false);
     const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
     const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
 
@@ -877,13 +878,21 @@ export default function MissionControlScreen() {
                     />
                 </DashboardChapter>
 
-                {/* CHAPTER 2: ACTIVITIES, AGENDA & RECENT LOG (DAILY EXECUTION) */}
+                {/* CHAPTER 2: ACTIVITIES, EXECUTION & SLA (COMBINED EXECUTION + FOLLOW-UP RISK) */}
                 <DashboardChapter
-                    eyebrow="DAILY EXECUTION"
-                    title="Activities & Execution"
-                    subtitle="Monitor, next actions, agenda, mix & recent log"
+                    eyebrow="DAILY EXECUTION & SLA"
+                    title="Activities, Execution & SLA"
+                    subtitle="Monitor, agenda, follow-up risk, mix & log"
                     icon="flash-outline"
-                    badgeText={dueTodayCount > 0 ? `${dueTodayCount} Due` : `${recentEventCount} Logged`}
+                    badgeText={
+                        riskCount > 0 && dueTodayCount > 0
+                            ? `${dueTodayCount} Due • ${riskCount} Risk`
+                            : riskCount > 0
+                              ? `${riskCount} At Risk`
+                              : dueTodayCount > 0
+                                ? `${dueTodayCount} Due`
+                                : `${recentEventCount} Logged`
+                    }
                     palette={dashPalette}
                 >
                     {/* Activity Monitor (Urgency Based) */}
@@ -943,85 +952,85 @@ export default function MissionControlScreen() {
                         )}
                     </View>
 
-                    {/* High-Value Agenda Section */}
-                    {dashboardData?.agenda && (dashboardData.agenda.tasks?.length > 0 || dashboardData.agenda.siteVisits?.length > 0) && (
-                        <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionHeader, { color: mutedText }]}>High-Value Agenda</Text>
-                            {dashboardData.agenda.siteVisits?.map((sv: any, idx: number) => (
-                                <View key={sv._id || sv.id || `sv-${idx}`} style={[styles.agendaItem, { borderBottomColor: cardBorder }]}>
-                                    <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5' }]}>
-                                        <Ionicons name="navigate" size={16} color={isDark ? '#34D399' : "#10B981"} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={[styles.agendaTitle, { color: primaryText }]}>{sv.target}</Text>
-                                        <Text style={[styles.agendaSub, { color: secondaryText }]}>{sv.client} • {sv.time}</Text>
-                                    </View>
-                                    <View style={[styles.activeTag, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#10B981' }]}>
-                                        <Text style={[styles.activeTagText, { color: isDark ? '#34D399' : '#fff' }]}>VISIT</Text>
-                                    </View>
-                                </View>
-                            ))}
-                            {dashboardData.agenda.tasks?.map((t: any, idx: number) => (
-                                <View key={t._id || t.id || `task-${idx}`} style={[styles.agendaItem, { borderBottomColor: cardBorder }]}>
-                                    <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : '#EFF6FF' }]}>
-                                        <Ionicons name="call" size={16} color={accentBlue} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={[styles.agendaTitle, { color: primaryText }]}>{t.title}</Text>
-                                        <Text style={[styles.agendaSub, { color: secondaryText }]}>{t.target} • {t.time}</Text>
-                                    </View>
-                                    <View style={[styles.statusTag, { backgroundColor: t.status === 'overdue' ? (isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2') : subBoxBg }]}>
-                                        <Text style={[styles.statusTagText, { color: t.status === 'overdue' ? (isDark ? '#F87171' : '#EF4444') : mutedText }]}>{(t.status || 'PENDING').toUpperCase()}</Text>
+                    {/* High-Value Agenda Section (Top 5 with Expand Toggle) */}
+                    {(() => {
+                        const agendaItems = [
+                            ...(dashboardData?.agenda?.siteVisits || []).map((sv: any, idx: number) => ({
+                                kind: 'visit' as const,
+                                key: sv._id || sv.id || `sv-${idx}`,
+                                data: sv,
+                            })),
+                            ...(dashboardData?.agenda?.tasks || []).map((t: any, idx: number) => ({
+                                kind: 'task' as const,
+                                key: t._id || t.id || `task-${idx}`,
+                                data: t,
+                            })),
+                        ];
+                        if (agendaItems.length === 0) return null;
+                        const visibleAgenda = showAllAgenda ? agendaItems : agendaItems.slice(0, 5);
+                        return (
+                            <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                <View style={styles.pipeHeaderRow}>
+                                    <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>High-Value Agenda</Text>
+                                    <View style={[styles.pipeBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
+                                        <Text style={[styles.pipeBadgeText, { color: primaryText }]}>{agendaItems.length}</Text>
                                     </View>
                                 </View>
-                            ))}
-                        </View>
-                    )}
+                                {visibleAgenda.map((item, idx) => {
+                                    const isLast = idx === visibleAgenda.length - 1;
+                                    if (item.kind === 'visit') {
+                                        const sv = item.data;
+                                        return (
+                                            <View key={item.key} style={[styles.agendaItem, { borderBottomColor: cardBorder, borderBottomWidth: isLast ? 0 : 1 }]}>
+                                                <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5' }]}>
+                                                    <Ionicons name="navigate" size={16} color={isDark ? '#34D399' : "#10B981"} />
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={[styles.agendaTitle, { color: primaryText }]}>{sv.target}</Text>
+                                                    <Text style={[styles.agendaSub, { color: secondaryText }]}>{sv.client} • {sv.time}</Text>
+                                                </View>
+                                                <View style={[styles.activeTag, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#10B981' }]}>
+                                                    <Text style={[styles.activeTagText, { color: isDark ? '#34D399' : '#fff' }]}>VISIT</Text>
+                                                </View>
+                                            </View>
+                                        );
+                                    }
+                                    const t = item.data;
+                                    return (
+                                        <View key={item.key} style={[styles.agendaItem, { borderBottomColor: cardBorder, borderBottomWidth: isLast ? 0 : 1 }]}>
+                                            <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : '#EFF6FF' }]}>
+                                                <Ionicons name="call" size={16} color={accentBlue} />
+                                            </View>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={[styles.agendaTitle, { color: primaryText }]}>{t.title}</Text>
+                                                <Text style={[styles.agendaSub, { color: secondaryText }]}>{t.target} • {t.time}</Text>
+                                            </View>
+                                            <View style={[styles.statusTag, { backgroundColor: t.status === 'overdue' ? (isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2') : subBoxBg }]}>
+                                                <Text style={[styles.statusTagText, { color: t.status === 'overdue' ? (isDark ? '#F87171' : '#EF4444') : mutedText }]}>{(t.status || 'PENDING').toUpperCase()}</Text>
+                                            </View>
+                                        </View>
+                                    );
+                                })}
+                                {agendaItems.length > 5 && (
+                                    <TouchableOpacity
+                                        onPress={() => setShowAllAgenda((prev) => !prev)}
+                                        style={[styles.agendaToggleBtn, { backgroundColor: subBoxBg, borderColor: cardBorder }]}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={showAllAgenda ? "Show fewer high-value agenda items" : `View all ${agendaItems.length} high-value agenda items`}
+                                    >
+                                        <Text style={{ color: accentBlue, fontSize: 12.5, fontWeight: '800' }}>
+                                            {showAllAgenda
+                                                ? "Show top 5 agenda items"
+                                                : `View all ${agendaItems.length} agenda items (+${agendaItems.length - 5} more)`}
+                                        </Text>
+                                        <Ionicons name={showAllAgenda ? "chevron-up" : "chevron-down"} size={14} color={accentBlue} />
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        );
+                    })()}
 
-                    {/* Weekly Activity Mix */}
-                    {dashboardData?.activityTypeBreakdown && dashboardData.activityTypeBreakdown.length > 0 && (
-                        <View style={styles.sectionContainer}>
-                            <Text style={[styles.sectionHeader, { color: mutedText }]}>Weekly Activity Mix</Text>
-                            <ActivityTypeGrid data={dashboardData.activityTypeBreakdown} theme={theme} isDarkMode={isDarkMode} />
-                        </View>
-                    )}
-
-                    {/* Command Log (Recent Events) grouped right inside Activities */}
-                    {(canView('activities') || canView('leads')) && (
-                        <View style={[styles.activityBox, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionTitle, { color: mutedText }]}>Command Log (Recent Events)</Text>
-                            {dashboardData?.recentActivityFeed?.length ? (
-                                <View style={styles.timelineContainer}>
-                                    <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
-                                    {dashboardData.recentActivityFeed.slice(0, 6).map((act, idx) => {
-                                        const aColor: any = { Call: '#10B981', WhatsApp: '#25D366', Meeting: '#2563EB', Note: '#F59E0B', Email: '#3B82F6', Site_Visit: '#8B5CF6' };
-                                        const itemConfig = { color: aColor[act.type] || accentBlue };
-                                        return <CommandLogItem key={idx} act={act} idx={idx} config={itemConfig} router={router} />;
-                                    })}
-                                </View>
-                            ) : activities.length > 0 ? (
-                                <View style={styles.timelineContainer}>
-                                    <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
-                                    {activities.map((act, idx) => (
-                                        <CommandLogItem key={act._id || idx} act={act} idx={idx} config={config} router={router} />
-                                    ))}
-                                </View>
-                            ) : (
-                                <Text style={[styles.emptyText, { color: mutedText }]}>Standing by... No logs reported.</Text>
-                            )}
-                        </View>
-                    )}
-                </DashboardChapter>
-
-                {/* CHAPTER 3: FOLLOW-UP RISK & SLA HEALTH */}
-                <DashboardChapter
-                    eyebrow="RISK & SLA"
-                    title="Follow-up Risk & SLA"
-                    subtitle="Untouched leads, breach alerts & recovery pulse"
-                    icon="shield-checkmark-outline"
-                    badgeText={riskCount > 0 ? `${riskCount} At Risk` : "Healthy"}
-                    palette={dashPalette}
-                >
+                    {/* Follow-up Risk, Recovery Pulse & SLA Compliance (Unified) */}
                     <IntelligencePulse
                         revived={dashboardData?.reengagedCount || 0}
                         nfa={dashboardData?.nfaCount || 0}
@@ -1072,9 +1081,43 @@ export default function MissionControlScreen() {
                             </ScrollView>
                         </View>
                     )}
+
+                    {/* Weekly Activity Mix */}
+                    {dashboardData?.activityTypeBreakdown && dashboardData.activityTypeBreakdown.length > 0 && (
+                        <View style={styles.sectionContainer}>
+                            <Text style={[styles.sectionHeader, { color: mutedText }]}>Weekly Activity Mix</Text>
+                            <ActivityTypeGrid data={dashboardData.activityTypeBreakdown} theme={theme} isDarkMode={isDarkMode} />
+                        </View>
+                    )}
+
+                    {/* Command Log (Recent Events) grouped right inside Activities */}
+                    {(canView('activities') || canView('leads')) && (
+                        <View style={[styles.activityBox, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                            <Text style={[styles.sectionTitle, { color: mutedText }]}>Command Log (Recent Events)</Text>
+                            {dashboardData?.recentActivityFeed?.length ? (
+                                <View style={styles.timelineContainer}>
+                                    <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
+                                    {dashboardData.recentActivityFeed.slice(0, 6).map((act, idx) => {
+                                        const aColor: any = { Call: '#10B981', WhatsApp: '#25D366', Meeting: '#2563EB', Note: '#F59E0B', Email: '#3B82F6', Site_Visit: '#8B5CF6' };
+                                        const itemConfig = { color: aColor[act.type] || accentBlue };
+                                        return <CommandLogItem key={idx} act={act} idx={idx} config={itemConfig} router={router} />;
+                                    })}
+                                </View>
+                            ) : activities.length > 0 ? (
+                                <View style={styles.timelineContainer}>
+                                    <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
+                                    {activities.map((act, idx) => (
+                                        <CommandLogItem key={act._id || idx} act={act} idx={idx} config={config} router={router} />
+                                    ))}
+                                </View>
+                            ) : (
+                                <Text style={[styles.emptyText, { color: mutedText }]}>Standing by... No logs reported.</Text>
+                            )}
+                        </View>
+                    )}
                 </DashboardChapter>
 
-                {/* CHAPTER 4: AI INTELLIGENCE & RECOMMENDATIONS */}
+                {/* CHAPTER 3: AI INTELLIGENCE & RECOMMENDATIONS */}
                 <DashboardChapter
                     eyebrow="AI COPILOT"
                     title="AI Hot Leads & Insights"
@@ -2141,6 +2184,17 @@ const styles = StyleSheet.create({
     dot: { width: 5, height: 5, borderRadius: 3 },
     liveText: { fontSize: 9, fontWeight: '900' },
     agendaItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11, borderBottomWidth: 1 },
+    agendaToggleBtn: {
+        marginTop: 8,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+    },
     agendaIcon: { width: 36, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
     agendaTitle: { fontSize: 14, fontWeight: '700' },
     agendaSub: { fontSize: 11, fontWeight: '600', marginTop: 2 },
