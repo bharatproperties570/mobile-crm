@@ -44,6 +44,7 @@ export interface Project {
     visibleTo?: string;
     visibility?: string;
     locationSearch?: string;
+    resolvedCity?: string;
     latitude?: string;
     longitude?: string;
     address?: {

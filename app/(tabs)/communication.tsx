@@ -212,21 +212,30 @@ export default function CommunicationHub() {
             }
 
             if (aiRes.data) {
-                const mappedAI = aiRes.data.map((conv: any) => ({
-                    id: conv._id,
-                    participant: conv.lead ? `${conv.lead.firstName || ''} ${conv.lead.lastName || ''}`.trim() : (conv.contact ? `${conv.contact.firstName || ''} ${conv.contact.lastName || ''}`.trim() : (conv.phoneNumber || 'Unmatched')),
-                    via: 'AI',
-                    subject: conv.messages?.[conv.messages.length - 1]?.content || 'AI Session Active',
-                    date: conv.updatedAt,
-                    isMatched: !!(conv.lead || conv.contact),
-                    isUnread: Number(conv.unreadCount || 0) > 0,
-                    unreadCount: Number(conv.unreadCount || 0),
-                    entityId: conv.lead?._id || conv.contact?._id,
-                    entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
-                    phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phone || conv.phoneNumber,
-                    status: conv.status,
-                    messages: conv.messages
-                }));
+                const mappedAI = aiRes.data.map((conv: any) => {
+                    const unreadCnt = Number(conv.metadata?.unreadCount ?? conv.unreadCount ?? 0);
+                    const cName = conv.contact
+                        ? `${conv.contact.name || conv.contact.firstName || ''} ${conv.contact.surname || conv.contact.lastName || ''}`.trim()
+                        : '';
+                    const lName = conv.lead
+                        ? `${conv.lead.firstName || conv.lead.name || ''} ${conv.lead.lastName || ''}`.trim()
+                        : '';
+                    return {
+                        id: conv._id,
+                        participant: lName || cName || conv.phoneNumber || 'Unmatched',
+                        via: 'AI',
+                        subject: conv.messages?.[conv.messages.length - 1]?.content || 'AI Session Active',
+                        date: conv.updatedAt,
+                        isMatched: !!(conv.lead || conv.contact),
+                        isUnread: unreadCnt > 0,
+                        unreadCount: unreadCnt,
+                        entityId: conv.lead?._id || conv.contact?._id,
+                        entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
+                        phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phone || conv.phoneNumber,
+                        status: conv.status,
+                        messages: conv.messages
+                    };
+                });
                 aiCount = mappedAI.length;
                 setAiConvos(prev => (shouldAppend ? [...prev, ...mappedAI] : mappedAI));
             }
@@ -235,20 +244,29 @@ export default function CommunicationHub() {
             setHasMore(msgCount >= limit || aiCount >= limit);
 
             if (targetPage === 1 && Array.isArray(unreadRes.data)) {
-                setUnreadConvos(unreadRes.data.map((conv: any) => ({
-                    id: conv._id,
-                    participant: conv.lead ? `${conv.lead.firstName || ''} ${conv.lead.lastName || ''}`.trim() : (conv.contact ? `${conv.contact.firstName || ''} ${conv.contact.lastName || ''}`.trim() : (conv.phoneNumber || 'Unread Thread')),
-                    via: conv.channel === 'website_chat' ? 'Web_Chat' : (conv.channel === 'sms' ? 'SMS' : 'AI'),
-                    subject: conv.messages?.[conv.messages.length - 1]?.content || conv.lastMessage || 'Unread message',
-                    date: conv.updatedAt || conv.lastMessageAt,
-                    isMatched: !!(conv.lead || conv.contact),
-                    isUnread: true,
-                    unreadCount: Number(conv.unreadCount || 1),
-                    entityId: conv.lead?._id || conv.contact?._id,
-                    entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
-                    phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phoneNumber,
-                    status: conv.status,
-                })));
+                setUnreadConvos(unreadRes.data.map((conv: any) => {
+                    const unreadCnt = Number(conv.metadata?.unreadCount ?? conv.unreadCount ?? 1);
+                    const cName = conv.contact
+                        ? `${conv.contact.name || conv.contact.firstName || ''} ${conv.contact.surname || conv.contact.lastName || ''}`.trim()
+                        : '';
+                    const lName = conv.lead
+                        ? `${conv.lead.firstName || conv.lead.name || ''} ${conv.lead.lastName || ''}`.trim()
+                        : '';
+                    return {
+                        id: conv._id,
+                        participant: lName || cName || conv.phoneNumber || 'Unread Thread',
+                        via: conv.channel === 'website_chat' ? 'Web_Chat' : (conv.channel === 'sms' ? 'SMS' : 'AI'),
+                        subject: conv.messages?.[conv.messages.length - 1]?.content || conv.lastMessage || 'Unread message',
+                        date: conv.updatedAt || conv.lastMessageAt,
+                        isMatched: !!(conv.lead || conv.contact),
+                        isUnread: true,
+                        unreadCount: unreadCnt,
+                        entityId: conv.lead?._id || conv.contact?._id,
+                        entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
+                        phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phoneNumber,
+                        status: conv.status,
+                    };
+                }));
             }
 
             if (targetPage === 1 && (isRefresh || channel === 'Email' || emails.length === 0 || Boolean(q) || prevEmailSearchRef.current)) {
@@ -324,9 +342,12 @@ export default function CommunicationHub() {
                 const baseUrl = String(api?.defaults?.baseURL || '').replace(/\/+$/, '');
                 if (!baseUrl) return;
                 es = new EventSource(`${baseUrl}/activities/stream-live?ticket=${encodeURIComponent(ticket)}`);
-                es.onmessage = () => {
+                const onLiveUpdate = () => {
                     if (!cancelled) fetchAll(true);
                 };
+                es.onmessage = onLiveUpdate;
+                es.addEventListener('NEW_MESSAGE', onLiveUpdate);
+                es.addEventListener('STATUS_UPDATE', onLiveUpdate);
             } catch {
                 // Non-fatal: manual & focus refresh remain available
             }

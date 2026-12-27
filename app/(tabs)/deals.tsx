@@ -481,7 +481,7 @@ const DealCard = memo(({
                                     {deal.projectName || (deal.projectId && typeof deal.projectId === 'object' ? (deal.projectId as any).name : "") || "Unnamed Project"}
                                 </Text>
                                 <Text style={[styles.dealBlockName, { color: theme.textSecondary, flexShrink: 0 }]} numberOfLines={1}>
-                                    {" • "}{deal.block || (typeof deal.inventoryId === 'object' ? deal.inventoryId?.block : "") || "No Block"}
+                                    {"\u00A0•\u00A0"}{deal.block || (typeof deal.inventoryId === 'object' ? deal.inventoryId?.block : "") || "No Block"}
                                 </Text>
                             </View>
                             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>

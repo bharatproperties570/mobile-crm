@@ -342,7 +342,7 @@ const InventoryCard = memo(({ item, onPress, onCall, onWhatsApp, onSMS, onEmail,
                                     {item.projectName || "N/A"}
                                 </Text>
                                 <Text style={[styles.listBlockName, { color: theme.textSecondary, flexShrink: 0 }]} numberOfLines={1}>
-                                    {" • "}{item.block || "No Block"}
+                                    {"\u00A0•\u00A0"}{item.block || "No Block"}
                                 </Text>
                             </View>
                             {/* Size shown below project name */}
@@ -1164,18 +1164,21 @@ export default function InventoryScreen() {
                             contentContainerStyle={[actionSheetStyles.sheetBody, { paddingBottom: 32 }]}
                         >
                             <View style={actionSheetStyles.actionGrid}>
-                                {selectedInv?.owners?.[0]?.mobile && (
-                                    <ActionGridTile
-                                        icon="call"
-                                        label="Call Owner"
-                                        color="#10B981"
-                                        onPress={() => {
-                                            const phone = selectedInv?.owners?.[0]?.mobile?.replace(/\D/g, "");
-                                            Linking.openURL(`tel:${phone}`);
-                                            closeHub();
-                                        }}
-                                    />
-                                )}
+                                {(() => {
+                                    const ownerPhoneRaw = selectedInv?.owners?.[0]?.phones?.[0]?.number || selectedInv?.owners?.[0]?.mobile || selectedInv?.ownerPhone;
+                                    const cleanOwnerPhone = ownerPhoneRaw ? String(ownerPhoneRaw).replace(/\D/g, "") : "";
+                                    return cleanOwnerPhone ? (
+                                        <ActionGridTile
+                                            icon="call"
+                                            label="Call Owner"
+                                            color="#10B981"
+                                            onPress={() => {
+                                                Linking.openURL(`tel:${cleanOwnerPhone}`);
+                                                closeHub();
+                                            }}
+                                        />
+                                    ) : null;
+                                })()}
                                 <ActionGridTile
                                     icon="create"
                                     label="Edit"
@@ -1259,14 +1262,15 @@ export default function InventoryScreen() {
                                         const inv = selectedInv;
                                         closeHub();
                                         if (!inv) return;
+                                        const priceNumeric = typeof inv.price === 'object' ? Number(inv.price?.value ?? 0) : Number(inv.price ?? 0);
                                         shareContent({
                                             title: "Inventory Details",
                                             message: [
                                                 `Unit: ${inv.unitNo || inv.unitNumber || "N/A"}`,
                                                 inv.projectName ? `Project: ${lv(inv.projectName, getLookupValue)}` : null,
                                                 inv.block ? `Block: ${lv(inv.block, getLookupValue)}` : null,
-                                                inv.sizeLabel ? `Size: ${inv.sizeLabel}` : null,
-                                                inv.price ? `Price: ₹${Number(inv.price).toLocaleString("en-IN")}` : null,
+                                                inv.sizeLabel ? `Size: ${lv(inv.sizeLabel, getLookupValue)}` : null,
+                                                priceNumeric > 0 ? `Price: ₹${priceNumeric.toLocaleString("en-IN")}` : null,
                                             ].filter(Boolean).join("\n"),
                                         });
                                     }}

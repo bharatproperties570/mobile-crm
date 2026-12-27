@@ -226,6 +226,25 @@ export function hasRentalCapability(
 ): boolean {
   if (!user || typeof user !== 'object') return false;
   if (!KNOWN_RENTAL_CAPS.has(capability)) return false;
+
+  const roleObj = user.role && typeof user.role === 'object' ? user.role : null;
+  const roleName = typeof user.role === 'string' ? user.role : roleObj?.name || user.roleName || '';
+  const isStrictRoleAdmin =
+    user.isSuperAdmin === true ||
+    user.isSystemOwner === true ||
+    /^(super\s*admin|system\s*admin|system\s*owner|admin|administrator|owner)$/i.test(String(roleName).trim());
+
+  // Respect explicit backend role deny on moduleAccess.rentals unless true admin
+  if (!isStrictRoleAdmin && roleObj?.moduleAccess?.rentals?.view === false) {
+    return false;
+  }
+
+  // Respect explicit server-computed mobileCapabilities.rentalField flag when present
+  const fieldCaps = user?.mobileCapabilities?.rentalField;
+  if (fieldCaps && typeof fieldCaps[capability] === 'boolean' && !isStrictRoleAdmin) {
+    return fieldCaps[capability];
+  }
+
   if (isAdminUser(user)) return true;
-  return Boolean(user?.mobileCapabilities?.rentalField?.[capability]);
+  return Boolean(fieldCaps?.[capability]);
 }

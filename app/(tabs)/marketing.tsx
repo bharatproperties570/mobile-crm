@@ -976,7 +976,9 @@ export default function MarketingScreen() {
                                         ]}
                                     >
                                         <View style={styles.scheduleInfo}>
-                                            <Text style={[styles.scheduleName, { color: theme.text }]}>{s.name}</Text>
+                                            <Text style={[styles.scheduleName, { color: theme.text }]}>
+                                                {s.name && s.name !== 'Untitled' ? s.name : (s.subject || s.channel ? `${s.channel || 'Omnichannel'} Campaign` : 'Scheduled Campaign')}
+                                            </Text>
                                             <Text style={[styles.scheduleMeta, { color: theme.textSecondary }]}>
                                                 {s.type === 'repeatable' ? `Cron: ${s.cron}` : `Time: ${new Date(s.scheduledAt).toLocaleString()}`}
                                             </Text>

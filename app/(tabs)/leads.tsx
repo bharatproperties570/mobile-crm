@@ -6,7 +6,7 @@ import {
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { shareContent } from "@/utils/share";
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable } from "react-native-gesture-handler";
 import { getLeads, leadName, updateLead, deleteLead } from "@/services/leads.service";
@@ -22,7 +22,7 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
-import { extractList, extractTotal, safeApiCall } from "@/services/api.helpers";
+import { extractList, extractTotal, safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import { seedDetailEntity } from "@/utils/detailCache";
 import api from "@/services/api";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -139,7 +139,7 @@ const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: 
             delete payload.assignedTo;
         }
 
-        const res = await safeApiCall(() => updateLead(lead._id, payload));
+        const res = await safeApiCallSingle(() => updateLead(lead._id, payload));
         setUpdating(false);
         if (!res.error) {
             Vibration.vibrate(20);
@@ -623,6 +623,7 @@ export default function LeadsScreen() {
     const [closedSheetVisible, setClosedSheetVisible] = useState(false);
     const [terminalOptions, setTerminalOptions] = useState<any[]>([]);
 
+    const { filter: routeFilter } = useLocalSearchParams<{ filter?: string }>();
     const [activeTab, setActiveTab] = useState("all");
     const [stats, setStats] = useState<any>({ total: 0, hot: 0, today: 0, fresh: 0, pipeline: {} });
     const [stageDensity, setStageDensity] = useState<{ totalLeads: number; density: { stage: string; count: number }[] }>({ totalLeads: 0, density: [] });
@@ -633,6 +634,18 @@ export default function LeadsScreen() {
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1 });
     const [advFilters, setAdvFilters] = useState<LeadFilters>(EMPTY_LEAD_FILTERS);
     const [liveScores, setLiveScores] = useState<any>({});
+
+    useEffect(() => {
+        if (!routeFilter) return;
+        const normalized = String(routeFilter).trim().toLowerCase();
+        if (normalized === 'hot') {
+            setAdvFilters({ ...EMPTY_LEAD_FILTERS, status: ['Hot'] });
+        } else if (normalized === 'nfa') {
+            setAdvFilters({ ...EMPTY_LEAD_FILTERS, activityFilter: 'no_followup' });
+        } else if (normalized === 'revived') {
+            setAdvFilters({ ...EMPTY_LEAD_FILTERS, tags: ['Revived'] });
+        }
+    }, [routeFilter]);
 
     const {
         items: leads,

@@ -56,11 +56,16 @@ export function leadName(lead: Lead | null | undefined): string {
         return String(val);
     };
     
-    const salutation = resolve(lead.salutation);
-    const first = resolve(lead.firstName);
-    const last = resolve(lead.lastName);
-    
-    return [salutation, first, last].filter(Boolean).join(" ") || "Unknown";
+    const salutation = resolve(lead.salutation).trim();
+    const first = resolve(lead.firstName).trim();
+    const last = resolve(lead.lastName).trim();
+
+    const firstHasTitle = /^(mr|mrs|ms|miss|dr|prof|er|adv|shri|sri|smt)\.?\s+/i.test(first);
+    const effectiveSalutation = salutation && !firstHasTitle && !first.toLowerCase().startsWith(salutation.toLowerCase())
+        ? salutation
+        : "";
+
+    return [effectiveSalutation, first, last].filter(Boolean).join(" ") || "Unknown";
 }
 
 

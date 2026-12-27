@@ -33,9 +33,10 @@ import {
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
-import { ContactLeadDetailsTab } from "@/components/detail/ContactLeadDetailsTab";
+import { ContactLeadDetailsTab, formatFullAddress } from "@/components/detail/ContactLeadDetailsTab";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import { useAppWidth } from "@/utils/responsive";
+import { usePermissions } from "@/hooks/usePermissions";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_contact_detail_";
@@ -106,6 +107,7 @@ export default function ContactDetailScreen() {
     const { trackCall } = useCallTracking();
     const { getLookupValue } = useLookup();
     const { findUser, findTeam } = useUsers();
+    const { hasRentalCapability } = usePermissions();
     const resolveField = (field: unknown, hint = "Any") => lv(field, hint, getLookupValue, findUser, findTeam);
     const initialCached = id ? getDetailMemoryCache<any>("contact", String(id))?.data : null;
     const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("contact", String(id)) : null;
@@ -200,7 +202,7 @@ export default function ContactDetailScreen() {
                     safeFetch(getInventoryHistoryByContact(id as string), [], "History"),
                     safeFetch(getDeals({ contactId: id as string }), [], "Deals"),
                 ]);
-                if (typeof getContactRentalSummary === "function") {
+                if (hasRentalCapability("view") && typeof getContactRentalSummary === "function") {
                     getContactRentalSummary(id as string)
                         .then((rRes) => setRentalSummary(rRes?.data || rRes))
                         .catch(() => {});
@@ -312,8 +314,8 @@ export default function ContactDetailScreen() {
         .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
         .join(", ");
 
-    const personalAddrText = formatAddress(contact.personalAddress, getLookupValue);
-    const correspondenceAddrText = formatAddress(contact.correspondenceAddress, getLookupValue);
+    const personalAddrText = formatFullAddress(contact.personalAddress, getLookupValue);
+    const correspondenceAddrText = formatFullAddress(contact.correspondenceAddress, getLookupValue);
     const heroAddress = personalAddrText || correspondenceAddrText;
 
     const score = getContactScore(contact, activities, isDark);

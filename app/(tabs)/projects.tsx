@@ -49,7 +49,25 @@ const ProjectCard = memo(({ project, onPress, onMenuPress }: { project: Project;
     const statusLabel = getLookupValue('ProjectStatus', project.status);
     const progress = getStatusProgress(statusLabel, isDark);
     const categories = getLookupValue('Category', project.category);
-    const location = project.locationSearch || project.address?.location || project.address?.city || "No Location";
+    const resolvePlaceLabel = (val: any, typeHint: string) => {
+        if (!val) return "";
+        if (typeof val === "object") {
+            return String(val.lookup_value || val.name || val.label || val.value || "").trim();
+        }
+        const raw = String(val).trim();
+        if (!raw) return "";
+        if (/^[a-f0-9]{24}$/i.test(raw)) {
+            const looked = getLookupValue(typeHint, raw);
+            return looked && looked !== "—" && !/^[a-f0-9]{24}$/i.test(looked) ? looked : "";
+        }
+        return raw;
+    };
+    const location =
+        project.locationSearch ||
+        resolvePlaceLabel(project.address?.location, "Location") ||
+        project.resolvedCity ||
+        resolvePlaceLabel(project.address?.city, "City") ||
+        "No Location";
 
     return (
         <Pressable
@@ -388,9 +406,30 @@ export default function ProjectsScreen() {
     }, [projects, activeTab, getLookupValue]);
 
     const sections = useMemo(() => {
+        const resolveCityTitle = (p: Project): string => {
+            if (p.resolvedCity && !/^[a-f0-9]{24}$/i.test(p.resolvedCity)) return p.resolvedCity;
+            const rawCity: any = p.address?.city;
+            if (!rawCity) return "Other Locations";
+            if (typeof rawCity === "object") {
+                const candidate = String(rawCity.lookup_value || rawCity.name || rawCity.label || "").trim();
+                if (candidate && !/^[a-f0-9]{24}$/i.test(candidate)) return candidate;
+                if (rawCity._id) {
+                    const looked = getLookupValue("City", String(rawCity._id));
+                    if (looked && looked !== "—" && !/^[a-f0-9]{24}$/i.test(looked)) return looked;
+                }
+                return "Other Locations";
+            }
+            const str = String(rawCity).trim();
+            if (/^[a-f0-9]{24}$/i.test(str)) {
+                const looked = getLookupValue("City", str);
+                return looked && looked !== "—" && !/^[a-f0-9]{24}$/i.test(looked) ? looked : "Other Locations";
+            }
+            return str || "Other Locations";
+        };
+
         const groups: Record<string, Project[]> = {};
         filteredProjects.forEach(p => {
-            const city = p.address?.city || "Other Locations";
+            const city = resolveCityTitle(p);
             if (!groups[city]) groups[city] = [];
             groups[city].push(p);
         });
@@ -399,7 +438,7 @@ export default function ProjectsScreen() {
             title: city,
             data: groups[city]
         }));
-    }, [filteredProjects]);
+    }, [filteredProjects, getLookupValue]);
 
     const handleProjectPress = useCallback((item: Project) => {
         seedDetailEntity("project", item._id, item);

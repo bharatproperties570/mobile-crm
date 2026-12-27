@@ -47,7 +47,7 @@ export interface DetailHeroHeaderProps {
 export function formatHeroDateTime(raw?: string): string {
     if (!raw) return "No activity recorded yet";
     const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return "No activity recorded yet";
+    if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return "No activity recorded yet";
     const datePart = d.toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",

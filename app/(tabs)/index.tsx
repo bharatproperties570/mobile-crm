@@ -103,12 +103,14 @@ function formatCompactLakhs(rawValue: any): string {
 
 function formatActivityScheduleLabel(act: any): string {
     const timePart = act?.dueTime || act?.time || "";
-    const rawDate = act?.dueDate;
+    const candidates = [act?.dueDate, act?.performedAt, act?.createdAt];
     let datePart = "";
-    if (rawDate) {
+    for (const rawDate of candidates) {
+        if (!rawDate) continue;
         const d = new Date(rawDate);
-        if (!Number.isNaN(d.getTime())) {
+        if (!Number.isNaN(d.getTime()) && d.getFullYear() >= 2000) {
             datePart = d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+            break;
         }
     }
     if (timePart && datePart) return `${timePart} • ${datePart}`;

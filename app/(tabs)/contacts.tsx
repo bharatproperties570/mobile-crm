@@ -4,6 +4,7 @@ import {
     Text,
     StyleSheet,
     SectionList,
+    FlatList,
     TextInput,
     RefreshControl,
     ActivityIndicator,
@@ -436,14 +437,25 @@ export default function ContactsScreen() {
         }, [isAuthenticated, reloadContacts])
     );
 
-    // Server-driven contacts list; group into A-Z sections without redundant client-side search .filter()
-    const sections = useMemo(() => {
+    // Server-driven contacts list: group into A-Z sections ONLY when sorted alphabetically ("name"),
+    // otherwise preserve authoritative chronological server ordering without scrambling into A-Z buckets.
+    const isAlphaSort = sortConfig.by === "name";
+    const uniqueContacts = useMemo(() => {
         const seen = new Set<string>();
-        const groups: Record<string, Contact[]> = {};
+        const deduped: Contact[] = [];
         contacts.forEach((c) => {
             const cid = c?._id || (c as any)?.id;
             if (!cid || seen.has(cid)) return;
             seen.add(cid);
+            deduped.push(c);
+        });
+        return deduped;
+    }, [contacts]);
+
+    const sections = useMemo(() => {
+        if (!isAlphaSort) return [];
+        const groups: Record<string, Contact[]> = {};
+        uniqueContacts.forEach((c) => {
             const firstLetter = contactFullName(c)[0]?.toUpperCase() || "#";
             const key = /[A-Z]/.test(firstLetter) ? firstLetter : "#";
             if (!groups[key]) groups[key] = [];
@@ -456,12 +468,9 @@ export default function ContactsScreen() {
                 title: key,
                 data: groups[key].sort((a, b) => contactFullName(a).localeCompare(contactFullName(b))),
             }));
-    }, [contacts]);
+    }, [isAlphaSort, uniqueContacts]);
 
-    const filteredCount = useMemo(
-        () => sections.reduce((sum, sec) => sum + sec.data.length, 0),
-        [sections]
-    );
+    const filteredCount = uniqueContacts.length;
 
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#".split("");
 
@@ -674,7 +683,7 @@ export default function ContactsScreen() {
                 <ActiveFilterChipsBar chips={contactFilterChips} onClearAll={() => setFilters(EMPTY_CONTACT_FILTERS)} />
                 {(loading || filtering) && contacts.length === 0 ? (
                     <ListSkeleton count={6} variant="contact" />
-                ) : (
+                ) : isAlphaSort ? (
                     <SectionList
                         ref={sectionListRef}
                         sections={sections}
@@ -754,8 +763,62 @@ export default function ContactsScreen() {
                             </View>
                         }
                     />
+                ) : (
+                    <FlatList
+                        data={uniqueContacts}
+                        contentContainerStyle={{
+                            paddingTop: 12,
+                            paddingBottom: 140,
+                            paddingHorizontal: 10,
+                        }}
+                        keyExtractor={(item) => item._id}
+                        onScrollBeginDrag={() => {
+                            if (activeRowRef.current) {
+                                activeRowRef.current.close();
+                                activeRowRef.current = null;
+                            }
+                        }}
+                        renderItem={({ item, index }) => (
+                            <ContactCard
+                                contact={item}
+                                idx={index}
+                                onPress={handleContactPress}
+                                onMenuPress={handleContactMenuPress}
+                                onSwipeWillOpen={onSwipeableWillOpen}
+                            />
+                        )}
+                        initialNumToRender={12}
+                        maxToRenderPerBatch={12}
+                        windowSize={7}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.8}
+                        refreshControl={
+                            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />
+                        }
+                        ListFooterComponent={
+                            loadingMore ? (
+                                <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} />
+                            ) : null
+                        }
+                        ListEmptyComponent={
+                            <View
+                                style={[
+                                    styles.empty,
+                                    {
+                                        backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                        borderColor: theme.border,
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="people-outline" size={44} color={theme.textLight} />
+                                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+                                    {search ? "No results found." : "Quiet here. No contacts found."}
+                                </Text>
+                            </View>
+                        }
+                    />
                 )}
-                {renderAlphabetIndex()}
+                {isAlphaSort ? renderAlphabetIndex() : null}
             </View>
 
             {/* Floating "+" Action Button matching Contact Details */}
@@ -1127,7 +1190,7 @@ export default function ContactsScreen() {
                             {[
                                 { label: "Newest First", by: "createdAt", order: -1, icon: "time-outline" },
                                 { label: "Oldest First", by: "createdAt", order: 1, icon: "hourglass-outline" },
-                                { label: "Name (A-Z)", by: "firstName", order: 1, icon: "text-outline" },
+                                { label: "Name (A-Z)", by: "name", order: 1, icon: "text-outline" },
                             ].map((opt: any) => {
                                 const selected = sortConfig.label === opt.label;
                                 const activeColor = accents.primary;
@@ -1396,8 +1459,8 @@ const styles = StyleSheet.create({
 
     fab: {
         position: "absolute",
-        bottom: 24,
-        right: 26,
+        bottom: 92,
+        right: 92,
         width: 54,
         height: 54,
         borderRadius: 27,

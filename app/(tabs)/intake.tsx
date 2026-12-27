@@ -1109,7 +1109,7 @@ const styles = StyleSheet.create({
     scrollContent: {
         paddingHorizontal: 10,
         paddingTop: 12,
-        paddingBottom: 120, // Tab bar clearance
+        paddingBottom: 160, // Tab bar + Jarvis orb clearance
     },
     processingBar: {
         flexDirection: 'row',

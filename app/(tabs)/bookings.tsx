@@ -92,6 +92,25 @@ function KpiCard({ title, value, icon, color, isDark, cardBg, cardBorder, primar
     );
 }
 
+const BOOKING_HEALTH_META: Record<string, { color: string; icon: any }> = {
+    Critical: { color: '#EF4444', icon: 'alert-circle' },
+    'At Risk': { color: '#F59E0B', icon: 'warning' },
+    Delayed: { color: '#F97316', icon: 'time' },
+    'On Track': { color: '#10B981', icon: 'checkmark-circle' },
+};
+
+function computeBookingHealth(dateStr?: string) {
+    if (!dateStr) return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
+    const today = new Date();
+    const target = new Date(dateStr);
+    if (Number.isNaN(target.getTime())) return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
+    const diffDays = (target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24);
+    if (diffDays < 0) return { label: 'Critical', color: '#EF4444', icon: 'alert-circle' as any };
+    if (diffDays <= 7) return { label: 'At Risk', color: '#F59E0B', icon: 'warning' as any };
+    if (diffDays <= 14) return { label: 'Delayed', color: '#F97316', icon: 'time' as any };
+    return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
+}
+
 // ==========================================
 // BOOKING CARD COMPONENT
 // ==========================================
@@ -99,40 +118,21 @@ const BookingCard = memo(({ booking, onPress, onQuickAction, onOpenDocs, isDark,
     const status = booking.status || booking.stage || 'Pending';
     const color = STATUS_COLORS[status] || '#2563EB';
 
-    // Compute health based on due date proximity
-    const computeHealth = (dateStr?: string) => {
-        if (!dateStr) return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
-        const today = new Date();
-        const target = new Date(dateStr);
-        const diffDays = (target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24);
-        if (diffDays < 0) {
-            return { label: 'Critical', color: '#EF4444', icon: 'alert-circle' as any };
-        } else if (diffDays <= 7) {
-            return { label: 'At Risk', color: '#F59E0B', icon: 'warning' as any };
-        } else if (diffDays <= 14) {
-            return { label: 'Delayed', color: '#F97316', icon: 'time' as any };
-        }
-        return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
-    };
-    const HEALTH_META: Record<string, { color: string; icon: any }> = {
-        Critical: { color: '#EF4444', icon: 'alert-circle' },
-        'At Risk': { color: '#F59E0B', icon: 'warning' },
-        Delayed: { color: '#F97316', icon: 'time' },
-        'On Track': { color: '#10B981', icon: 'checkmark-circle' },
-    };
-    const fallbackHealth = computeHealth(booking.dealDate || booking.bookingDate);
+    const fallbackHealth = computeBookingHealth(booking.dealDate || booking.bookingDate);
     const health = booking.health || fallbackHealth.label;
-    const healthColor = HEALTH_META[health]?.color || fallbackHealth.color;
-    const healthIcon = HEALTH_META[health]?.icon || fallbackHealth.icon;
+    const healthColor = BOOKING_HEALTH_META[health]?.color || fallbackHealth.color;
+    const healthIcon = BOOKING_HEALTH_META[health]?.icon || fallbackHealth.icon;
 
-    const dealValue = booking.financials?.dealValue || booking.totalDealAmount || 0;
-    const paidAmount = booking.financials?.totalPaidAmount || booking.totalPaidAmount || 0;
-    const balanceAmount = booking.financials?.totalBalanceAmount || booking.totalBalanceAmount || (dealValue - paidAmount);
+    const dealValue = booking.financials?.dealValue ?? booking.totalDealAmount ?? 0;
+    const paidAmount = booking.financials?.totalPaidAmount ?? booking.totalPaidAmount ?? 0;
+    const balanceAmount = booking.financials?.totalBalanceAmount ?? booking.totalBalanceAmount ?? Math.max(0, dealValue - paidAmount);
     const progress = dealValue > 0 ? (paidAmount / dealValue) * 100 : 0;
 
-    const project = booking.property?.project || booking.property?.projectName || 'General Project';
-    const unit = booking.property?.unit || booking.property?.unitNo || '';
-    const clientName = booking.customer?.buyer?.name || booking.lead?.name || 'Valued Client';
+    const project = booking.resolvedProject || booking.property?.project || booking.property?.projectName || 'General Project';
+    const unit = booking.property?.unit || booking.property?.unitNo || booking.property?.unitNumber || '';
+    const leadFullName = [booking.lead?.name, booking.lead?.surname].filter(Boolean).join(' ').trim();
+    const clientName = booking.customer?.buyer?.name || leadFullName || booking.lead?.fullName || 'Valued Client';
+    const appNoLabel = booking.applicationNo || booking.id || (booking._id ? `#${String(booking._id).slice(-6).toUpperCase()}` : "DRAFT");
 
     return (
         <TouchableOpacity
@@ -143,7 +143,7 @@ const BookingCard = memo(({ booking, onPress, onQuickAction, onOpenDocs, isDark,
             <View style={styles.cardTop}>
                 <View style={{ flex: 1 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <Text style={[styles.appNo, { color: primaryText }]}>{booking.id || booking.applicationNo || "DRAFT"}</Text>
+                        <Text style={[styles.appNo, { color: primaryText }]}>{appNoLabel}</Text>
                         {unit ? (
                             <View style={[styles.unitBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
                                 <Text style={{ color: mutedText, fontSize: 10, fontWeight: '700' }}>{unit}</Text>
@@ -661,16 +661,22 @@ export default function BookingsScreen() {
             )}
 
             {/* KPI Scroll View */}
-            {viewState === 'Deals' && stats && (
+            {viewState === 'Deals' && stats && (() => {
+                const pipelineVal = Number(stats.totalPipelineValue ?? stats.totalDealValue ?? 0);
+                const paidVal = Number(stats.totalPaidValue ?? 0);
+                const balanceVal = Number(stats.totalBalanceValue ?? Math.max(0, pipelineVal - paidVal));
+                const totalDealsCount = Number(stats.totalBookings ?? stats.totalCount ?? 0);
+                return (
                 <View style={{ backgroundColor: pageBg, borderBottomWidth: 1, borderBottomColor: cardBorder }}>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
-                        <KpiCard title="Total Value" value={formatCurrency(stats.totalDealValue || 0)} icon="briefcase" color={accentBlue} isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
-                        <KpiCard title="Collected" value={formatCurrency(stats.totalPaidValue || 0)} icon="cash" color="#10B981" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
-                        <KpiCard title="Pending" value={formatCurrency(stats.totalBalanceValue || 0)} icon="alert-circle" color="#F59E0B" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
-                        <KpiCard title="Total Deals" value={(stats.totalCount || 0).toString()} icon="document-text" color="#8B5CF6" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Total Value" value={formatCurrency(pipelineVal)} icon="briefcase" color={accentBlue} isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Collected" value={formatCurrency(paidVal)} icon="cash" color="#10B981" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Pending" value={formatCurrency(balanceVal)} icon="alert-circle" color="#F59E0B" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Total Deals" value={totalDealsCount.toString()} icon="document-text" color="#8B5CF6" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
                     </ScrollView>
                 </View>
-            )}
+                );
+            })()}
 
             {/* Main Content Area */}
             {(loading || filtering) && bookings.length === 0 ? (
@@ -720,12 +726,14 @@ export default function BookingsScreen() {
 
                     <View style={{ flexDirection: 'row', gap: 12 }}>
                         <View style={[styles.card, { flex: 1, backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={{ fontSize: 24, fontWeight: '800', color: primaryText }}>{stats?.totalCount || 0}</Text>
+                            <Text style={{ fontSize: 24, fontWeight: '800', color: primaryText }}>{stats?.totalBookings ?? stats?.totalCount ?? 0}</Text>
                             <Text style={{ fontSize: 12, color: mutedText, marginTop: 4, fontWeight: '600' }}>Total Active Deals</Text>
                         </View>
                         <View style={[styles.card, { flex: 1, backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <Text style={{ fontSize: 24, fontWeight: '800', color: '#10B981' }}>
-                                {stats?.totalCount ? Math.round(((stats?.registryCount || 0) / stats.totalCount) * 100) : 0}%
+                                {(stats?.totalBookings ?? stats?.totalCount)
+                                    ? Math.round(((stats?.registryCount || 0) / (stats.totalBookings ?? stats.totalCount)) * 100)
+                                    : 0}%
                             </Text>
                             <Text style={{ fontSize: 12, color: mutedText, marginTop: 4, fontWeight: '600' }}>Registry Rate</Text>
                         </View>
@@ -755,7 +763,10 @@ export default function BookingsScreen() {
                                     {selectedBookingForLedger.id || selectedBookingForLedger.applicationNo || "Ledger"}
                                 </Text>
                                 <View style={{ flexDirection: 'row', gap: 8 }}>
-                                    {selectedBookingForLedger.status !== 'Closed' && (
+                                    {selectedBookingForLedger.status !== 'Registry' &&
+                                     selectedBookingForLedger.status !== 'Cancelled' &&
+                                     selectedBookingForLedger.status !== 'Closed' &&
+                                     !selectedBookingForLedger.closingDetails?.isClosed && (
                                         <TouchableOpacity
                                             style={[styles.quickActionBtn, { backgroundColor: '#10B981' }]}
                                             onPress={() => {
@@ -796,38 +807,77 @@ export default function BookingsScreen() {
                             </View>
 
                             {/* Ledger Timeline */}
-                            {(ledgerData?.paymentSchedule || []).length === 0 && (ledgerData?.transactions || []).length === 0 ? (
-                                <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder, marginTop: 10 }]}>
-                                    <Text style={{ color: mutedText, fontWeight: '600' }}>No payment history available.</Text>
-                                </View>
-                            ) : (
-                                <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                                    {[...(ledgerData?.transactions || []), ...(ledgerData?.paymentSchedule || [])].map((item: any, idx: number) => {
-                                        const isTransaction = !!item.paymentMode;
-                                        const amount = item.amount || item.installmentAmount || 0;
-                                        const date = item.paidDate || item.dueDate;
-                                        const title = item.paymentPurpose || item.label || 'Payment';
+                            {(() => {
+                                const scheduleRows = Array.isArray(ledgerData?.paymentSchedule) ? ledgerData.paymentSchedule : [];
+                                const legacyTx = Array.isArray(ledgerData?.transactions) ? ledgerData.transactions : [];
+                                const ledgerEntries = scheduleRows.length > 0
+                                    ? scheduleRows.flatMap((sch: any, sIdx: number) => {
+                                        const nestedTx = Array.isArray(sch.transactions) && sch.transactions.length > 0
+                                            ? sch.transactions.map((t: any, tIdx: number) => ({
+                                                key: t._id || `${sch._id || sIdx}_tx_${tIdx}`,
+                                                isPaid: true,
+                                                title: sch.paymentPurpose || sch.label || sch.title || `Installment #${sIdx + 1}`,
+                                                amount: Number(t.amount || 0),
+                                                date: t.paidDate || t.date || sch.paidDate || sch.dueDate,
+                                                mode: t.paymentMode || sch.paymentMode || 'Paid',
+                                                status: sch.status || 'Paid',
+                                            }))
+                                            : [{
+                                                key: sch._id || `sch_${sIdx}`,
+                                                isPaid: Number(sch.paidAmount || 0) > 0 || String(sch.status || '').toLowerCase() === 'paid',
+                                                title: sch.paymentPurpose || sch.label || sch.title || `Installment #${sIdx + 1}`,
+                                                amount: Number(sch.paidAmount || 0) > 0 ? Number(sch.paidAmount) : Number(sch.dueAmount ?? sch.installmentAmount ?? sch.amount ?? 0),
+                                                dueAmount: Number(sch.dueAmount ?? sch.installmentAmount ?? sch.amount ?? 0),
+                                                date: sch.paidDate || sch.dueDate,
+                                                mode: sch.paymentMode,
+                                                status: sch.status || 'Pending',
+                                            }];
+                                        return nestedTx;
+                                    })
+                                    : legacyTx.map((t: any, idx: number) => ({
+                                        key: t._id || `tx_${idx}`,
+                                        isPaid: true,
+                                        title: t.paymentPurpose || t.label || 'Payment',
+                                        amount: Number(t.amount || 0),
+                                        date: t.paidDate || t.date,
+                                        mode: t.paymentMode || 'Paid',
+                                        status: t.status || 'Paid',
+                                    }));
 
-                                        return (
-                                            <View key={idx} style={{ flexDirection: 'row', marginBottom: 18 }}>
-                                                <View style={{ alignItems: 'center', marginRight: 14 }}>
-                                                    <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: isTransaction ? '#10B981' : accentBlue, zIndex: 2, marginTop: 4 }} />
-                                                    <View style={{ width: 2, flex: 1, backgroundColor: cardBorder, marginTop: 2 }} />
-                                                </View>
-                                                <View style={{ flex: 1, paddingBottom: 6 }}>
-                                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}>
-                                                        <Text style={{ fontSize: 15, fontWeight: '700', color: primaryText, flex: 1 }}>{title}</Text>
-                                                        <Text style={{ fontSize: 15, fontWeight: '800', color: isTransaction ? '#10B981' : primaryText }}>{formatCurrency(amount)}</Text>
+                                if (ledgerEntries.length === 0) {
+                                    return (
+                                        <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder, marginTop: 10 }]}>
+                                            <Text style={{ color: mutedText, fontWeight: '600' }}>No payment history available.</Text>
+                                        </View>
+                                    );
+                                }
+
+                                return (
+                                    <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                        {ledgerEntries.map((entry: any) => {
+                                            const parsedDate = entry.date ? new Date(entry.date) : null;
+                                            const dateStr = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toLocaleDateString() : 'N/A';
+                                            return (
+                                                <View key={entry.key} style={{ flexDirection: 'row', marginBottom: 18 }}>
+                                                    <View style={{ alignItems: 'center', marginRight: 14 }}>
+                                                        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: entry.isPaid ? '#10B981' : accentBlue, zIndex: 2, marginTop: 4 }} />
+                                                        <View style={{ width: 2, flex: 1, backgroundColor: cardBorder, marginTop: 2 }} />
                                                     </View>
-                                                    <Text style={{ fontSize: 12, color: mutedText, marginTop: 4 }}>
-                                                        {isTransaction ? `Paid via ${item.paymentMode}` : 'Scheduled Installment'} • {date ? new Date(date).toLocaleDateString() : 'N/A'}
-                                                    </Text>
+                                                    <View style={{ flex: 1, paddingBottom: 6 }}>
+                                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}>
+                                                            <Text style={{ fontSize: 15, fontWeight: '700', color: primaryText, flex: 1 }}>{entry.title}</Text>
+                                                            <Text style={{ fontSize: 15, fontWeight: '800', color: entry.isPaid ? '#10B981' : primaryText }}>{formatCurrency(entry.amount)}</Text>
+                                                        </View>
+                                                        <Text style={{ fontSize: 12, color: mutedText, marginTop: 4 }}>
+                                                            {entry.isPaid ? `Paid via ${entry.mode || 'Payment'}` : `Scheduled (${entry.status})`} • {dateStr}
+                                                        </Text>
+                                                    </View>
                                                 </View>
-                                            </View>
-                                        );
-                                    })}
-                                </View>
-                            )}
+                                            );
+                                        })}
+                                    </View>
+                                );
+                            })()}
                         </ScrollView>
                     )}
                 </View>

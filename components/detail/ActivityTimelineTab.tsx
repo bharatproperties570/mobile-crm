@@ -33,24 +33,29 @@ const FILTERS: { key: FilterKey; label: string }[] = [
     { key: "audit", label: "Updates" },
 ];
 
-function formatDateDisplay(raw?: string): string {
-    if (!raw) return "—";
+function parseModernDate(raw?: string): Date | null {
+    if (!raw) return null;
     const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return "—";
+    if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return null;
+    return d;
+}
+
+function formatDateDisplay(raw?: string): string {
+    const d = parseModernDate(raw);
+    if (!d) return "—";
     return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
 function formatTimeDisplay(raw?: string): string {
-    if (!raw) return "";
-    const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return "";
+    const d = parseModernDate(raw);
+    if (!d) return "";
     return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
 }
 
 function formatDueBanner(dueDate?: string, dueTime?: string): string {
     if (!dueDate) return "";
-    const d = new Date(dueDate);
-    if (Number.isNaN(d.getTime())) return String(dueDate);
+    const d = parseModernDate(dueDate);
+    if (!d) return "";
     const dd = String(d.getDate()).padStart(2, "0");
     const mm = String(d.getMonth() + 1).padStart(2, "0");
     const yyyy = d.getFullYear();
@@ -242,7 +247,13 @@ export default function ActivityTimelineTab({
                             dotColor = "#64748B";
                         }
 
-                        const rawTime = act?.timestamp || act?.createdAt || act?.date;
+                        const rawTime = parseModernDate(act?.timestamp)
+                            ? act.timestamp
+                            : parseModernDate(act?.performedAt)
+                            ? act.performedAt
+                            : parseModernDate(act?.createdAt)
+                            ? act.createdAt
+                            : act?.date;
                         const dateStr = rawTime ? formatDateDisplay(rawTime) : "";
                         const timeStr = rawTime ? formatTimeDisplay(rawTime) : "";
                         const displayOpts = { getLookupValue, findUser, findTeam };

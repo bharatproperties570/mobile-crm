@@ -10,18 +10,23 @@ import { resolveThemeAccents } from "@/utils/themeAccents";
 import api from "@/services/api";
 import { getBookings } from "@/services/bookings.service";
 import { shareContent } from "@/utils/share";
+import { safeApiCallSingle } from "@/services/api.helpers";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 
 function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void }) {
     const { theme } = useTheme();
     const isCredit = item.type === 'Credit';
+    const parsedDate = item.date ? new Date(item.date) : null;
+    const dateLabel = parsedDate && !Number.isNaN(parsedDate.getTime()) && parsedDate.getFullYear() >= 2000
+        ? parsedDate.toLocaleDateString()
+        : '—';
     return (
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <View style={styles.cardInfo}>
                 <Text style={[styles.clientName, { color: theme.text }]}>{item.clientName || "General Payment"}</Text>
                 <Text style={[styles.itemName, { color: theme.textLight }]}>{item.reference || "Transaction"}</Text>
-                <Text style={[styles.itemDate, { color: theme.border }]}>{new Date(item.date).toLocaleDateString()}</Text>
+                <Text style={[styles.itemDate, { color: theme.border }]}>{dateLabel}</Text>
             </View>
             <View style={styles.cardRight}>
                 <View style={styles.amountWrap}>
@@ -55,27 +60,91 @@ export default function AccountsScreen() {
     const [hubVisible, setHubVisible] = useState(false);
     const slideAnim = useRef(new Animated.Value(350)).current;
 
+    const [statsCollectedTotal, setStatsCollectedTotal] = useState<number | null>(null);
+
+    const fetchCollectedStats = useCallback(async () => {
+        const res = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
+        if (!res.error && res.data) {
+            const payload: any = res.data?.data || res.data;
+            if (typeof payload?.totalPaidValue === 'number') {
+                setStatsCollectedTotal(payload.totalPaidValue);
+            }
+        }
+    }, []);
+
+    useEffect(() => {
+        fetchCollectedStats();
+    }, [fetchCollectedStats]);
+
     const mapBookingsToLedger = useCallback((bookings: any[]) => {
         return (bookings || []).flatMap((b: any) => {
-            const partyName = b.customer?.buyer?.name || b.lead?.name || "General Client";
-            const ref = b.applicationNo || b.id || "Booking";
-            const realTx = Array.isArray(b.transactions) && b.transactions.length > 0
-                ? b.transactions.map((t: any, idx: number) => ({
+            const leadFull = [b.lead?.name, b.lead?.surname].filter(Boolean).join(" ").trim();
+            const partyName = b.customer?.buyer?.name || leadFull || b.lead?.fullName || "General Client";
+            const ref = b.applicationNo || b.id || (b._id ? `#${String(b._id).slice(-6).toUpperCase()}` : "Booking");
+            const fallbackDate = b.bookingDate || b.dealDate || b.createdAt;
+
+            const schedule = Array.isArray(b.paymentSchedule) ? b.paymentSchedule : [];
+            const scheduleRows = schedule.flatMap((sch: any, sIdx: number) => {
+                const nested = Array.isArray(sch.transactions) && sch.transactions.length > 0
+                    ? sch.transactions.map((t: any, tIdx: number) => ({
+                        _id: `${b._id}_sch_${sch._id || sIdx}_tx_${t._id || tIdx}`,
+                        bookingId: b._id,
+                        paymentId: t._id || sch._id,
+                        receiptUrl: t.receiptUrl || sch.receiptUrl || null,
+                        clientName: partyName,
+                        reference: `${ref} • ${sch.paymentPurpose || sch.label || 'Installment'} • ${t.paymentMode || sch.paymentMode || 'Paid'}`,
+                        date: t.paidDate || t.date || sch.paidDate || fallbackDate,
+                        amount: Number(t.amount || 0),
+                        type: 'Credit',
+                        status: t.status || (Number(sch.paidAmount || 0) >= Number(sch.dueAmount || 0) ? 'Paid' : (t.paymentMode || 'Paid')),
+                    }))
+                    : (Number(sch.paidAmount || 0) > 0
+                        ? [{
+                            _id: `${b._id}_sch_${sch._id || sIdx}`,
+                            bookingId: b._id,
+                            paymentId: sch._id,
+                            receiptUrl: sch.receiptUrl || null,
+                            clientName: partyName,
+                            reference: `${ref} • ${sch.paymentPurpose || sch.label || 'Installment'}`,
+                            date: sch.paidDate || fallbackDate,
+                            amount: Number(sch.paidAmount || 0),
+                            type: 'Credit',
+                            status: Number(sch.paidAmount || 0) >= Number(sch.dueAmount || 0) ? 'Paid' : (sch.status || sch.paymentMode || 'Paid'),
+                        }]
+                        : []);
+                return nested;
+            });
+
+            if (scheduleRows.length > 0) return scheduleRows;
+
+            if (Array.isArray(b.transactions) && b.transactions.length > 0) {
+                return b.transactions.map((t: any, idx: number) => ({
                     _id: `${b._id}_tx_${t._id || idx}`,
                     bookingId: b._id,
                     paymentId: t._id,
                     clientName: partyName,
                     reference: `${ref} • ${t.paymentMode || 'Payment'}`,
-                    date: t.paidDate || t.date || b.bookingDate || b.dealDate,
+                    date: t.paidDate || t.date || fallbackDate,
                     amount: Number(t.amount || 0),
                     type: 'Credit',
                     status: t.status || t.paymentMode || 'Paid',
-                }))
-                : [
-                    b.tokenAmount ? { _id: b._id + '_token', bookingId: b._id, clientName: partyName, reference: `${ref} • Token`, date: b.bookingDate || b.dealDate, amount: Number(b.tokenAmount), type: 'Credit', status: 'Token' } : null,
-                    b.agreementAmount ? { _id: b._id + '_aggr', bookingId: b._id, clientName: partyName, reference: `${ref} • Agreement`, date: b.agreementDate || b.bookingDate, amount: Number(b.agreementAmount), type: 'Credit', status: 'Agreement' } : null
-                ].filter(Boolean);
-            return realTx;
+                }));
+            }
+
+            if (Number(b.totalPaidAmount || 0) > 0) {
+                return [{
+                    _id: `${b._id}_paid`,
+                    bookingId: b._id,
+                    clientName: partyName,
+                    reference: `${ref} • Collected`,
+                    date: fallbackDate,
+                    amount: Number(b.totalPaidAmount),
+                    type: 'Credit',
+                    status: 'Paid',
+                }];
+            }
+
+            return [];
         }).filter((row: any) => row && row.amount > 0);
     }, []);
 
@@ -92,11 +161,14 @@ export default function AccountsScreen() {
     } = usePaginatedSearch<any>({
         limit: 25,
         debounceMs: 350,
-        cacheKey: "@cache_accounts_ledger_default_v1",
+        cacheKey: "@cache_accounts_ledger_v2",
         fetcher: (params, opts) => getBookings(params, opts),
         buildParams: ({ search: q, page: pg, limit: lim }) => ({
             page: String(pg),
             limit: String(lim),
+            view: "compact",
+            includeStats: "false",
+            includeFacets: "false",
             ...(q ? { search: q } : {}),
         }),
         extractItems: (res) => {
@@ -130,7 +202,8 @@ export default function AccountsScreen() {
         });
     };
 
-    const totalIn = transactions.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+    const pageCollected = transactions.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+    const totalIn = statsCollectedTotal !== null ? statsCollectedTotal : pageCollected;
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -180,7 +253,7 @@ export default function AccountsScreen() {
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}
                     ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primary} style={{ marginVertical: 16 }} /> : null}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefresh(); fetchCollectedStats(); }} tintColor={accents.primary} />}
                     ListEmptyComponent={
                         <View style={styles.empty}>
                             <Ionicons name="receipt-outline" size={60} color={theme.border} />
@@ -229,8 +302,12 @@ export default function AccountsScreen() {
                                             Alert.alert("Receipt Unavailable", "No booking linked to this entry.");
                                             return;
                                         }
+                                        if (item.receiptUrl && /^https?:\/\//i.test(String(item.receiptUrl))) {
+                                            await Linking.openURL(String(item.receiptUrl));
+                                            return;
+                                        }
                                         try {
-                                            const res = await api.get(`/bookings/${item.bookingId}/document?type=Receipt`);
+                                            const res = await api.get(`/bookings/${item.bookingId}/document?type=${encodeURIComponent("Token Receipt")}`);
                                             const docUrl = res.data?.url || res.data?.data?.url;
                                             if (docUrl) {
                                                 await Linking.openURL(docUrl);
