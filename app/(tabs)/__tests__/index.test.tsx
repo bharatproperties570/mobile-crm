@@ -490,8 +490,9 @@ describe('MissionControlScreen (Dashboard)', () => {
     const { getByText, getByLabelText, getAllByText, toJSON } = render(<MissionControlScreen />);
     await waitFor(() => expect(getByText('Acquisition & Revenue Telemetry')).toBeTruthy());
 
-    // Verify 6-Month Lead Intake renders once and is paired with Lead Pipeline before Deal Pipeline
+    // Verify 6-Month Lead Intake and Top Lead Sources render inside Lead Pipeline before Deal Pipeline
     expect(getAllByText('6-MONTH LEAD INTAKE').length).toBe(1);
+    expect(getAllByText('Top Lead Sources').length).toBe(1);
     const collectText = (node: any): string => {
       if (node == null || typeof node === 'boolean') return '';
       if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -503,7 +504,8 @@ describe('MissionControlScreen (Dashboard)', () => {
     };
     const renderedStr = collectText(toJSON());
     expect(renderedStr.indexOf('Lead Pipeline')).toBeLessThan(renderedStr.indexOf('6-MONTH LEAD INTAKE'));
-    expect(renderedStr.indexOf('6-MONTH LEAD INTAKE')).toBeLessThan(renderedStr.indexOf('Deal Pipeline'));
+    expect(renderedStr.indexOf('6-MONTH LEAD INTAKE')).toBeLessThan(renderedStr.indexOf('Top Lead Sources'));
+    expect(renderedStr.indexOf('Top Lead Sources')).toBeLessThan(renderedStr.indexOf('Deal Pipeline'));
 
     // Verify Revenue & Market section sits strictly ABOVE RENTAL & FIELD OPS
     expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeGreaterThan(-1);

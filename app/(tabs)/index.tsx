@@ -1090,6 +1090,12 @@ export default function MissionControlScreen() {
                             ))}
                         </View>
                         <LeadIntakeTrendBlock leadTrend={dashboardData?.leadTrend} palette={dashPalette} />
+                        {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
+                            <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: cardBorder }}>
+                                <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 10 }]}>Top Lead Sources</Text>
+                                <LeadSourceList data={dashboardData.leadSourceStats} theme={theme} isDarkMode={isDarkMode} />
+                            </View>
+                        )}
                     </View>
 
                     <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
@@ -1140,13 +1146,6 @@ export default function MissionControlScreen() {
                         onOpenDeals={() => router.push("/(tabs)/deals")}
                         showLeadIntake={false}
                     />
-
-                    {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
-                        <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                            <Text style={[styles.sectionHeader, { color: mutedText }]}>Top Lead Sources</Text>
-                            <LeadSourceList data={dashboardData.leadSourceStats} theme={theme} isDarkMode={isDarkMode} />
-                        </View>
-                    )}
 
                     <MarketPulseAndPriceCard
                         pulse={marketPulse}
