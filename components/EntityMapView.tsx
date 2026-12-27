@@ -14,6 +14,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MapView, Marker } from '@/components/MapComponent';
 import { getMapRegion, LatLngPoint } from '@/utils/mapCoordinates';
 
+function resolveNativeWebView(): React.ComponentType<any> | null {
+    if (Platform.OS === 'web') return null;
+    try {
+        const mod = require('react-native-webview');
+        return mod?.WebView || mod?.default || null;
+    } catch {
+        return null;
+    }
+}
+
 export const MAP_TAB_BAR_HEIGHT = 66;
 export const MAP_TAB_BAR_MIN_OFFSET = 12;
 export const MAP_DECK_TAB_GAP = 12;
@@ -76,7 +86,12 @@ function escapeHtml(value: string): string {
         .replace(/'/g, '&#39;');
 }
 
-function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | null, isDark: boolean): string {
+function buildLeafletMapHtml(
+    entries: MappedEntityEntry[],
+    selectedId: string | null,
+    isDark: boolean,
+    bottomFitPadding = 220
+): string {
     const seenCoords = new Map<string, number>();
     const payload = JSON.stringify(
         entries.map((e) => {
@@ -106,7 +121,7 @@ function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | 
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1.0" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <style>
   html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: ${isDark ? '#0F172A' : '#E2E8F0'}; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
@@ -127,8 +142,19 @@ function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | 
 (function() {
   var items = ${payload};
   var selectedId = ${JSON.stringify(selectedId)};
+  function emitMessage(msg) {
+    try {
+      if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === 'function') {
+        window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+      }
+      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+        window.parent.postMessage(msg, '*');
+      }
+    } catch (e) {}
+  }
   if (typeof L === 'undefined') {
-    document.getElementById('map').innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#64748b;font-size:13px;">Map tiles unavailable offline. Use the cards below to inspect coordinates.</div>';
+    document.getElementById('map').innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#64748b;font-size:13px;padding:16px;text-align:center;">Map tiles unavailable offline. Use the cards below to inspect coordinates.</div>';
+    emitMessage({ type: 'ENTITY_MAP_ERROR' });
     return;
   }
   var map = L.map('map', { zoomControl: false }).setView([29.9695, 76.8783], 12);
@@ -136,6 +162,16 @@ function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | 
   L.tileLayer('${tileUrl}', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
   var markersById = {};
   var bounds = [];
+  function highlightMarker(activeId) {
+    Object.keys(markersById).forEach(function(key) {
+      var el = markersById[key].getElement && markersById[key].getElement();
+      var pin = el && el.querySelector('.entity-pin');
+      if (pin) {
+        if (key === activeId) pin.classList.add('active');
+        else pin.classList.remove('active');
+      }
+    });
+  }
   items.forEach(function(item) {
     bounds.push([item.lat, item.lng]);
     var isActive = item.id === selectedId;
@@ -147,20 +183,26 @@ function buildLeafletMapHtml(entries: MappedEntityEntry[], selectedId: string | 
     var m = L.marker([item.lat, item.lng], { icon: icon }).addTo(map);
     m.bindTooltip('<b>' + item.unitNo + '</b><br/>' + item.projectName, { direction: 'top', offset: [0, -10] });
     m.on('click', function() {
-      window.parent && window.parent.postMessage({ type: 'ENTITY_MAP_SELECT', id: item.id }, '*');
+      highlightMarker(item.id);
+      emitMessage({ type: 'ENTITY_MAP_SELECT', id: item.id });
     });
     markersById[item.id] = m;
   });
   if (bounds.length === 1) {
     map.setView(bounds[0], 15);
   } else if (bounds.length > 1) {
-    map.fitBounds(bounds, { paddingTopLeft: [48, 56], paddingBottomRight: [48, 220], maxZoom: 15 });
+    map.fitBounds(bounds, { paddingTopLeft: [48, 56], paddingBottomRight: [48, ${Math.max(140, Math.round(bottomFitPadding))}], maxZoom: 15 });
   }
+  window.__focusEntityMarker = function(id) {
+    if (!id || !markersById[id]) return;
+    highlightMarker(id);
+    var ll = markersById[id].getLatLng();
+    map.setView(ll, Math.max(map.getZoom(), 15), { animate: true });
+  };
   window.addEventListener('message', function(ev) {
     var d = ev && ev.data;
-    if (d && d.type === 'ENTITY_MAP_FOCUS' && d.id && markersById[d.id]) {
-      var ll = markersById[d.id].getLatLng();
-      map.setView(ll, Math.max(map.getZoom(), 15), { animate: true });
+    if (d && d.type === 'ENTITY_MAP_FOCUS' && d.id) {
+      window.__focusEntityMarker(d.id);
     }
   });
 })();
@@ -184,7 +226,14 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
     const bottomDeckOffset = getMapBottomDeckOffset(insets?.bottom);
     const mapRef = useRef<any>(null);
     const iframeRef = useRef<any>(null);
+    const webViewRef = useRef<any>(null);
     const [selectedId, setSelectedId] = useState<string | null>(entries[0]?.id || null);
+    const [leafletLoadError, setLeafletLoadError] = useState(false);
+    const NativeWebView = useMemo(() => resolveNativeWebView(), []);
+
+    useEffect(() => {
+        setLeafletLoadError(false);
+    }, [entries]);
 
     useEffect(() => {
         if (entries.length === 0) {
@@ -206,6 +255,12 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
         [entries]
     );
 
+    const hasAndroidGoogleMapsKey = Boolean(
+        (Constants.expoConfig?.android as any)?.config?.googleMaps?.apiKey
+    );
+    const canMountNativeMap =
+        Platform.OS !== 'web' && (Platform.OS === 'ios' || hasAndroidGoogleMapsKey);
+
     useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
         const handler = (event: MessageEvent) => {
@@ -221,7 +276,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
     }, [entries]);
 
     useEffect(() => {
-        if (Platform.OS === 'web' || entries.length === 0) return;
+        if (!canMountNativeMap || entries.length === 0) return;
         const timer = setTimeout(() => {
             try {
                 if (entries.length === 1 && mapRef.current?.animateToRegion) {
@@ -240,7 +295,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
             }
         }, 120);
         return () => clearTimeout(timer);
-    }, [entries, bottomDeckOffset]);
+    }, [canMountNativeMap, entries, bottomDeckOffset]);
 
     const handleSelectEntry = (entry: E) => {
         setSelectedId(entry.id);
@@ -253,7 +308,7 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
             } catch {
                 // Ignore postMessage restriction
             }
-        } else {
+        } else if (canMountNativeMap) {
             try {
                 mapRef.current?.animateToRegion?.(
                     { ...entry.coordinate, latitudeDelta: 0.025, longitudeDelta: 0.025 },
@@ -262,6 +317,31 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
             } catch {
                 // Ignore if native map unavailable
             }
+        } else {
+            try {
+                webViewRef.current?.injectJavaScript?.(
+                    `window.__focusEntityMarker && window.__focusEntityMarker(${JSON.stringify(entry.id)}); true;`
+                );
+            } catch {
+                // Ignore if webview ref unavailable
+            }
+        }
+    };
+
+    const handleNativeWebViewMessage = (event: any) => {
+        try {
+            const raw = event?.nativeEvent?.data;
+            if (!raw) return;
+            const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (data?.type === 'ENTITY_MAP_SELECT' && typeof data.id === 'string') {
+                if (entries.some((e) => e.id === data.id)) {
+                    setSelectedId(data.id);
+                }
+            } else if (data?.type === 'ENTITY_MAP_ERROR') {
+                setLeafletLoadError(true);
+            }
+        } catch {
+            // Ignore malformed postMessage events
         }
     };
 
@@ -271,16 +351,18 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
         Linking.openURL(url).catch(() => {});
     };
 
-    const leafletHtml = useMemo(
-        () => (Platform.OS === 'web' ? buildLeafletMapHtml(entries, selectedEntry?.id || null, isDark) : ''),
-        [entries, selectedEntry?.id, isDark]
-    );
+    const initialSelectedIdRef = useRef<string | null>(entries[0]?.id || null);
+    useEffect(() => {
+        initialSelectedIdRef.current = selectedId || entries[0]?.id || null;
+    }, [entries]);
 
-    const hasAndroidGoogleMapsKey = Boolean(
-        (Constants.expoConfig?.android as any)?.config?.googleMaps?.apiKey
+    const leafletHtml = useMemo(
+        () =>
+            Platform.OS === 'web' || (!canMountNativeMap && NativeWebView && !leafletLoadError)
+                ? buildLeafletMapHtml(entries, initialSelectedIdRef.current, isDark, bottomDeckOffset + 140)
+                : '',
+        [entries, isDark, canMountNativeMap, NativeWebView, leafletLoadError, bottomDeckOffset]
     );
-    const canMountNativeMap =
-        Platform.OS !== 'web' && (Platform.OS === 'ios' || hasAndroidGoogleMapsKey);
 
     if (entries.length === 0) {
         return (
@@ -526,8 +608,25 @@ export default function EntityMapView<T = any, E extends MappedEntityEntry<T> = 
                         {renderBottomDeck()}
                     </View>
                 </NativeMapErrorBoundary>
+            ) : NativeWebView && !leafletLoadError ? (
+                <View style={styles.container}>
+                    <NativeWebView
+                        ref={webViewRef}
+                        testID="entity-leaflet-webview"
+                        originWhitelist={['*']}
+                        source={{ html: leafletHtml, baseUrl: 'https://bharatproperties.co/' }}
+                        style={styles.container}
+                        javaScriptEnabled
+                        domStorageEnabled
+                        mixedContentMode="compatibility"
+                        onMessage={handleNativeWebViewMessage}
+                        onError={() => setLeafletLoadError(true)}
+                        onHttpError={() => setLeafletLoadError(true)}
+                    />
+                    {renderBottomDeck()}
+                </View>
             ) : (
-                renderGeoFallback(`Android build lacks Google Maps SDK key; showing mapped ${entitySingularLabel} coordinates with 1-tap Google Maps launch.`)
+                renderGeoFallback(`Map tiles unavailable right now; showing mapped ${entitySingularLabel} coordinates with 1-tap Google Maps launch.`)
             )}
         </View>
     );
