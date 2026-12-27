@@ -176,7 +176,7 @@ export default function AddActivityScreen() {
     const [isUnitModalVisible, setIsUnitModalVisible] = useState(false);
     const [tempProject, setTempProject] = useState<Project | null>(null);
     const [tempBlock, setTempBlock] = useState<string>("");
-    const [unitNumbers, setUnitNumbers] = useState<Array<{ unitNo: string; inventoryId?: string }>>([]);
+    const [unitNumbers, setUnitNumbers] = useState<Array<{ unitNo: string; inventoryId?: string; dealId?: string }>>([]);
     const [fetchingUnits, setFetchingUnits] = useState(false);
 
     const [showDatePicker, setShowDatePicker] = useState(false);
@@ -607,28 +607,27 @@ export default function AddActivityScreen() {
         setFetchingUnits(true);
         setIsUnitModalVisible(true);
         try {
-            const [invRes, dealRes] = await Promise.all([
-                safeApiCall(() => getInventory({
-                    area: projectName,
-                    ...(blockName && blockName !== "General" ? { location: blockName } : {}),
-                    limit: "200",
-                })),
-                safeApiCall(() => getDeals({ projectName, block: blockName || "General", limit: 500 })),
-            ]);
-            const map = new Map<string, { unitNo: string; inventoryId?: string }>();
-            extractList(invRes.data).forEach((inv: any) => {
-                const u = String(inv.unitNumber || inv.unitNo || "").trim();
-                if (u && !map.has(u)) {
-                    map.set(u, { unitNo: u, inventoryId: inv._id ? String(inv._id) : undefined });
-                }
-            });
+            const dealRes = await safeApiCall(() => getDeals({
+                projectName,
+                ...(blockName && blockName !== "General" ? { block: blockName } : {}),
+                limit: 500,
+            }));
+            const excludedStages = new Set(["closed lost", "closed (lost)", "lost", "cancelled", "sold out"]);
+            const map = new Map<string, { unitNo: string; inventoryId?: string; dealId?: string }>();
             extractList(dealRes.data).forEach((d: any) => {
-                const u = String(d.unitNo || "").trim();
+                const rawStage = typeof d?.stage === "object" ? d.stage?.lookup_value : d?.stage;
+                const rawStatus = typeof d?.status === "object" ? d.status?.lookup_value : d?.status;
+                const norm = String(rawStage || rawStatus || "").trim().toLowerCase();
+                if (excludedStages.has(norm)) return;
+
+                const u = String(d.unitNo || d.unitNumber || d.inventoryId?.unitNo || d.inventoryId?.unitNumber || "").trim();
                 const invId = d.inventoryId?._id || d.inventoryId;
-                if (u && !map.has(u)) {
-                    map.set(u, { unitNo: u, inventoryId: invId ? String(invId) : undefined });
-                } else if (u && invId && !map.get(u)?.inventoryId) {
-                    map.set(u, { unitNo: u, inventoryId: String(invId) });
+                const dealId = d._id ? String(d._id) : undefined;
+                const key = u.toLowerCase();
+                if (u && !map.has(key)) {
+                    map.set(key, { unitNo: u, inventoryId: invId ? String(invId) : undefined, dealId });
+                } else if (u && invId && !map.get(key)?.inventoryId) {
+                    map.set(key, { ...map.get(key)!, inventoryId: String(invId), dealId: map.get(key)?.dealId || dealId });
                 }
             });
             setUnitNumbers(Array.from(map.values()));
@@ -1587,6 +1586,7 @@ export default function AddActivityScreen() {
                                                     unitNo: item.unitNo,
                                                     property: item.unitNo,
                                                     inventoryId: item.inventoryId || null,
+                                                    dealId: item.dealId || null,
                                                 },
                                             ]);
                                             setIsUnitModalVisible(false);
