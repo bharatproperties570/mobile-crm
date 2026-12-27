@@ -791,7 +791,15 @@ export default function MarketingScreen() {
                                         return (
                                             <View key={cId || i} style={[styles.campCard, { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC', borderColor: theme.border }]}>
                                                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                                                    <Text style={[styles.campName, { color: theme.text, flex: 1 }]} numberOfLines={1}>{b.name || 'Live Broadcast'}</Text>
+                                                    <Text style={[styles.campName, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                                                        {(() => {
+                                                            const raw = String(b.name || b.title || '').trim();
+                                                            if (!raw || /:\s*undefined$/i.test(raw) || /^undefined$/i.test(raw)) {
+                                                                return b.dealTitle || 'Omnichannel Broadcast';
+                                                            }
+                                                            return raw;
+                                                        })()}
+                                                    </Text>
                                                     <Text style={{ fontSize: 10, fontWeight: '800', color: accents.primary }}>{String(b.status || 'ACTIVE').toUpperCase()}</Text>
                                                 </View>
                                                 <Text style={[styles.campMeta, { color: theme.textSecondary, marginBottom: 8 }]}>

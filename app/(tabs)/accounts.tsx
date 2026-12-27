@@ -27,7 +27,7 @@ function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void 
             <View style={styles.cardInfo}>
                 <Text style={[styles.clientName, { color: theme.text }]}>{item.clientName || "General Payment"}</Text>
                 <Text style={[styles.itemName, { color: theme.textLight }]}>{item.reference || "Transaction"}</Text>
-                <Text style={[styles.itemDate, { color: theme.border }]}>{dateLabel}</Text>
+                <Text style={[styles.itemDate, { color: theme.textLight }]}>{dateLabel}</Text>
             </View>
             <View style={styles.cardRight}>
                 <View style={styles.amountWrap}>
