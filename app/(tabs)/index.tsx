@@ -1761,48 +1761,6 @@ export default function MissionControlScreen() {
 
                         if (overviewTiles.length === 0) return null;
 
-                        const splitIdx = overviewTiles.length === 4 ? 2 : 3;
-                        const topRow = overviewTiles.slice(0, splitIdx);
-                        const bottomRow = overviewTiles.slice(splitIdx);
-
-                        const renderTile = (tile: (typeof overviewTiles)[number]) => (
-                            <TouchableOpacity
-                                key={tile.key}
-                                style={[
-                                    styles.kpiGridCell,
-                                    { backgroundColor: subBoxBg, borderColor: cardBorder },
-                                ]}
-                                onPress={() => router.push(tile.route as any)}
-                                activeOpacity={0.75}
-                                accessibilityRole="button"
-                                accessibilityLabel={`${tile.label} ${tile.value}`}
-                            >
-                                <View style={styles.kpiGridCellTop}>
-                                    <View
-                                        style={[
-                                            styles.kpiCircleSmall,
-                                            { backgroundColor: tile.color + (isDark ? "24" : "16") },
-                                        ]}
-                                    >
-                                        <Ionicons name={tile.icon as any} size={14} color={tile.color} />
-                                    </View>
-                                    <Text style={[styles.kpiGridLabel, { color: mutedText }]} numberOfLines={1}>
-                                        {tile.label}
-                                    </Text>
-                                </View>
-                                <Text
-                                    style={[
-                                        styles.kpiGridValue,
-                                        { color: tile.key === 'revenue' ? (isDark ? '#34D399' : '#059669') : primaryText },
-                                    ]}
-                                    numberOfLines={1}
-                                    adjustsFontSizeToFit
-                                >
-                                    {tile.value}
-                                </Text>
-                            </TouchableOpacity>
-                        );
-
                         return (
                             <View
                                 style={[
@@ -1811,10 +1769,52 @@ export default function MissionControlScreen() {
                                 ]}
                                 testID="unified-kpi-card"
                             >
-                                <View style={styles.kpiGridRow}>{topRow.map(renderTile)}</View>
-                                {bottomRow.length > 0 && (
-                                    <View style={styles.kpiGridRow}>{bottomRow.map(renderTile)}</View>
-                                )}
+                                <View style={styles.kpiSingleRow}>
+                                    {overviewTiles.map((tile, idx) => (
+                                        <TouchableOpacity
+                                            key={tile.key}
+                                            style={[
+                                                styles.kpiInlineCol,
+                                                idx < overviewTiles.length - 1 && {
+                                                    borderRightWidth: 1,
+                                                    borderRightColor: cardBorder,
+                                                },
+                                            ]}
+                                            onPress={() => router.push(tile.route as any)}
+                                            activeOpacity={0.75}
+                                            accessibilityRole="button"
+                                            accessibilityLabel={`${tile.label} ${tile.value}`}
+                                        >
+                                            <View
+                                                style={[
+                                                    styles.kpiCircleSmall,
+                                                    { backgroundColor: tile.color + (isDark ? "24" : "16") },
+                                                ]}
+                                            >
+                                                <Ionicons name={tile.icon as any} size={13} color={tile.color} />
+                                            </View>
+                                            <Text
+                                                style={[
+                                                    styles.kpiGridValue,
+                                                    { color: tile.key === 'revenue' ? (isDark ? '#34D399' : '#059669') : primaryText },
+                                                ]}
+                                                numberOfLines={1}
+                                                adjustsFontSizeToFit
+                                                minimumFontScale={0.7}
+                                            >
+                                                {tile.value}
+                                            </Text>
+                                            <Text
+                                                style={[styles.kpiGridLabel, { color: mutedText }]}
+                                                numberOfLines={1}
+                                                adjustsFontSizeToFit
+                                                minimumFontScale={0.75}
+                                            >
+                                                {tile.label}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </View>
                             </View>
                         );
                     })()}
@@ -2232,32 +2232,27 @@ const styles = StyleSheet.create({
         marginHorizontal: SWEET_SPOT_PADDING,
         marginTop: 10,
         marginBottom: 4,
-        padding: 12,
+        paddingVertical: 11,
+        paddingHorizontal: 4,
         borderRadius: 16,
         borderWidth: 1,
-        gap: 8,
         shadowColor: '#0B1E3D',
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.04,
         shadowRadius: 8,
         elevation: 2,
     },
-    kpiGridRow: {
+    kpiSingleRow: {
         flexDirection: 'row',
-        gap: 8,
+        alignItems: 'stretch',
     },
-    kpiGridCell: {
+    kpiInlineCol: {
         flex: 1,
-        borderRadius: 12,
-        borderWidth: 1,
-        paddingHorizontal: 10,
-        paddingVertical: 9,
-    },
-    kpiGridCellTop: {
-        flexDirection: 'row',
+        minWidth: 0,
         alignItems: 'center',
-        gap: 6,
-        marginBottom: 4,
+        justifyContent: 'center',
+        paddingHorizontal: 4,
+        paddingVertical: 2,
     },
     kpiCircleSmall: {
         width: 24,
@@ -2265,9 +2260,10 @@ const styles = StyleSheet.create({
         borderRadius: 7,
         justifyContent: 'center',
         alignItems: 'center',
+        marginBottom: 4,
     },
-    kpiGridLabel: { fontSize: 11, fontWeight: '700', flexShrink: 1 },
-    kpiGridValue: { fontSize: 17, fontWeight: '900', letterSpacing: -0.2 },
+    kpiGridLabel: { fontSize: 10, fontWeight: '700', textAlign: 'center', marginTop: 1 },
+    kpiGridValue: { fontSize: 15, fontWeight: '900', letterSpacing: -0.2, textAlign: 'center' },
     kpiItem: {
         paddingHorizontal: 12,
         paddingVertical: 11,
