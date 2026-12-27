@@ -111,9 +111,10 @@ const PRIORITY_META: Record<string, { color: string; emoji: string }> = {
 const TYPE_TABS = ["All", "Feedback", "Call", "Site Visit", "Meeting", "Task", "Follow Up", "Email"];
 const STATUS_TABS = ["Pending", "Today", "Overdue", "Completed", "All"];
 
-const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
+const ActivityCard = memo(({ item, onPress, onPressEntity, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
     item: Activity;
     onPress: (item: Activity) => void;
+    onPressEntity?: (item: Activity) => void;
     onDelete: (id: string) => void;
     onEdit: (id: string | undefined) => void;
     onReschedule: (item: Activity) => void;
@@ -253,20 +254,47 @@ const ActivityCard = memo(({ item, onPress, onDelete, onEdit, onReschedule, onCo
 
                     {relatedName || relatedMobile || item.details?.audioUrl ? (
                         <View style={[styles.clientRow, { backgroundColor: cSubBg, borderColor: cBorder }]}>
-                            <View style={styles.clientInfoInline}>
-                                {relatedName ? (
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
-                                        <Ionicons name="person-circle-outline" size={14} color={cMuted} />
-                                        <Text style={[styles.clientName, { color: cSecondary }]} numberOfLines={1}>{relatedName}</Text>
-                                    </View>
-                                ) : null}
-                                {relatedName && relatedMobile ? (
-                                    <Text style={[styles.clientDot, { color: cMuted }]}>•</Text>
-                                ) : null}
-                                {relatedMobile ? (
-                                    <Text style={[styles.clientMobile, { color: cMuted }]} numberOfLines={1}>{relatedMobile}</Text>
-                                ) : null}
-                            </View>
+                            {item.entityId && item.entityType && onPressEntity ? (
+                                <TouchableOpacity
+                                    style={styles.clientInfoInline}
+                                    onPress={(e: any) => {
+                                        e?.stopPropagation?.();
+                                        onPressEntity(item);
+                                    }}
+                                    activeOpacity={0.7}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`Open ${item.entityType} details`}
+                                >
+                                    {relatedName ? (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
+                                            <Ionicons name="person-circle-outline" size={14} color={cAccent} />
+                                            <Text style={[styles.clientName, { color: cAccent }]} numberOfLines={1}>{relatedName}</Text>
+                                        </View>
+                                    ) : null}
+                                    {relatedName && relatedMobile ? (
+                                        <Text style={[styles.clientDot, { color: cMuted }]}>•</Text>
+                                    ) : null}
+                                    {relatedMobile ? (
+                                        <Text style={[styles.clientMobile, { color: cMuted }]} numberOfLines={1}>{relatedMobile}</Text>
+                                    ) : null}
+                                    <Ionicons name="chevron-forward" size={12} color={cAccent} />
+                                </TouchableOpacity>
+                            ) : (
+                                <View style={styles.clientInfoInline}>
+                                    {relatedName ? (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
+                                            <Ionicons name="person-circle-outline" size={14} color={cMuted} />
+                                            <Text style={[styles.clientName, { color: cSecondary }]} numberOfLines={1}>{relatedName}</Text>
+                                        </View>
+                                    ) : null}
+                                    {relatedName && relatedMobile ? (
+                                        <Text style={[styles.clientDot, { color: cMuted }]}>•</Text>
+                                    ) : null}
+                                    {relatedMobile ? (
+                                        <Text style={[styles.clientMobile, { color: cMuted }]} numberOfLines={1}>{relatedMobile}</Text>
+                                    ) : null}
+                                </View>
+                            )}
 
                             <View style={styles.actionGroup}>
                                 {relatedMobile ? (
@@ -575,7 +603,7 @@ export default function ActivitiesScreen() {
         Linking.openURL(url).catch(() => Alert.alert("Error", "WhatsApp is not installed"));
     };
 
-    const handleActivityPress = useCallback((item: Activity) => {
+    const handleEntityPress = useCallback((item: Activity) => {
         if (activeRowRef.current) {
             activeRowRef.current.close();
             activeRowRef.current = null;
@@ -592,6 +620,20 @@ export default function ActivitiesScreen() {
             router.push({ pathname: route, params: { id: item.entityId } });
         }
     }, [router]);
+
+    const handleActivityPress = useCallback((item: Activity) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        const actId = item._id || (item as any).id;
+        if (actId) {
+            router.push(`/activity/${encodeURIComponent(String(actId))}` as any);
+            return;
+        }
+        handleEntityPress(item);
+    }, [router, handleEntityPress]);
 
     const handleActivityDelete = useCallback((id: string) => {
         Alert.alert("Delete Activity", "Are you sure? This cannot be undone.", [
@@ -803,6 +845,7 @@ export default function ActivitiesScreen() {
                         <ActivityCard
                             item={item}
                             onPress={handleActivityPress}
+                            onPressEntity={handleEntityPress}
                             onPlayAudio={handlePlayAudio}
                             isPlaying={playingId === item._id}
                             onCall={handleCall}

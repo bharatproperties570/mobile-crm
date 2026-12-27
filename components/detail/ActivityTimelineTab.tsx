@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
@@ -69,6 +70,7 @@ export default function ActivityTimelineTab({
     onCompleteActivity,
     onAddActivity,
 }: ActivityTimelineTabProps) {
+    const router = typeof useRouter === "function" ? useRouter() : null;
     const themeCtx = useTheme();
     const { theme, isDarkMode } = themeCtx;
     const accents = resolveThemeAccents(themeCtx);
@@ -314,14 +316,35 @@ export default function ActivityTimelineTab({
 
                                 {/* Right Content */}
                                 <View style={styles.contentCol}>
-                                    <Text style={[styles.itemHeadline, { color: theme.text }]}>
-                                        {!!typeBadge && (
-                                            <Text style={{ color: prefixColor, fontWeight: "700" }}>
-                                                {typeBadge} :{" "}
-                                            </Text>
-                                        )}
-                                        <Text style={{ fontWeight: "700" }}>{titleText}</Text>
-                                    </Text>
+                                    {(() => {
+                                        const actId = String(act?._id || act?.id || "");
+                                        const canOpenActivity = Boolean(
+                                            !isAudit &&
+                                            actId &&
+                                            !actId.startsWith("audit-") &&
+                                            !actId.startsWith("note-")
+                                        );
+                                        const openActivity = () => {
+                                            if (canOpenActivity && router?.push) {
+                                                router.push(`/activity/${encodeURIComponent(actId)}` as any);
+                                            }
+                                        };
+                                        return (
+                                            <>
+                                                <TouchableOpacity
+                                                    disabled={!canOpenActivity}
+                                                    onPress={openActivity}
+                                                    activeOpacity={0.7}
+                                                >
+                                                    <Text style={[styles.itemHeadline, { color: theme.text }]}>
+                                                        {!!typeBadge && (
+                                                            <Text style={{ color: prefixColor, fontWeight: "700" }}>
+                                                                {typeBadge} :{" "}
+                                                            </Text>
+                                                        )}
+                                                        <Text style={{ fontWeight: "700" }}>{titleText}</Text>
+                                                    </Text>
+                                                </TouchableOpacity>
 
                                     {!!secondaryText && (
                                         <Text style={[styles.itemSubtext, { color: theme.textSecondary }]}>
@@ -452,22 +475,58 @@ export default function ActivityTimelineTab({
                                         </View>
                                     )}
 
-                                    {/* Pending Activity Action */}
-                                    {!isAudit && act?.status !== "Completed" && (
-                                        <TouchableOpacity
-                                            onPress={() => onCompleteActivity(act)}
-                                            style={[
-                                                styles.completeBtn,
-                                                { backgroundColor: dotColor + "15", borderColor: dotColor + "35" },
-                                            ]}
-                                            activeOpacity={0.75}
-                                        >
-                                            <Ionicons name="checkmark-circle" size={14} color={dotColor} />
-                                            <Text style={[styles.completeBtnText, { color: dotColor }]}>
-                                                Complete
-                                            </Text>
-                                        </TouchableOpacity>
-                                    )}
+                                    {/* Pending Activity Action & Open Details */}
+                                    {(() => {
+                                        const actId = String(act?._id || act?.id || "");
+                                        const canOpenActivity = Boolean(
+                                            !isAudit &&
+                                            actId &&
+                                            !actId.startsWith("audit-") &&
+                                            !actId.startsWith("note-")
+                                        );
+                                        const showComplete = Boolean(!isAudit && act?.status !== "Completed");
+                                        if (!showComplete && !canOpenActivity) return null;
+                                        return (
+                                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                                {showComplete && (
+                                                    <TouchableOpacity
+                                                        onPress={() => onCompleteActivity(act)}
+                                                        style={[
+                                                            styles.completeBtn,
+                                                            { backgroundColor: dotColor + "15", borderColor: dotColor + "35" },
+                                                        ]}
+                                                        activeOpacity={0.75}
+                                                    >
+                                                        <Ionicons name="checkmark-circle" size={14} color={dotColor} />
+                                                        <Text style={[styles.completeBtnText, { color: dotColor }]}>
+                                                            Complete
+                                                        </Text>
+                                                    </TouchableOpacity>
+                                                )}
+                                                {canOpenActivity && (
+                                                    <TouchableOpacity
+                                                        onPress={() => router?.push(`/activity/${encodeURIComponent(actId)}` as any)}
+                                                        style={[
+                                                            styles.completeBtn,
+                                                            {
+                                                                backgroundColor: isDarkMode ? "rgba(255,255,255,0.06)" : "#F1F5F9",
+                                                                borderColor: isDarkMode ? "rgba(255,255,255,0.14)" : "#CBD5E1",
+                                                            },
+                                                        ]}
+                                                        activeOpacity={0.75}
+                                                    >
+                                                        <Ionicons name="open-outline" size={13} color={theme.textSecondary} />
+                                                        <Text style={[styles.completeBtnText, { color: theme.textSecondary }]}>
+                                                            Open Activity
+                                                        </Text>
+                                                    </TouchableOpacity>
+                                                )}
+                                            </View>
+                                        );
+                                    })()}
+                                            </>
+                                        );
+                                    })()}
                                 </View>
                             </View>
                         );

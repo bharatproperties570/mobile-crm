@@ -4,6 +4,7 @@ import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import ActivityDetailScreen from "../activity/[id]";
 import OutcomeScreen from "../outcome";
 import SiteVisitSchedulersScreen from "../site-visit-schedulers";
+import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import {
     cancelSiteVisit,
     completeSiteVisit,
@@ -156,6 +157,14 @@ jest.mock("@/services/activities.service", () => ({
     getSiteVisitSchedulers: jest.fn(),
 }));
 
+jest.mock("@/context/UserContext", () => ({
+    useUsers: () => ({ users: [], findUser: () => null, refreshUsers: jest.fn() }),
+}));
+
+jest.mock("@/context/LookupContext", () => ({
+    useLookup: () => ({ getLookupValue: (_t: string, v: any) => String(v || "") }),
+}));
+
 describe("Site Visit Web CRM Parity Workflows", () => {
     const sampleSiteVisit = {
         _id: "sv-101",
@@ -266,5 +275,17 @@ describe("Site Visit Web CRM Parity Workflows", () => {
         await waitFor(() =>
             expect(Clipboard.setStringAsync).toHaveBeenCalledWith("https://crm.bharatproperties.co/public/form/vip-project-tour")
         );
+    });
+
+    it("opens /activity/[id] from ActivityTimelineTab Open Activity action", () => {
+        const { getByText } = render(
+            <ActivityTimelineTab
+                activities={[sampleSiteVisit]}
+                onCompleteActivity={jest.fn()}
+            />
+        );
+
+        fireEvent.press(getByText("Open Activity"));
+        expect(mockPush).toHaveBeenCalledWith("/activity/sv-101");
     });
 });
