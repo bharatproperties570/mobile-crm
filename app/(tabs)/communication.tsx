@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef, useMemo, memo } from 'react';
 import {
-    View, Text, StyleSheet, ScrollView, TouchableOpacity,
+    AppState, View, Text, StyleSheet, ScrollView, TouchableOpacity,
     Animated, ActivityIndicator, RefreshControl, TextInput,
     Modal, Pressable, Alert, StatusBar
 } from 'react-native';
@@ -45,9 +45,10 @@ const CHANNELS = [
     { id: 'AI', label: 'AI Bot', icon: 'chatbox-ellipses-outline', color: '#8b5cf6' },
     { id: 'Voice', label: 'Voice', icon: 'call-outline', color: '#ec4899' },
     { id: 'WhatsApp_API', label: 'WA API', icon: 'logo-whatsapp', color: '#22c55e' },
+    { id: 'WhatsApp_App', label: 'WA App', icon: 'phone-portrait-outline', color: '#0284c7' },
     { id: 'WhatsApp_Web', label: 'WA Web', icon: 'phone-landscape-outline', color: '#10b981' },
     { id: 'Web_Chat', label: 'Web Chat', icon: 'chatbubbles-outline', color: '#06b6d4' },
-    { id: 'SMS', label: 'SMS', icon: 'phone-portrait-outline', color: '#f59e0b' },
+    { id: 'SMS', label: 'SMS', icon: 'chatbox-outline', color: '#f59e0b' },
     { id: 'Email', label: 'Email', icon: 'mail-outline', color: '#0ea5e9' },
 ];
 
@@ -175,8 +176,18 @@ export default function CommunicationHub() {
             if (msgRes.data) {
                 const mapped = msgRes.data.map((act: any) => {
                     const rawVia = String(act.via || act.platform || act.type || '').toLowerCase();
+                    const isCoexStream =
+                        act.platform === 'WhatsApp App' ||
+                        rawVia.includes('whatsapp_app') ||
+                        rawVia.includes('whatsapp app') ||
+                        rawVia.includes('coexistence') ||
+                        act.details?.connectionType === 'COEXISTENCE' ||
+                        act.details?.source === 'smb_message_echo' ||
+                        act.details?.source === 'history_import';
                     const viaNormalized =
-                        rawVia.includes('whatsapp_web') || rawVia.includes('baileys') || String(act.details?.groupJid || '').includes('@g.us')
+                        isCoexStream
+                            ? 'WhatsApp_App'
+                            : rawVia.includes('whatsapp_web') || rawVia.includes('baileys') || String(act.details?.groupJid || '').includes('@g.us')
                             ? 'WhatsApp_Web'
                             : rawVia.includes('whatsapp')
                             ? 'WhatsApp_API'
@@ -194,6 +205,11 @@ export default function CommunicationHub() {
                         participant: act.participant || act.details?.senderName || act.details?.from || 'Unknown',
                         via: viaNormalized,
                         rawVia: act.via || act.platform || act.type,
+                        platform: act.platform || act.details?.platform,
+                        businessPhoneNumberId: act.businessPhoneNumberId || act.details?.businessPhoneNumberId,
+                        whatsappIntegrationId: act.whatsappIntegrationId || act.details?.whatsappIntegrationId || act.details?.integrationId,
+                        isHandedOff: Boolean(act.isHandedOff || act.status === 'handed_off' || act.details?.handedOff),
+                        coexSource: act.details?.source || act.source,
                         type: act.type || 'Messaging',
                         subject: act.subject || act.details?.message || act.description || '',
                         outcome: act.outcome || act.status || 'Delivered',
@@ -233,6 +249,7 @@ export default function CommunicationHub() {
                         entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
                         phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phone || conv.phoneNumber,
                         status: conv.status,
+                        isHandedOff: conv.status === 'handed_off',
                         messages: conv.messages
                     };
                 });
@@ -319,6 +336,18 @@ export default function CommunicationHub() {
 
     useEffect(() => {
         fetchAll(false, 1, false);
+    }, [fetchAll]);
+
+    useEffect(() => {
+        if (typeof AppState?.addEventListener !== 'function') return;
+        let currentState = AppState.currentState;
+        const sub = AppState.addEventListener('change', (nextState) => {
+            if (currentState?.match?.(/inactive|background/) && nextState === 'active') {
+                fetchAll(true, 1, false);
+            }
+            currentState = nextState;
+        });
+        return () => sub?.remove?.();
     }, [fetchAll]);
 
     useEffect(() => {
@@ -502,6 +531,10 @@ export default function CommunicationHub() {
                 participant: item.participant,
                 phone: item.phone || '',
                 via: item.via,
+                ...(item.platform ? { platform: String(item.platform) } : {}),
+                ...(item.businessPhoneNumberId ? { businessPhoneNumberId: String(item.businessPhoneNumberId) } : {}),
+                ...(item.whatsappIntegrationId ? { integrationId: String(item.whatsappIntegrationId) } : {}),
+                ...(item.isHandedOff ? { isHandedOff: 'true' } : {}),
                 ...(item.email ? { email: String(item.email) } : {}),
                 ...(item.status ? { status: String(item.status) } : {}),
                 ...(item.entityId ? { entityId: String(item.entityId) } : {}),
@@ -772,6 +805,10 @@ export default function CommunicationHub() {
                                                 participant: item.participant,
                                                 phone: item.phone || '',
                                                 via: item.via,
+                                                ...(item.platform ? { platform: String(item.platform) } : {}),
+                                                ...(item.businessPhoneNumberId ? { businessPhoneNumberId: String(item.businessPhoneNumberId) } : {}),
+                                                ...(item.whatsappIntegrationId ? { integrationId: String(item.whatsappIntegrationId) } : {}),
+                                                ...(item.isHandedOff ? { isHandedOff: 'true' } : {}),
                                                 ...(item.email ? { email: String(item.email) } : {}),
                                                 ...(item.status ? { status: String(item.status) } : {}),
                                                 ...(item.entityId ? { entityId: String(item.entityId) } : {}),
@@ -1143,6 +1180,34 @@ const InboxRow = memo(function InboxRow({ item, cardBg, cardBorder, primaryText,
                         {item.subject || '(No message content)'}
                     </Text>
                     <View style={styles.rowMeta}>
+                        {item.via === 'WhatsApp_App' ? (
+                            <View
+                                style={[
+                                    styles.matchedBadge,
+                                    {
+                                        backgroundColor: isDark ? 'rgba(2, 132, 199, 0.22)' : '#E0F2FE',
+                                        borderColor: isDark ? 'rgba(56, 189, 248, 0.35)' : '#BAE6FD',
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="phone-portrait-outline" size={10} color={isDark ? '#38BDF8' : '#0284C7'} />
+                                <Text style={[styles.matchedText, { color: isDark ? '#38BDF8' : '#0369A1' }]}>WA App</Text>
+                            </View>
+                        ) : null}
+                        {item.isHandedOff || item.status === 'handed_off' ? (
+                            <View
+                                style={[
+                                    styles.matchedBadge,
+                                    {
+                                        backgroundColor: isDark ? 'rgba(245, 158, 11, 0.20)' : '#FEF3C7',
+                                        borderColor: isDark ? 'rgba(251, 191, 36, 0.35)' : '#FDE68A',
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="hand-left-outline" size={10} color={isDark ? '#FBBF24' : '#B45309'} />
+                                <Text style={[styles.matchedText, { color: isDark ? '#FBBF24' : '#B45309' }]}>AI Paused</Text>
+                            </View>
+                        ) : null}
                         {item.isMatched ? (
                             <View
                                 style={[

@@ -1,7 +1,11 @@
 import React from 'react';
-import { render, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import ConnectedChannelsScreen from '../connected-channels';
 import api from '@/services/api';
+
+jest.mock('expo-web-browser', () => ({
+  openBrowserAsync: jest.fn().mockResolvedValue({ type: 'dismiss' }),
+}));
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
@@ -106,11 +110,83 @@ describe('ConnectedChannelsScreen', () => {
     await waitFor(() => expect(getByText('WhatsApp Cloud API (Official)')).toBeTruthy());
 
     expect(getByText('WhatsApp Web (Baileys)')).toBeTruthy();
+    expect(getByText('WhatsApp Business App (Coexistence)')).toBeTruthy();
     expect(getByText('Email / Google Workspace')).toBeTruthy();
     expect(getByText('bharatproperties570@gmail.com')).toBeTruthy();
     expect(getByText('14935 CREDITS')).toBeTruthy();
     expect(getByText('1/11 CONFIGURED')).toBeTruthy();
     expect(getByText('Google Business Profile')).toBeTruthy();
     expect(getByText('QUOTA PENDING')).toBeTruthy();
+  });
+
+  it('renders active Coexistence card metrics and health check action', async () => {
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/whatsapp-actions/accounts') {
+        return Promise.resolve({
+          data: {
+            accounts: [
+              {
+                _id: 'coex-1',
+                provider: 'META',
+                connectionType: 'COEXISTENCE',
+                accountLabel: 'Bharat SMB App',
+                displayPhoneNumber: '+91 99913 33570',
+                status: 'ACTIVE',
+                webhookStatus: 'SUBSCRIBED',
+                coexistenceConfig: { historySyncStatus: 'COMPLETED' },
+              },
+            ],
+          },
+        });
+      }
+      if (url === '/whatsapp-actions/accounts/coex-1/health') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            health: {
+              status: 'ACTIVE',
+              qualityRating: 'GREEN',
+              webhookStatus: 'SUBSCRIBED',
+              coexistenceConfig: { historySyncStatus: 'COMPLETED' },
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const { getByText } = render(<ConnectedChannelsScreen />);
+    await waitFor(() => expect(getByText('COEXISTENCE ACTIVE')).toBeTruthy());
+    expect(getByText('+91 99913 33570')).toBeTruthy();
+
+    fireEvent.press(getByText('Check Health'));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/whatsapp-actions/accounts/coex-1/health'));
+  });
+
+  it('renders HANDSHAKE_PENDING Coexistence state and polls session status', async () => {
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/whatsapp-onboarding/pending') {
+        return Promise.resolve({
+          data: {
+            session: {
+              sessionId: 'sess-99',
+              onboardingStatus: 'HANDSHAKE_PENDING',
+              displayPhoneNumber: '+91 99913 33570',
+            },
+          },
+        });
+      }
+      if (url === '/whatsapp-onboarding/status/sess-99') {
+        return Promise.resolve({ data: { session: { sessionId: 'sess-99', onboardingStatus: 'ACTIVE' } } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const { getByText } = render(<ConnectedChannelsScreen />);
+    await waitFor(() => expect(getByText('HANDSHAKE PENDING')).toBeTruthy());
+    expect(getByText('Approve on +91 99913 33570')).toBeTruthy();
+
+    fireEvent.press(getByText('Check Status Now'));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/whatsapp-onboarding/status/sess-99'));
   });
 });

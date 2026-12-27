@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
     ActivityIndicator,
     Alert,
+    AppState,
     Image,
     Linking,
     Modal,
@@ -16,12 +17,20 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as WebBrowser from "expo-web-browser";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { socialService } from "@/services/social.service";
 import { marketingService } from "@/services/marketing.service";
-import { getOAuthUrl, getWhatsAppAccounts } from "@/services/communication.service";
+import {
+    disconnectWhatsAppAccount,
+    getCoexistenceStatus,
+    getOAuthUrl,
+    getPendingCoexistenceSession,
+    getWhatsAppAccountHealth,
+    getWhatsAppAccounts,
+} from "@/services/communication.service";
 
 interface ChannelStatusCard {
     key: string;
@@ -53,6 +62,10 @@ export default function ConnectedChannelsScreen() {
     const [telemetry, setTelemetry] = useState<any>(null);
     const [waAccounts, setWaAccounts] = useState<any[]>([]);
     const [portalStatus, setPortalStatus] = useState<any>(null);
+    const [pendingCoex, setPendingCoex] = useState<any>(null);
+    const [coexHealth, setCoexHealth] = useState<any>(null);
+    const [checkingCoex, setCheckingCoex] = useState(false);
+    const [checkingHealth, setCheckingHealth] = useState(false);
 
     // Baileys QR Pairing Modal State
     const [qrModalVisible, setQrModalVisible] = useState(false);
@@ -65,13 +78,16 @@ export default function ConnectedChannelsScreen() {
         else setLoading(true);
 
         try {
-            const [uRes, gRes, sRes, tRes, waRes, pRes] = await Promise.allSettled([
+            const [uRes, gRes, sRes, tRes, waRes, pRes, coexRes] = await Promise.allSettled([
                 socialService.getUnifiedStatus(),
                 socialService.getGoogleStatus(),
                 marketingService.getSmsStatus(),
                 marketingService.getOmnichannelTelemetry(),
                 getWhatsAppAccounts(),
                 socialService.getPortalStatuses(),
+                typeof getPendingCoexistenceSession === "function"
+                    ? getPendingCoexistenceSession()
+                    : Promise.resolve(null),
             ]);
 
             if (uRes.status === "fulfilled") setUnified(uRes.value);
@@ -83,6 +99,10 @@ export default function ConnectedChannelsScreen() {
                 setWaAccounts(Array.isArray(rawWa?.accounts) ? rawWa.accounts : Array.isArray(rawWa?.data) ? rawWa.data : []);
             }
             if (pRes.status === "fulfilled") setPortalStatus(pRes.value);
+            if (coexRes.status === "fulfilled") {
+                const rawPending = coexRes.value;
+                setPendingCoex(rawPending?.session || rawPending?.data || (rawPending?.sessionId ? rawPending : null));
+            }
         } finally {
             setLoading(false);
             setRefreshing(false);
@@ -91,6 +111,14 @@ export default function ConnectedChannelsScreen() {
 
     useEffect(() => {
         loadAll(false);
+        let prev = AppState.currentState;
+        const sub = AppState.addEventListener("change", (next) => {
+            if (prev.match(/inactive|background/) && next === "active") {
+                loadAll(true);
+            }
+            prev = next;
+        });
+        return () => sub.remove();
     }, [loadAll]);
 
     useEffect(() => {
@@ -179,7 +207,92 @@ export default function ConnectedChannelsScreen() {
         }
     };
 
-    const metaAccount = waAccounts.find((a) => String(a.provider || "").toUpperCase() !== "BAILEYS");
+    const handleOpenCoexistenceConnect = async () => {
+        const bridgeUrl = "https://crm.bharatproperties.co/settings?tab=integrations";
+        try {
+            if (typeof WebBrowser?.openBrowserAsync === "function") {
+                await WebBrowser.openBrowserAsync(bridgeUrl);
+                loadAll(true);
+                return;
+            }
+        } catch {
+            // Fall through to Linking
+        }
+        await Linking.openURL(bridgeUrl);
+    };
+
+    const handleCheckCoexistenceStatus = async () => {
+        if (!pendingCoex?.sessionId) {
+            loadAll(true);
+            return;
+        }
+        setCheckingCoex(true);
+        try {
+            const res = await getCoexistenceStatus(String(pendingCoex.sessionId));
+            const st = res?.session?.onboardingStatus || res?.onboardingStatus;
+            if (st === "ACTIVE" || st === "COMPLETED") {
+                Alert.alert("Coexistence Active", "WhatsApp Business App is now connected and syncing with CRM.");
+            } else {
+                Alert.alert(
+                    "Handshake Still Pending",
+                    "Please open WhatsApp Business App on your phone and tap 'Connect to the Business Platform', then check again."
+                );
+            }
+            await loadAll(true);
+        } catch (err: any) {
+            Alert.alert("Check Failed", err?.response?.data?.error || err?.message || "Could not verify Coexistence session.");
+        } finally {
+            setCheckingCoex(false);
+        }
+    };
+
+    const handleCheckCoexHealth = async (accountId: string) => {
+        setCheckingHealth(true);
+        try {
+            const res = await getWhatsAppAccountHealth(accountId);
+            const h = res?.health || res?.data || res;
+            setCoexHealth(h);
+            Alert.alert(
+                "Coexistence Health",
+                `Status: ${h?.status || "ACTIVE"}\nQuality: ${h?.qualityRating || "GREEN"}\nWebhooks: ${h?.webhookStatus || "SUBSCRIBED"}\nHistory: ${h?.coexistenceConfig?.historySyncStatus || h?.historySyncStatus || "SYNCED"}`
+            );
+        } catch (err: any) {
+            Alert.alert("Health Check Failed", err?.response?.data?.error || err?.message || "Could not verify account health.");
+        } finally {
+            setCheckingHealth(false);
+        }
+    };
+
+    const handleDisconnectCoex = (accountId: string) => {
+        Alert.alert(
+            "Disconnect WhatsApp Business App?",
+            "This stops Coexistence message echoes & phone sync. Your mobile WhatsApp Business App remains unaffected.",
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Disconnect",
+                    style: "destructive",
+                    onPress: async () => {
+                        try {
+                            await disconnectWhatsAppAccount(accountId, "Disconnected from Mobile CRM");
+                            setCoexHealth(null);
+                            Alert.alert("Disconnected", "Coexistence account disconnected.");
+                            loadAll(true);
+                        } catch (err: any) {
+                            Alert.alert("Disconnect Failed", err?.response?.data?.error || err?.message || "Unable to disconnect Coexistence.");
+                        }
+                    },
+                },
+            ]
+        );
+    };
+
+    const coexAccount = waAccounts.find((a) => String(a.connectionType || "").toUpperCase() === "COEXISTENCE");
+    const metaAccount = waAccounts.find(
+        (a) =>
+            String(a.provider || "").toUpperCase() !== "BAILEYS" &&
+            String(a.connectionType || "").toUpperCase() !== "COEXISTENCE"
+    );
     const baileysAccount = waAccounts.find((a) => String(a.provider || "").toUpperCase() === "BAILEYS");
     const smsBalVal =
         typeof smsStatus?.balance === "object"
@@ -214,6 +327,52 @@ export default function ConnectedChannelsScreen() {
             metaLine: metaAccount
                 ? `Account: ${metaAccount.accountLabel || "WABA"} · Status: ${metaAccount.status || "ACTIVE"}`
                 : "Configure Meta WABA & Payment in Meta Business Suite / Web CRM",
+        },
+        {
+            key: "wa_coexistence",
+            title: "WhatsApp Business App (Coexistence)",
+            subtitle: coexAccount
+                ? (coexAccount.displayPhoneNumber || coexAccount.accountLabel || "Dual Phone + CRM Sync")
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? `Approve on ${pendingCoex.displayPhoneNumber || "WhatsApp Business App"}`
+                    : "Keep WhatsApp Business App active alongside CRM",
+            icon: "phone-portrait-outline",
+            color: "#0284C7",
+            status: coexAccount
+                ? (coexAccount.status === "ACTIVE" && coexAccount.webhookStatus !== "ERROR" ? "ACTIVE" : "ATTENTION")
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? "ATTENTION"
+                    : "UNCONFIGURED",
+            badgeText: coexAccount
+                ? (coexAccount.status === "ACTIVE" ? "COEXISTENCE ACTIVE" : String(coexAccount.status || "ATTENTION"))
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? "HANDSHAKE PENDING"
+                    : "NOT LINKED",
+            metaLine: coexAccount
+                ? `Webhook: ${coexAccount.webhookStatus || "SUBSCRIBED"} · History: ${coexHealth?.historySyncStatus || coexAccount.coexistenceConfig?.historySyncStatus || "IN_PROGRESS"} · 1-to-1 & Templates${coexHealth?.qualityRating ? ` · Quality: ${coexHealth.qualityRating}` : ""}`
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? "Open WhatsApp Business App on your phone and tap 'Connect to the Business Platform' to finish handshake."
+                    : "Mirrors mobile replies via echo webhooks, pauses AI on manual chat & syncs 1-to-1 history.",
+            actionLabel: coexAccount
+                ? (checkingHealth ? "Checking..." : "Check Health")
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? (checkingCoex ? "Checking..." : "Check Status Now")
+                    : "Connect WhatsApp App",
+            onAction: coexAccount
+                ? () => handleCheckCoexHealth(String(coexAccount._id || coexAccount.id))
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? handleCheckCoexistenceStatus
+                    : handleOpenCoexistenceConnect,
+            secondaryLabel: coexAccount
+                ? "Disconnect"
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? "Connect via Web"
+                    : undefined,
+            onSecondary: coexAccount
+                ? () => handleDisconnectCoex(String(coexAccount._id || coexAccount.id))
+                : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
+                    ? handleOpenCoexistenceConnect
+                    : undefined,
         },
         {
             key: "wa_web",

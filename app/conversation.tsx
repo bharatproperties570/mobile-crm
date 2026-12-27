@@ -42,6 +42,7 @@ const CHANNEL_COLOR_MAP: Record<string, { color: string; icon: string }> = {
     Voice: { color: '#ec4899', icon: 'call-outline' },
     WhatsApp: { color: '#22c55e', icon: 'logo-whatsapp' },
     WhatsApp_API: { color: '#22c55e', icon: 'logo-whatsapp' },
+    WhatsApp_App: { color: '#0284c7', icon: 'phone-portrait-outline' },
     WhatsApp_Web: { color: '#10b981', icon: 'phone-landscape-outline' },
     Web_Chat: { color: '#06b6d4', icon: 'chatbubbles-outline' },
     SMS: { color: '#f59e0b', icon: 'phone-portrait-outline' },
@@ -49,7 +50,20 @@ const CHANNEL_COLOR_MAP: Record<string, { color: string; icon: string }> = {
 };
 
 export default function ConversationScreen() {
-    const { id, participant, phone, via, email, status: paramStatus, entityType: paramEntityType, entityId: paramEntityId } = useLocalSearchParams();
+    const {
+        id,
+        participant,
+        phone,
+        via,
+        email,
+        status: paramStatus,
+        entityType: paramEntityType,
+        entityId: paramEntityId,
+        businessPhoneNumberId,
+        integrationId: paramIntegrationId,
+        platform: paramPlatform,
+        isHandedOff: paramHandedOff,
+    } = useLocalSearchParams();
     const { theme, isDarkMode } = useTheme();
     const appWidth = useAppWidth();
     const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
@@ -72,12 +86,15 @@ export default function ConversationScreen() {
     const [previewImage, setPreviewImage] = useState<string | null>(null);
     const [isActionLoading, setIsActionLoading] = useState(false);
     const [matched, setMatched] = useState(false);
-    const [aiStatus, setAiStatus] = useState<string>(String(paramStatus || 'active'));
+    const [aiStatus, setAiStatus] = useState<string>(
+        String(paramStatus || (String(paramHandedOff || '') === 'true' ? 'handed_off' : 'active'))
+    );
     const [emailSubject, setEmailSubject] = useState<string>('');
     const [outboundChannel, setOutboundChannel] = useState<string>(() => {
         const v = String(via || 'whatsapp_api').toLowerCase();
         if (v === 'sms') return 'sms';
         if (v === 'email') return 'email';
+        if (v === 'whatsapp_app' || String(paramPlatform || '') === 'WhatsApp App') return 'whatsapp_api';
         if (v.includes('web') && !v.includes('chat')) return 'whatsapp_web';
         return 'whatsapp_api';
     });
@@ -85,7 +102,9 @@ export default function ConversationScreen() {
     const [templates, setTemplates] = useState<any[]>([]);
     const [loadingTemplates, setLoadingTemplates] = useState(false);
     const [waAccounts, setWaAccounts] = useState<any[]>([]);
-    const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+    const [selectedAccountId, setSelectedAccountId] = useState<string>(() =>
+        paramIntegrationId ? String(paramIntegrationId) : ''
+    );
     const [linkedEntity, setLinkedEntity] = useState<{ entityType: Phase11EntityType; entityId: string } | null>(() => {
         if (isValidPhase11Entity(paramEntityType, paramEntityId)) {
             return { entityType: paramEntityType as Phase11EntityType, entityId: String(paramEntityId) };
@@ -135,13 +154,22 @@ export default function ConversationScreen() {
 
             const identifier = String(phone || participant || id || '');
             if (identifier) {
-                const threadRes = await safeApiCallSingle(() => getThreadHistory(identifier, { via: viaStr || undefined }));
+                const threadRes = await safeApiCallSingle(() =>
+                    getThreadHistory(identifier, {
+                        via: viaStr || undefined,
+                        ...(businessPhoneNumberId ? { businessPhoneNumberId: String(businessPhoneNumberId) } : {}),
+                        ...(paramIntegrationId ? { integrationId: String(paramIntegrationId) } : {}),
+                    })
+                );
                 const tPayload: any = threadRes.raw || threadRes.data;
                 const rawThread = Array.isArray(tPayload?.data)
                     ? tPayload.data
                     : (Array.isArray(tPayload) ? tPayload : (tPayload?.messages || tPayload?.thread || []));
                 if (tPayload?.matchedLead?._id) setLinkedEntity({ entityType: 'Lead', entityId: String(tPayload.matchedLead._id) });
                 else if (tPayload?.matchedContact?._id) setLinkedEntity({ entityType: 'Contact', entityId: String(tPayload.matchedContact._id) });
+                if (tPayload?.aiStatus || tPayload?.conversationStatus) {
+                    setAiStatus(String(tPayload.aiStatus || tPayload.conversationStatus));
+                }
                 if (tPayload?.conversationId) markAiConversationRead(String(tPayload.conversationId)).catch(() => {});
 
                 if (Array.isArray(rawThread) && rawThread.length > 0) {
@@ -154,6 +182,10 @@ export default function ConversationScreen() {
                         time: m.time || m.timestamp || m.createdAt || new Date().toISOString(),
                         type: m.attachment || m.metadata?.url ? 'media' : 'text',
                         metadata: m.metadata || m.attachment,
+                        source: m.source || m.metadata?.source,
+                        edited: Boolean(m.edited || m.metadata?.edited),
+                        revoked: Boolean(m.revoked || m.metadata?.revoked),
+                        via: m.via || m.platform,
                     }));
                     setMessages(mapped.sort((a: any, b: any) => new Date(a.time).getTime() - new Date(b.time).getTime()));
                     return;
@@ -225,11 +257,15 @@ export default function ConversationScreen() {
                 const accs = Array.isArray(res?.accounts) ? res.accounts : (Array.isArray(res?.data) ? res.data : []);
                 setWaAccounts(accs);
                 if (accs.length > 0 && !selectedAccountId) {
-                    const preferred = accs.find((a: any) =>
-                        outboundChannel === 'whatsapp_web'
-                            ? String(a.provider || '').toUpperCase() === 'BAILEYS'
-                            : String(a.provider || '').toUpperCase() !== 'BAILEYS'
-                    ) || accs[0];
+                    const isCoexThread = String(via || '').toLowerCase() === 'whatsapp_app' || String(paramPlatform || '') === 'WhatsApp App';
+                    const preferred =
+                        (isCoexThread && accs.find((a: any) => String(a.connectionType || '').toUpperCase() === 'COEXISTENCE')) ||
+                        accs.find((a: any) =>
+                            outboundChannel === 'whatsapp_web'
+                                ? String(a.provider || '').toUpperCase() === 'BAILEYS'
+                                : String(a.provider || '').toUpperCase() !== 'BAILEYS'
+                        ) ||
+                        accs[0];
                     const prefId = preferred?.id || preferred?._id || preferred?.phoneNumberId;
                     if (prefId) setSelectedAccountId(String(prefId));
                 }
@@ -239,14 +275,20 @@ export default function ConversationScreen() {
 
     useEffect(() => {
         if (waAccounts.length === 0) return;
-        const matching = waAccounts.find((a: any) =>
+        const pool = waAccounts.filter((a: any) =>
             outboundChannel === 'whatsapp_web'
                 ? String(a.provider || '').toUpperCase() === 'BAILEYS'
                 : String(a.provider || '').toUpperCase() !== 'BAILEYS'
         );
+        const alreadyValid = pool.some((a: any) => String(a.id || a._id || a.phoneNumberId || '') === selectedAccountId);
+        if (alreadyValid) return;
+        const isCoexThread = String(via || '').toLowerCase() === 'whatsapp_app' || String(paramPlatform || '') === 'WhatsApp App';
+        const matching =
+            (isCoexThread && pool.find((a: any) => String(a.connectionType || '').toUpperCase() === 'COEXISTENCE')) ||
+            pool[0];
         const matchId = matching?.id || matching?._id || matching?.phoneNumberId;
         if (matchId) setSelectedAccountId(String(matchId));
-    }, [outboundChannel, waAccounts]);
+    }, [outboundChannel, waAccounts, selectedAccountId, via, paramPlatform]);
 
     useEffect(() => {
         fetchMessages();
@@ -541,15 +583,28 @@ export default function ConversationScreen() {
     const renderMessage = ({ item }: { item: any }) => {
         const isMe = item.sender === 'agent' || item.sender === 'ai';
         const isAI = item.sender === 'ai';
-        
+        const msgSource = item.source || item.metadata?.source;
+        const isEcho = msgSource === 'smb_message_echo';
+        const isHistory = msgSource === 'history_import';
+        const isEdited = Boolean(item.edited || item.metadata?.edited);
+        const isRevoked = Boolean(item.revoked || item.metadata?.revoked);
+
         return (
             <View style={[styles.messageRow, isMe ? styles.messageRowMe : styles.messageRowThem]}>
                 <View style={[
                     styles.bubble,
                     { maxWidth: appWidth * 0.78 },
-                    isMe ? { backgroundColor: '#2563EB' } : { backgroundColor: cardBg, borderColor: cardBorder, borderWidth: 1 },
-                    isAI && { backgroundColor: '#8b5cf6' }
+                    isMe ? { backgroundColor: isEcho ? '#0369A1' : '#2563EB' } : { backgroundColor: cardBg, borderColor: cardBorder, borderWidth: 1 },
+                    isAI && { backgroundColor: '#8b5cf6' },
+                    isRevoked && { opacity: 0.72 },
                 ]}>
+                    {(isEcho || isHistory) && (
+                        <View style={styles.coexTagRow}>
+                            <Text style={[styles.coexTagText, { color: isMe ? 'rgba(255,255,255,0.92)' : '#0284C7' }]}>
+                                {isEcho ? '📱 Sent from WhatsApp Business App' : '🕒 Synced Phone History'}
+                            </Text>
+                        </View>
+                    )}
                     {item.type === 'media' || item.metadata?.url ? (
                         <TouchableOpacity onPress={() => item.metadata?.type === 'image' && setPreviewImage(item.metadata.url)}>
                             <View style={styles.mediaContainer}>
@@ -567,12 +622,28 @@ export default function ConversationScreen() {
                             </View>
                         </TouchableOpacity>
                     ) : (
-                        <Text style={[styles.bubbleText, { color: isMe ? '#fff' : primaryText }]}>
-                            {item.text}
+                        <Text
+                            style={[
+                                styles.bubbleText,
+                                { color: isMe ? '#fff' : primaryText },
+                                isRevoked && { fontStyle: 'italic' },
+                            ]}
+                        >
+                            {isRevoked && !item.text ? 'This message was deleted in WhatsApp' : item.text}
                         </Text>
                     )}
                     <View style={styles.bubbleFooter}>
                         {isAI && <Text style={styles.aiBadge}>AI Bot</Text>}
+                        {isEdited && (
+                            <Text style={[styles.timeText, { color: isMe ? 'rgba(255,255,255,0.8)' : mutedText, fontStyle: 'italic' }]}>
+                                Edited ·
+                            </Text>
+                        )}
+                        {isRevoked && (
+                            <Text style={[styles.timeText, { color: isMe ? '#FDE68A' : '#DC2626' }]}>
+                                Deleted ·
+                            </Text>
+                        )}
                         <Text style={[styles.timeText, { color: isMe ? 'rgba(255,255,255,0.75)' : mutedText }]}>
                             {new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </Text>
@@ -660,10 +731,19 @@ export default function ConversationScreen() {
                 </SafeAreaView>
             </View>
 
-            <FlatList 
+            {aiStatus === 'handed_off' && (
+                <View style={[styles.handedOffBanner, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.16)' : '#FEF3C7', borderColor: isDark ? 'rgba(251, 191, 36, 0.35)' : '#FDE68A' }]}>
+                    <Ionicons name="hand-left-outline" size={14} color={isDark ? '#FBBF24' : '#B45309'} />
+                    <Text style={[styles.handedOffBannerText, { color: isDark ? '#FDE68A' : '#92400E' }]}>
+                        AI Paused — Manual human conversation active (WhatsApp Business App / CRM)
+                    </Text>
+                </View>
+            )}
+
+            <FlatList
                 ref={flatListRef}
                 data={messages}
-                keyExtractor={item => String(item.id || item.time || Math.random())}
+                keyExtractor={(item, index) => String(item.id || `${item.time || 'msg'}_${index}`)}
                 renderItem={renderMessage}
                 contentContainerStyle={[styles.listContent, { paddingBottom: 20 }]}
                 onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
@@ -728,6 +808,7 @@ export default function ConversationScreen() {
                                     .map((acc: any, idx: number) => {
                                         const accId = String(acc.id || acc._id || acc.phoneNumberId || acc.accountLabel || `wa_${idx}`);
                                         const isSel = accId === selectedAccountId;
+                                        const isCoex = String(acc.connectionType || '').toUpperCase() === 'COEXISTENCE';
                                         return (
                                             <TouchableOpacity
                                                 key={accId}
@@ -737,12 +818,12 @@ export default function ConversationScreen() {
                                                     paddingVertical: 3,
                                                     borderRadius: 6,
                                                     borderWidth: 1,
-                                                    borderColor: isSel ? accentBlue : cardBorder,
-                                                    backgroundColor: isSel ? (isDark ? 'rgba(37,99,235,0.16)' : '#EFF6FF') : 'transparent',
+                                                    borderColor: isSel ? (isCoex ? '#0284C7' : accentBlue) : cardBorder,
+                                                    backgroundColor: isSel ? (isDark ? 'rgba(37,99,235,0.16)' : (isCoex ? '#E0F2FE' : '#EFF6FF')) : 'transparent',
                                                 }}
                                             >
-                                                <Text style={{ fontSize: 10, fontWeight: '700', color: isSel ? accentBlue : mutedText }}>
-                                                    From: {acc.accountLabel || acc.displayPhoneNumber || acc.provider}
+                                                <Text style={{ fontSize: 10, fontWeight: '700', color: isSel ? (isCoex ? '#0369A1' : accentBlue) : mutedText }}>
+                                                    From: {isCoex ? '📱 ' : ''}{acc.accountLabel || acc.displayPhoneNumber || acc.provider}
                                                 </Text>
                                             </TouchableOpacity>
                                         );
@@ -992,6 +1073,17 @@ const styles = StyleSheet.create({
     },
     bubbleText: { fontSize: 15, fontWeight: '500', lineHeight: 20 },
     bubbleFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4, gap: 5 },
+    coexTagRow: { marginBottom: 4 },
+    coexTagText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
+    handedOffBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 14,
+        paddingVertical: 7,
+        borderBottomWidth: 1,
+    },
+    handedOffBannerText: { flex: 1, fontSize: 11, fontWeight: '700' },
     timeText: { fontSize: 9, fontWeight: '600' },
     aiBadge: { fontSize: 8, fontWeight: '800', color: '#fff', backgroundColor: 'rgba(0,0,0,0.2)', paddingHorizontal: 4, borderRadius: 4 },
     

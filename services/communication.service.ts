@@ -110,3 +110,28 @@ export const requestActivityStreamTicket = async () => {
     const res = await api.post("/activities/stream/ticket");
     return res.data;
 };
+
+export const getPendingCoexistenceSession = async () => {
+    const res = await api.get("/whatsapp-onboarding/pending");
+    return res.data;
+};
+
+export const getCoexistenceStatus = async (sessionId: string) => {
+    const res = await api.get(`/whatsapp-onboarding/status/${encodeURIComponent(sessionId)}`);
+    return res.data;
+};
+
+export const getWhatsAppAccountHealth = async (accountId: string) => {
+    const res = await api.get(`/whatsapp-actions/accounts/${encodeURIComponent(accountId)}/health`);
+    return res.data;
+};
+
+export const disconnectWhatsAppAccount = async (accountId: string, reason = "User requested disconnect") => {
+    const res = await api.post(`/whatsapp-actions/accounts/${encodeURIComponent(accountId)}/disconnect`, { reason });
+    return res.data;
+};
+
+export const syncCoexistenceWebhooks = async () => {
+    const res = await api.post("/whatsapp-actions/coexistence/sync-app-webhooks");
+    return res.data;
+};

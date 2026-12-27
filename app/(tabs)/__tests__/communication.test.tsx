@@ -325,4 +325,46 @@ describe('CommunicationHub (Inbox)', () => {
     expect(getByText('Email Session Expired')).toBeTruthy();
     expect(getByText('Reconnect Google')).toBeTruthy();
   });
+
+  it('normalizes WhatsApp Business App Coexistence stream items with AI Paused badge and filters by WA App pill', async () => {
+    (getMessagingStream as jest.Mock).mockResolvedValue([
+      {
+        _id: 'coex-msg-1',
+        participant: 'Amit Coex Client',
+        via: 'WhatsApp',
+        platform: 'WhatsApp App',
+        businessPhoneNumberId: 'pn-coex-1',
+        whatsappIntegrationId: 'int-coex-1',
+        isHandedOff: true,
+        subject: 'Sent from mobile phone',
+        outcome: 'Sent',
+        date: nowIso,
+        phone: '9812345678',
+        details: { source: 'smb_message_echo', connectionType: 'COEXISTENCE' },
+      },
+    ]);
+    (getEmails as jest.Mock).mockResolvedValue({ emails: [] });
+    (getAiConversations as jest.Mock).mockResolvedValue([]);
+    (getUnreadConversations as jest.Mock).mockResolvedValue([]);
+
+    const { getAllByText, getByText } = render(<CommunicationHub />);
+    await waitFor(() => expect(getByText('Amit Coex Client')).toBeTruthy());
+
+    expect(getByText('AI Paused')).toBeTruthy();
+    fireEvent.press(getAllByText('WA App')[0]);
+    expect(getByText('Amit Coex Client')).toBeTruthy();
+
+    fireEvent.press(getByText('Amit Coex Client'));
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/conversation',
+      params: expect.objectContaining({
+        id: 'coex-msg-1',
+        via: 'WhatsApp_App',
+        platform: 'WhatsApp App',
+        businessPhoneNumberId: 'pn-coex-1',
+        integrationId: 'int-coex-1',
+        isHandedOff: 'true',
+      }),
+    });
+  });
 });
