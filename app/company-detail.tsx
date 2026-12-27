@@ -34,6 +34,8 @@ import {
     DetailEmptyBox,
     DetailInfoRow,
     DetailSectionHeader,
+    DetailTabErrorBanner,
+    LazyDetailTab,
 } from "@/components/detail/DetailPrimitives";
 import { useAppWidth } from "@/utils/responsive";
 
@@ -114,8 +116,10 @@ export default function CompanyDetailScreen() {
         tabScrollViewRef,
         contentScrollViewRef,
         onTabPress,
+        shouldRenderTab,
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const [projects, setProjects] = useState<any[]>(() => initialCached?.projects || []);
@@ -139,21 +143,34 @@ export default function CompanyDetailScreen() {
             const empIdSet = new Set(empIds);
             const empIdsString = empIds.join(",");
 
-            const requests: Promise<any>[] = [
-                api.get(`/projects`, { params: { developerId: compId } }),
-                getActivities({ entityId: compId, limit: 100 }),
-                api.get(`/companies/${compId}/associated-assets`).catch(() => ({ data: { data: {} } })),
-            ];
-
-            if (empIdsString) {
-                requests.push(api.get(`/deals`, { params: { contactId: empIdsString, limit: "200" } }));
-                requests.push(api.get(`/inventory`, { params: { contactId: empIdsString, limit: "200" } }));
-            } else {
-                requests.push(Promise.resolve({ data: { records: [] } }));
-                requests.push(Promise.resolve({ data: { records: [] } }));
-            }
-
-            const [projRes, actRes, assetsRes, dRes, iRes] = await Promise.all(requests);
+            const nextErrors: Record<string, string | null> = {};
+            const [projRes, actRes, assetsRes, dRes, iRes] = await Promise.all([
+                api.get(`/projects`, { params: { developerId: compId } }).catch((e: any) => {
+                    nextErrors.projects = e?.message || "Failed to load company projects";
+                    return { data: { data: [] } };
+                }),
+                getActivities({ entityId: compId, limit: 100 }).catch((e: any) => {
+                    nextErrors.activities = e?.message || "Failed to load company activities";
+                    return { data: [] };
+                }),
+                api.get(`/companies/${compId}/associated-assets`).catch((e: any) => {
+                    nextErrors.assets = e?.message || "Failed to load associated assets";
+                    return { data: { data: {} } };
+                }),
+                empIdsString
+                    ? api.get(`/deals`, { params: { contactId: empIdsString, limit: "200" } }).catch((e: any) => {
+                          nextErrors.deals = e?.message || "Failed to load company deals";
+                          return { data: { records: [] } };
+                      })
+                    : Promise.resolve({ data: { records: [] } }),
+                empIdsString
+                    ? api.get(`/inventory`, { params: { contactId: empIdsString, limit: "200" } }).catch((e: any) => {
+                          nextErrors.inventory = e?.message || "Failed to load company inventory";
+                          return { data: { records: [] } };
+                      })
+                    : Promise.resolve({ data: { records: [] } }),
+            ]);
+            setTabErrors(nextErrors);
 
             const projs = projRes.data?.data || [];
             const assetProps = assetsRes?.data?.data?.properties || [];
@@ -451,6 +468,11 @@ export default function CompanyDetailScreen() {
             >
                 {/* 0. Activities */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
+                        </View>
+                    ) : null}
                     <ActivityTimelineTab
                         activities={activities}
                         onCompleteActivity={handleCompleteActivity}
@@ -459,7 +481,7 @@ export default function CompanyDetailScreen() {
                 </View>
 
                 {/* 1. Overview */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         {/* Navy Stats Summary Banner matching Lead Details UI */}
                         <View style={styles.navySnapshotBanner}>
@@ -602,10 +624,10 @@ export default function CompanyDetailScreen() {
                             </DetailCard>
                         )}
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 2. Address */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -660,10 +682,10 @@ export default function CompanyDetailScreen() {
                             </DetailCard>
                         )}
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 3. Employees */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -739,10 +761,10 @@ export default function CompanyDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 4. Deals */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent} error={tabErrors.deals || tabErrors.assets} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -808,10 +830,10 @@ export default function CompanyDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 5. Inventory (Owned & Associated, No Price) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent} error={tabErrors.inventory || tabErrors.assets} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -960,10 +982,10 @@ export default function CompanyDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 6. Projects */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent} error={tabErrors.projects} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -1007,7 +1029,7 @@ export default function CompanyDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
             </ScrollView>
 
             {/* Lead-Style Floating "+" Action Button */}

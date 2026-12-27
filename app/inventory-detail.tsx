@@ -52,6 +52,8 @@ import {
     DetailEmptyBox,
     DetailInfoRow,
     DetailSectionHeader,
+    DetailTabErrorBanner,
+    LazyDetailTab,
 } from "@/components/detail/DetailPrimitives";
 import {
     filterPreviousOwnerHistory,
@@ -112,8 +114,10 @@ export default function InventoryDetailScreen() {
         tabScrollViewRef,
         contentScrollViewRef,
         onTabPress,
+        shouldRenderTab,
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const { documents: allDocs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
@@ -211,19 +215,28 @@ export default function InventoryDetailScreen() {
                 }
 
                 // Phase 1: Render inventory immediately; activities + authority + matches complete non-blocking
-                const actPromise = getActivities({ entityId: id, limit: 20 }).catch(() => null);
+                const nextErrors: Record<string, string | null> = {};
+                const actPromise = getActivities({ entityId: id, limit: 20 }).catch((e: any) => {
+                    nextErrors.activities = e?.message || "Failed to load activities";
+                    return null;
+                });
                 Promise.allSettled([
-                    api.get(`/authority/links/${encodeURIComponent(String(id))}`).catch(() => null),
-                    api.get(`/inventory/match`, { params: { inventoryId: id } }).catch(() => null),
+                    api.get(`/authority/links/${encodeURIComponent(String(id))}`),
+                    api.get(`/inventory/match`, { params: { inventoryId: id } }),
                 ]).then(([authR, matchR]) => {
                     if (authR.status === "fulfilled" && authR.value?.data) {
                         const links = authR.value.data?.data || authR.value.data?.links || [];
                         if (Array.isArray(links)) setAuthorityLinks(links);
+                    } else if (authR.status === "rejected") {
+                        nextErrors.authority = authR.reason?.message || "Failed to load authority records";
                     }
                     if (matchR.status === "fulfilled" && matchR.value?.data) {
                         const mList = matchR.value.data?.data || matchR.value.data?.leads || [];
                         if (Array.isArray(mList)) setMatchedLeads(mList);
+                    } else if (matchR.status === "rejected") {
+                        nextErrors.matches = matchR.reason?.message || "Failed to load matching buyer leads";
                     }
+                    setTabErrors((prev) => ({ ...prev, ...nextErrors }));
                 });
 
                 const invRes = await api.get(`/inventory/${id}`);
@@ -459,6 +472,11 @@ export default function InventoryDetailScreen() {
             >
                 {/* 0. Activities */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
+                        </View>
+                    ) : null}
                     <ActivityTimelineTab
                         activities={activities}
                         onCompleteActivity={handleCompleteActivity}
@@ -467,7 +485,7 @@ export default function InventoryDetailScreen() {
                 </View>
 
                 {/* 1. Details */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         {/* Navy Highlight Strip matching Lead Details UI */}
                         <View style={styles.navySnapshotBanner}>
@@ -539,20 +557,20 @@ export default function InventoryDetailScreen() {
                             />
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 2. Location */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <LocationIntelligenceSection
                             item={inv}
                             onEditLocation={() => router.push(`/add-inventory?id=${id}&step=2`)}
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 3. Authority */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.authority} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <AuthorityVerificationSection
                             inventory={inv}
@@ -560,10 +578,10 @@ export default function InventoryDetailScreen() {
                             onManageOwners={() => router.push(`/manage-owners?id=${id}&type=Inventory`)}
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 3. Owner */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -605,10 +623,10 @@ export default function InventoryDetailScreen() {
                             />
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 4. History */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -634,10 +652,10 @@ export default function InventoryDetailScreen() {
                             />
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 5. Resources (Doc + Media) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -866,10 +884,10 @@ export default function InventoryDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 6. Matching Buyers */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(7)} width={appWidth} style={styles.tabContent} error={tabErrors.matches} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -909,7 +927,7 @@ export default function InventoryDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
             </ScrollView>
 
             {/* Lead-Style Floating "+" Action Button */}

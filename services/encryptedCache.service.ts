@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { storage } from './storage';
 import { recordEvent } from './observability.service';
 import {
@@ -107,6 +107,72 @@ let monotonicKeyEpoch = 0;
 
 let sessionLockTail: Promise<void> = Promise.resolve();
 const keyLocks = new Map<string, Promise<void>>();
+
+const LRU_TOUCH_DEBOUNCE_MS = 5000;
+const pendingLruTouches = new Map<string, Map<string, number>>();
+const pendingLruFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearPendingLruForUser(userId: string): void {
+  const timer = pendingLruFlushTimers.get(userId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingLruFlushTimers.delete(userId);
+  }
+  pendingLruTouches.delete(userId);
+}
+
+async function flushPendingLruTouches(userId: string): Promise<void> {
+  const timer = pendingLruFlushTimers.get(userId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingLruFlushTimers.delete(userId);
+  }
+  const touches = pendingLruTouches.get(userId);
+  if (!touches || touches.size === 0) return;
+  pendingLruTouches.delete(userId);
+
+  const idxLockKey = buildUserIndexStorageKey(userId);
+  await withKeyOpLock(idxLockKey, async () => {
+    const doc = await readLruIndex(userId);
+    let dirty = false;
+    for (const [storageKey, ts] of touches.entries()) {
+      if (doc.entries[storageKey] && doc.entries[storageKey].lastAccessedAt < ts) {
+        doc.entries[storageKey].lastAccessedAt = ts;
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      await writeLruIndex(userId, doc).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
+function scheduleLruTouch(userId: string, storageKey: string, ts: number): void {
+  let map = pendingLruTouches.get(userId);
+  if (!map) {
+    map = new Map();
+    pendingLruTouches.set(userId, map);
+  }
+  map.set(storageKey, ts);
+  if (pendingLruFlushTimers.has(userId)) return;
+  const timer = setTimeout(() => {
+    flushPendingLruTouches(userId).catch(() => {});
+  }, LRU_TOUCH_DEBOUNCE_MS);
+  if (typeof (timer as any)?.unref === 'function') {
+    (timer as any).unref();
+  }
+  pendingLruFlushTimers.set(userId, timer);
+}
+
+if (typeof AppState?.addEventListener === 'function') {
+  AppState.addEventListener('change', (state) => {
+    if (state === 'background' || state === 'inactive') {
+      for (const uid of Array.from(pendingLruTouches.keys())) {
+        flushPendingLruTouches(uid).catch(() => {});
+      }
+    }
+  });
+}
 
 function withSessionKeyLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = sessionLockTail.then(fn, fn);
@@ -263,6 +329,7 @@ async function persistDekRecord(uid: string, kid: string, dekBytes: Uint8Array):
 }
 
 async function purgeUserNamespaceUnlocked(userId: string): Promise<{ removedKeys: string[] }> {
+  clearPendingLruForUser(userId);
   const nsPrefix = buildUserEncryptedNamespacePrefix(userId);
   const indexKey = buildUserIndexStorageKey(userId);
   const keys = await AsyncStorage.getAllKeys();
@@ -324,6 +391,15 @@ async function readLruIndex(userId: string): Promise<LruIndexDocument> {
 }
 
 async function writeLruIndex(userId: string, doc: LruIndexDocument): Promise<void> {
+  const pending = pendingLruTouches.get(userId);
+  if (pending && pending.size > 0) {
+    for (const [k, ts] of pending.entries()) {
+      if (doc.entries[k] && doc.entries[k].lastAccessedAt < ts) {
+        doc.entries[k].lastAccessedAt = ts;
+      }
+    }
+    clearPendingLruForUser(userId);
+  }
   await AsyncStorage.setItem(buildUserIndexStorageKey(userId), JSON.stringify(doc));
 }
 
@@ -444,10 +520,14 @@ export const EncryptedCacheService: EncryptedCacheServiceContract = {
   },
 
   async deactivateSession(expectedGeneration?: number): Promise<void> {
+    const uidToFlush = activeSession?.userId;
     if (expectedGeneration === undefined || activeSession?.sessionGeneration === expectedGeneration) {
       monotonicGeneration += 1;
       monotonicKeyEpoch += 1;
       clearInMemorySession();
+    }
+    if (uidToFlush) {
+      await flushPendingLruTouches(uidToFlush).catch(() => {});
     }
     return withSessionKeyLock(async () => {
       if (expectedGeneration === undefined || activeSession?.sessionGeneration === expectedGeneration) {
@@ -568,16 +648,10 @@ export const EncryptedCacheService: EncryptedCacheServiceContract = {
 
         const parsed = JSON.parse(plaintextUtf8) as T;
 
-        // Best-effort LRU touch (never fails read)
-        const idxLockKey = buildUserIndexStorageKey(snapshot.userId);
-        await withKeyOpLock(idxLockKey, async () => {
-          if (!assertSameSnapshot(snapshot)) return;
-          const doc = await readLruIndex(snapshot.userId);
-          if (doc.entries[keyInfo.storageKey]) {
-            doc.entries[keyInfo.storageKey].lastAccessedAt = Date.now();
-            await writeLruIndex(snapshot.userId, doc).catch(() => {});
-          }
-        }).catch(() => {});
+        // Debounced in-memory LRU touch (flushed every 5s or on background/write instead of rewriting full index on every read)
+        if (assertSameSnapshot(snapshot)) {
+          scheduleLruTouch(snapshot.userId, keyInfo.storageKey, Date.now());
+        }
 
         return parsed;
       } catch (err: any) {
@@ -766,6 +840,10 @@ export const EncryptedCacheService: EncryptedCacheServiceContract = {
 };
 
 export function _resetEncryptedCacheForTests(): void {
+  for (const uid of Array.from(pendingLruFlushTimers.keys())) {
+    clearPendingLruForUser(uid);
+  }
+  pendingLruTouches.clear();
   monotonicGeneration = 0;
   monotonicKeyEpoch = 0;
   clearInMemorySession();

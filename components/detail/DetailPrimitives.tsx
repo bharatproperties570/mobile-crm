@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, StyleSheet, ViewStyle } from "react-native";
+import { View, Text, StyleSheet, ViewStyle, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
@@ -243,4 +243,92 @@ const styles = StyleSheet.create({
         fontWeight: "600",
         textAlign: "center",
     },
+    errorBanner: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 10,
+        paddingHorizontal: 14,
+        paddingVertical: 11,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 12,
+        backgroundColor: "#FEF2F2",
+        borderColor: "#FECACA",
+    },
+    errorBannerDark: {
+        backgroundColor: "rgba(239, 68, 68, 0.14)",
+        borderColor: "rgba(248, 113, 113, 0.35)",
+    },
+    errorBannerText: {
+        flex: 1,
+        fontSize: 12.5,
+        fontWeight: "600",
+        color: "#DC2626",
+    },
+    retryBtn: {
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 8,
+        backgroundColor: "#DC2626",
+    },
+    retryBtnText: {
+        color: "#FFFFFF",
+        fontSize: 12,
+        fontWeight: "700",
+    },
 });
+
+export function DetailTabErrorBanner({
+    message,
+    onRetry,
+}: {
+    message?: string | null;
+    onRetry: () => void;
+}) {
+    const { isDarkMode, theme } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === "#0F172A" || theme.background === "#121212";
+    if (!message) return null;
+    return (
+        <View style={[styles.errorBanner, isDark && styles.errorBannerDark]}>
+            <Ionicons name="alert-circle-outline" size={18} color={isDark ? "#FCA5A5" : "#DC2626"} />
+            <Text style={[styles.errorBannerText, isDark && { color: "#FCA5A5" }]} numberOfLines={2}>
+                {message}
+            </Text>
+            <TouchableOpacity onPress={onRetry} style={styles.retryBtn} accessibilityRole="button" accessibilityLabel="Retry section load">
+                <Text style={styles.retryBtnText}>Retry</Text>
+            </TouchableOpacity>
+        </View>
+    );
+}
+
+export function LazyDetailTab({
+    active,
+    width,
+    style,
+    error,
+    onRetry,
+    children,
+}: {
+    active: boolean;
+    width: number;
+    style?: ViewStyle;
+    error?: string | null;
+    onRetry?: () => void;
+    children: React.ReactNode;
+}) {
+    return (
+        <View style={[style, { width }]}>
+            {active ? (
+                <>
+                    {error && onRetry ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={error} onRetry={onRetry} />
+                        </View>
+                    ) : null}
+                    {children}
+                </>
+            ) : null}
+        </View>
+    );
+}

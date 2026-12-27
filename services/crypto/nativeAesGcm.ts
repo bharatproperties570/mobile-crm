@@ -133,9 +133,41 @@ export function decodeBase64Strict(encoded: unknown, fieldName = 'base64'): Uint
   return out;
 }
 
+const sharedTextEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const sharedTextDecoder = (() => {
+  try {
+    return typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: true }) : null;
+  } catch {
+    return null;
+  }
+})();
+
+function isBrowserWebCryptoAvailable(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    typeof globalThis?.crypto?.subtle !== 'undefined'
+  );
+}
+
 export function encodeUtf8Strict(input: string): Uint8Array {
   if (typeof input !== 'string') {
     throw new EncryptedCacheCryptoError('MALFORMED_ENVELOPE', 'Plaintext must be a UTF-8 string');
+  }
+  if (sharedTextEncoder) {
+    for (let i = 0; i < input.length; i += 1) {
+      const code = input.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) {
+          throw new EncryptedCacheCryptoError('MALFORMED_ENVELOPE', 'Invalid surrogate pair in UTF-8 input');
+        }
+        i += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        throw new EncryptedCacheCryptoError('MALFORMED_ENVELOPE', 'Unexpected low surrogate in UTF-8 input');
+      }
+    }
+    return sharedTextEncoder.encode(input);
   }
   const bytes: number[] = [];
   for (let i = 0; i < input.length; i += 1) {
@@ -172,6 +204,13 @@ export function encodeUtf8Strict(input: string): Uint8Array {
 export function decodeUtf8Strict(bytes: Uint8Array): string {
   if (!(bytes instanceof Uint8Array)) {
     throw new EncryptedCacheCryptoError('MALFORMED_ENVELOPE', 'Expected Uint8Array for UTF-8 decoding');
+  }
+  if (sharedTextDecoder) {
+    try {
+      return sharedTextDecoder.decode(bytes);
+    } catch {
+      throw new EncryptedCacheCryptoError('MALFORMED_ENVELOPE', 'Invalid UTF-8 byte sequence');
+    }
   }
   let out = '';
   let i = 0;
@@ -372,6 +411,18 @@ export async function encryptAes256GcmRaw(params: {
 
   const native = getNativeCrmCryptoModule();
   if (!native || typeof native.encryptAes256Gcm !== 'function') {
+    if (isBrowserWebCryptoAvailable()) {
+      const subtle = globalThis.crypto.subtle;
+      const cryptoKey = await subtle.importKey('raw', params.keyBytes as any, { name: 'AES-GCM' }, false, ['encrypt']);
+      const algo: AesGcmParams = { name: 'AES-GCM', iv: params.ivBytes as any, tagLength: 128 };
+      if (params.aadBytes && params.aadBytes.length > 0) algo.additionalData = params.aadBytes as any;
+      const sealedBuf = new Uint8Array(await subtle.encrypt(algo, cryptoKey, params.plaintextBytes as any));
+      const ctEnd = sealedBuf.length - AES_GCM_TAG_BYTES;
+      return {
+        ciphertextBase64: encodeBase64(sealedBuf.subarray(0, ctEnd)),
+        tagBase64: encodeBase64(sealedBuf.subarray(ctEnd)),
+      };
+    }
     throw new EncryptedCacheCryptoError(
       'CRYPTO_UNAVAILABLE',
       'Native CrmCrypto AES-256-GCM module is unavailable in this binary'
@@ -426,6 +477,25 @@ export async function decryptAes256GcmRaw(params: {
 
   const native = getNativeCrmCryptoModule();
   if (!native || typeof native.decryptAes256Gcm !== 'function') {
+    if (isBrowserWebCryptoAvailable()) {
+      try {
+        const subtle = globalThis.crypto.subtle;
+        const cryptoKey = await subtle.importKey('raw', params.keyBytes as any, { name: 'AES-GCM' }, false, ['decrypt']);
+        const combined = new Uint8Array(ctBytes.length + tagBytes.length);
+        combined.set(ctBytes, 0);
+        combined.set(tagBytes, ctBytes.length);
+        const algo: AesGcmParams = { name: 'AES-GCM', iv: ivBytes as any, tagLength: 128 };
+        if (params.aadBytes && params.aadBytes.length > 0) algo.additionalData = params.aadBytes as any;
+        const plainBuf = new Uint8Array(await subtle.decrypt(algo, cryptoKey, combined));
+        if (plainBuf.length > MAX_ENCRYPTED_CACHE_PLAINTEXT_BYTES) {
+          throw new EncryptedCacheCryptoError('PAYLOAD_TOO_LARGE', 'Decrypted plaintext exceeds maximum size');
+        }
+        return plainBuf;
+      } catch (err: any) {
+        if (err instanceof EncryptedCacheCryptoError) throw err;
+        throw new EncryptedCacheCryptoError('AUTH_TAG_FAILED', err?.message || 'WebCrypto AES-256-GCM authentication verification failed');
+      }
+    }
     throw new EncryptedCacheCryptoError(
       'CRYPTO_UNAVAILABLE',
       'Native CrmCrypto AES-256-GCM module is unavailable in this binary'

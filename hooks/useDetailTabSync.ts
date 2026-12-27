@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { NativeScrollEvent, NativeSyntheticEvent, ScrollView } from "react-native";
+import { InteractionManager, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView } from "react-native";
 
 export interface UseDetailTabSyncOptions {
     tabCount: number;
@@ -22,11 +22,35 @@ export function useDetailTabSync({
     initialTab = 0,
 }: UseDetailTabSyncOptions) {
     const [activeTab, setActiveTab] = useState(initialTab);
+    const [visitedTabs, setVisitedTabs] = useState<Record<number, boolean>>(() => ({ [initialTab]: true }));
+    const [backgroundHydrated, setBackgroundHydrated] = useState(false);
     const tabScrollViewRef = useRef<ScrollView>(null);
     const contentScrollViewRef = useRef<ScrollView>(null);
 
     const programmaticTargetRef = useRef<number | null>(null);
     const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const markTabVisited = useCallback((idx: number) => {
+        setVisitedTabs((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        const scheduleHydration = () => {
+            if (!cancelled) setBackgroundHydrated(true);
+        };
+        if (typeof InteractionManager?.runAfterInteractions === "function") {
+            const handle = InteractionManager.runAfterInteractions(scheduleHydration);
+            return () => {
+                cancelled = true;
+                handle?.cancel?.();
+            };
+        }
+        Promise.resolve().then(scheduleHydration);
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     const clearProgrammaticLock = useCallback(() => {
         programmaticTargetRef.current = null;
@@ -45,6 +69,7 @@ export function useDetailTabSync({
     const jumpToTab = useCallback(
         (index: number, animated = true) => {
             if (index < 0 || index >= tabCount) return;
+            markTabVisited(index);
             setActiveTab(index);
 
             if (pageWidth <= 0) return;
@@ -65,7 +90,7 @@ export function useDetailTabSync({
                 animated,
             });
         },
-        [tabCount, pageWidth, clearProgrammaticLock]
+        [tabCount, pageWidth, clearProgrammaticLock, markTabVisited]
     );
 
     const onTabPress = useCallback(
@@ -87,15 +112,17 @@ export function useDetailTabSync({
                 if (forceFinalize || distanceToTarget <= 2) {
                     clearProgrammaticLock();
                     if (!forceFinalize) {
+                        markTabVisited(target);
                         setActiveTab((prev) => (prev !== target ? target : prev));
                     }
                 }
                 return;
             }
 
+            markTabVisited(clampedIndex);
             setActiveTab((prev) => (prev !== clampedIndex ? clampedIndex : prev));
         },
-        [pageWidth, tabCount, clearProgrammaticLock]
+        [pageWidth, tabCount, clearProgrammaticLock, markTabVisited]
     );
 
     const onScrollBeginDrag = useCallback(() => {
@@ -122,6 +149,11 @@ export function useDetailTabSync({
         [syncFromOffset]
     );
 
+    const shouldRenderTab = useCallback(
+        (index: number) => activeTab === index || Boolean(visitedTabs[index]) || backgroundHydrated,
+        [activeTab, visitedTabs, backgroundHydrated]
+    );
+
     return {
         activeTab,
         setActiveTab,
@@ -130,6 +162,7 @@ export function useDetailTabSync({
         onTabPress,
         jumpToTab,
         onScroll,
+        shouldRenderTab,
         scrollProps: {
             onScrollBeginDrag,
             onScroll,

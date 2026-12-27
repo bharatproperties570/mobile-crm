@@ -89,6 +89,24 @@ export const PILOT_LOOKUP_CACHE_SPECS = {
     ttlMs: DEFAULT_ENCRYPTED_CACHE_TTL_MS,
     validate: isNonNullObject,
   } satisfies PilotCacheKeySpec<Record<string, any>>,
+  users: {
+    logicalKey: 'pilot.directory.users.v1',
+    legacyKey: '@cache_users',
+    ttlMs: DEFAULT_ENCRYPTED_CACHE_TTL_MS,
+    validate: isLookupArray,
+  } satisfies PilotCacheKeySpec<any[]>,
+  teams: {
+    logicalKey: 'pilot.directory.teams.v1',
+    legacyKey: '@cache_teams',
+    ttlMs: DEFAULT_ENCRYPTED_CACHE_TTL_MS,
+    validate: isLookupArray,
+  } satisfies PilotCacheKeySpec<any[]>,
+  projects: {
+    logicalKey: 'pilot.directory.projects.v1',
+    legacyKey: '@cache_projects',
+    ttlMs: DEFAULT_ENCRYPTED_CACHE_TTL_MS,
+    validate: isLookupArray,
+  } satisfies PilotCacheKeySpec<any[]>,
 } as const;
 
 interface ObservedSessionSnapshot {

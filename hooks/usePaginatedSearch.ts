@@ -199,6 +199,8 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
 
     const requestIdRef = useRef<number>(0);
     const abortControllerRef = useRef<AbortController | null>(null);
+    const itemsRef = useRef<T[]>([]);
+    itemsRef.current = items;
     const cacheHydratedRef = useRef<boolean>(false);
     const latestRef = useRef({
         fetcher,
@@ -364,16 +366,15 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
                 setPage(targetPage);
                 setTotal(totalCount);
 
-                let computedHasMore = nextRows.length >= lim;
-                setItems((prev) => {
-                    const updated = mode === "append" ? [...prev, ...nextRows] : nextRows;
-                    computedHasMore =
-                        totalCount > 0 && totalCount >= updated.length && nextRows.length >= lim
-                            ? updated.length < totalCount
-                            : nextRows.length >= lim;
-                    setHasMore(computedHasMore);
-                    return updated;
-                });
+                const updated = mode === "append" ? [...itemsRef.current, ...nextRows] : nextRows;
+                const computedHasMore =
+                    totalCount > 0 && totalCount >= updated.length && nextRows.length >= lim
+                        ? updated.length < totalCount
+                        : nextRows.length >= lim;
+
+                itemsRef.current = updated;
+                setItems(updated);
+                setHasMore(computedHasMore);
 
                 if (targetPage === 1 && swrKey) {
                     setSwrEntry(swrKey, {

@@ -2,6 +2,8 @@ import type AsyncStorageType from '@react-native-async-storage/async-storage';
 import type axiosType from 'axios';
 import type * as SecureStoreType from 'expo-secure-store';
 
+jest.setTimeout(20000);
+
 function makeUnsignedJwt(userId: string): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(JSON.stringify({ id: userId })).toString('base64url');

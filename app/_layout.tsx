@@ -12,7 +12,7 @@ import { APP_MAX_WIDTH, useResponsiveLayout } from "../utils/responsive";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
-import { AuthProvider } from "../context/AuthContext";
+import { AuthProvider, useAuth } from "../context/AuthContext";
 import { UserProvider } from "../context/UserContext";
 import { ProjectProvider } from "../context/ProjectContext";
 import { ThemeProvider } from "../context/ThemeContext";
@@ -22,7 +22,7 @@ import { CallTrackingProvider } from "../context/CallTrackingContext";
 import { NotificationProvider } from "../context/NotificationContext";
 import * as SplashScreen from "expo-splash-screen";
 import { useCallMonitor } from "../utils/CallMonitor";
-import { useOfflineSync } from "../hooks/useOfflineSync";
+import { OfflineSyncProvider } from "../hooks/useOfflineSync";
 import { reportError } from "../services/observability.service";
 import { useFonts } from "expo-font";
 import { Ionicons } from "@expo/vector-icons";
@@ -70,9 +70,22 @@ class ErrorBoundary extends React.Component<
     }
 }
 
-function NavigatorContent() {
+function NavigatorContent({ fontsReady }: { fontsReady: boolean }) {
     useCallMonitor();
-    useOfflineSync();
+    const { loading: authLoading } = useAuth();
+    const [authTimeoutReached, setAuthTimeoutReached] = React.useState(false);
+
+    React.useEffect(() => {
+        const timer = setTimeout(() => setAuthTimeoutReached(true), 3000);
+        return () => clearTimeout(timer);
+    }, []);
+
+    React.useEffect(() => {
+        if (fontsReady && (!authLoading || authTimeoutReached)) {
+            SplashScreen.hideAsync().catch(() => {});
+        }
+    }, [fontsReady, authLoading, authTimeoutReached]);
+
     return (
         <Stack
             screenOptions={{
@@ -89,25 +102,27 @@ function NavigatorContent() {
     );
 }
 
-function RootContent() {
+function RootContent({ fontsReady }: { fontsReady: boolean }) {
     return (
         <AuthProvider>
-            <NotificationProvider>
-                <UserProvider>
-                    <ProjectProvider>
-                        <ThemeProvider>
-                            <LookupProvider>
-                                <DepartmentProvider>
-                                    <CallTrackingProvider>
-                                        <NavigatorContent />
-                                        <BiometricLockGate />
-                                    </CallTrackingProvider>
-                                </DepartmentProvider>
-                            </LookupProvider>
-                        </ThemeProvider>
-                    </ProjectProvider>
-                </UserProvider>
-            </NotificationProvider>
+            <OfflineSyncProvider>
+                <NotificationProvider>
+                    <UserProvider>
+                        <ProjectProvider>
+                            <ThemeProvider>
+                                <LookupProvider>
+                                    <DepartmentProvider>
+                                        <CallTrackingProvider>
+                                            <NavigatorContent fontsReady={fontsReady} />
+                                            <BiometricLockGate />
+                                        </CallTrackingProvider>
+                                    </DepartmentProvider>
+                                </LookupProvider>
+                            </ThemeProvider>
+                        </ProjectProvider>
+                    </UserProvider>
+                </NotificationProvider>
+            </OfflineSyncProvider>
         </AuthProvider>
     );
 }
@@ -144,15 +159,7 @@ export default function RootLayout() {
         }
     }, [fontError]);
 
-    const readyToHide = fontsLoaded || fontError || splashTimedOut;
-
-    // Force hide splash screen via React side-effect as soon as readyToHide is true
-    React.useEffect(() => {
-        if (readyToHide) {
-            console.log("[RootLayout] Hiding native splash screen...");
-            SplashScreen.hideAsync().catch(() => {});
-        }
-    }, [readyToHide]);
+    const readyToHide = Boolean(fontsLoaded || fontError || splashTimedOut);
 
     const { isWideViewport } = useResponsiveLayout();
 
@@ -168,7 +175,7 @@ export default function RootLayout() {
                 <ErrorBoundary>
                     <SafeAreaProvider style={styles.flex}>
                         <GestureHandlerRootView style={styles.flex}>
-                            <RootContent />
+                            <RootContent fontsReady={readyToHide} />
                         </GestureHandlerRootView>
                     </SafeAreaProvider>
                 </ErrorBoundary>

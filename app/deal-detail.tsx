@@ -67,6 +67,8 @@ import {
     DetailEmptyBox,
     DetailInfoRow,
     DetailSectionHeader,
+    DetailTabErrorBanner,
+    LazyDetailTab,
 } from "@/components/detail/DetailPrimitives";
 import {
     filterPreviousOwnerHistory,
@@ -307,8 +309,10 @@ export default function DealDetailScreen() {
         tabScrollViewRef,
         contentScrollViewRef,
         onTabPress,
+        shouldRenderTab,
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
     const [isActionModalVisible, setIsActionModalVisible] = useState(false);
     const [dealHealth, setDealHealth] = useState<{ score: number; label: string; color: string } | null>(
         () => initialCached?.dealHealth || null
@@ -469,22 +473,27 @@ export default function DealDetailScreen() {
                 }
 
                 // Phase 1 (Critical Path): Hydrate core deal immediately so screen never blocks on secondary tabs
+                const nextErrors: Record<string, string | null> = {};
                 const secondaryPromise = Promise.all([
                     getUnifiedTimeline("deal", id as string).catch((e) => {
+                        nextErrors.activities = e?.message || "Failed to load deal activities";
                         console.warn("Timeline Fetch Error:", e);
                         return null;
                     }),
                     getMatchingLeads(id as string).catch((e) => {
+                        nextErrors.match = e?.message || "Failed to load matching buyer leads";
                         console.warn("Match Fetch Error:", e);
                         return null;
                     }),
                     getDealHealth(id as string).catch((e) => {
+                        nextErrors.analysis = e?.message || "Failed to load deal health score";
                         console.warn("Health Fetch Error:", e);
                         return null;
                     }),
                     api
                         .post("/valuation/calculate", { dealId: id, buyerGender: "male" })
                         .catch((e) => {
+                            nextErrors.financial = e?.message || "Failed to compute valuation";
                             console.warn("Valuation Error:", e);
                             return null;
                         }),
@@ -509,6 +518,7 @@ export default function DealDetailScreen() {
                 }
 
                 const [timelineRes, matchRes, healthRes, valuationRes, historyRes] = await secondaryPromise;
+                setTabErrors(nextErrors);
 
                 const currentActivities = Array.isArray(timelineRes?.data)
                     ? timelineRes.data
@@ -828,6 +838,11 @@ export default function DealDetailScreen() {
             >
                 {/* 0. Activities */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
+                        </View>
+                    ) : null}
                     <ActivityTimelineTab
                         activities={activities}
                         onCompleteActivity={handleCompleteActivity}
@@ -836,7 +851,7 @@ export default function DealDetailScreen() {
                 </View>
 
                 {/* 1. Details */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -906,10 +921,10 @@ export default function DealDetailScreen() {
                             onEdit={() => router.push(`/add-builtup-details?id=${id}&type=Deal`)}
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 2. Analysis */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent} error={tabErrors.analysis} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         {/* Navy Insight Card matching Lead Intelligence UI */}
                         <View style={styles.navyInsightBanner}>
@@ -957,10 +972,10 @@ export default function DealDetailScreen() {
                             />
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 3. Financial */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.financial} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DealPriceJourneyCard dealId={id as string} deal={deal} />
 
@@ -1189,10 +1204,10 @@ export default function DealDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 4. Marketing & Broadcast */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         {/* Promote Studio Card (6 Social Platforms + 11 Portals) */}
                         <DetailCard>
@@ -1542,10 +1557,10 @@ export default function DealDetailScreen() {
 
                         <LiveBroadcastBoard dealId={String(id || "")} />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 5. Location */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <LocationIntelligenceSection
                             item={deal}
@@ -1557,10 +1572,10 @@ export default function DealDetailScreen() {
                             }
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 6. Authority */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <AuthorityVerificationSection
                             inventory={
@@ -1585,10 +1600,10 @@ export default function DealDetailScreen() {
                             }
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 6. Match (Unified Match Center) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(7)} width={appWidth} style={styles.tabContent} error={tabErrors.match} onRetry={() => fetchData(true)}>
                     <UnifiedMatchCenter
                         mode="deal"
                         entityId={String(id || "")}
@@ -1600,10 +1615,10 @@ export default function DealDetailScreen() {
                         onRefreshMatches={refreshMatches}
                         onPostDispatch={() => refreshMatches()}
                     />
-                </View>
+                </LazyDetailTab>
 
                 {/* 7. Owner */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(8)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             {(() => {
@@ -1681,10 +1696,10 @@ export default function DealDetailScreen() {
                             })()}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 8. History */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(9)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             {(() => {
@@ -1729,10 +1744,10 @@ export default function DealDetailScreen() {
                             })()}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 9. Resources (Documents) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(10)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -1845,7 +1860,7 @@ export default function DealDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
             </ScrollView>
 
             {/* Lead-Style Floating "+" Action Button */}

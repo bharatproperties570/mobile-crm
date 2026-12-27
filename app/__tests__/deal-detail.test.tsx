@@ -464,7 +464,7 @@ describe('DealDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     expect(queryByText('Promote')).toBeNull();
     expect(getByText('Share')).toBeTruthy();
     expect(getAllByText('Match')).toHaveLength(1);
-    expect(getByText('Matched Leads')).toBeTruthy();
+    await waitFor(() => expect(getByText('Matched Leads')).toBeTruthy(), { timeout: 4000 });
     expect(queryByText('Negotiation · Sell')).toBeNull();
     expect(queryByText(/Block Sector C/)).toBeNull();
     expect(getByText(/Skyline Enclave • Sector C/)).toBeTruthy();

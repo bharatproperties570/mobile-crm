@@ -947,7 +947,7 @@ async function writeProtectedQueueUnsafe(
       await writeProtectedValueStrict(SECURE_QUEUE_INDEX_KEY, indexSerialized, MAX_INDEX_CHUNKS, indexSnapshot);
     }
 
-    // Phase 3: Strict per-item, per-chunk, and per-index readback integrity verification
+    // Phase 3: Verify index order/count and strict readback checksums for newly written/changed records
     const verifiedIds = await readProtectedIndexStrict();
     if (verifiedIds.length !== preparedEntries.length) {
       throw new Error('SecureStore index readback count mismatch');
@@ -957,6 +957,7 @@ async function writeProtectedQueueUnsafe(
       if (verifiedIds[i] !== expected.safeId) {
         throw new Error(`SecureStore index order mismatch at position ${i}`);
       }
+      if (!expected.changed) continue;
       const key = `${SECURE_MUTATION_KEY_PREFIX}${expected.safeId}`;
       const reconstructed = await readProtectedValueStrict(key);
       if (

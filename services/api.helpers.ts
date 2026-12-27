@@ -108,7 +108,7 @@ export interface SafeApiResponse<T> {
  */
 export async function safeApiCall<T>(fn: () => Promise<any>): Promise<SafeApiResponse<T>> {
     try {
-        const res = await withRetry(fn);
+        const res = await fn();
         return {
             data: extractList(res),
             total: extractTotal(res),
@@ -160,7 +160,7 @@ export interface SafeApiSingleResponse<T> {
  */
 export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<SafeApiSingleResponse<T>> {
     try {
-        const res = await withRetry(fn);
+        const res = await fn();
         
         // Handle both raw Axios responses ({ status, data }) and unwrapped service payloads ({ success, data })
         const body =

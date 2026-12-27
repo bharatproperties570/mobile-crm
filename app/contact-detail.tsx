@@ -39,6 +39,7 @@ import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import { useAppWidth } from "@/utils/responsive";
 import { usePermissions } from "@/hooks/usePermissions";
 import { SyncEvents } from "@/utils/sync-events";
+import { DetailTabErrorBanner, LazyDetailTab } from "@/components/detail/DetailPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_contact_detail_";
@@ -149,8 +150,10 @@ export default function ContactDetailScreen() {
         tabScrollViewRef,
         contentScrollViewRef,
         onTabPress,
+        shouldRenderTab,
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
     const lastFetchRef = useRef<number>(0);
 
     const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
@@ -180,14 +183,16 @@ export default function ContactDetailScreen() {
                     }
                 }
 
-                const safeFetch = async (promise: Promise<any>, fallback: any, name: string) => {
+                const nextErrors: Record<string, string | null> = {};
+                const safeFetch = async (promise: Promise<any>, fallback: any, key: string) => {
                     try {
                         const res = await promise;
                         if (res?.records) return res.records;
                         if (res?.data) return res.data;
                         return res || fallback;
                     } catch (err: any) {
-                        console.warn(`[ContactDetail] Fetch failed for ${name}:`, err.message, err.response?.status);
+                        nextErrors[key] = err?.message || `Failed to load ${key}`;
+                        console.warn(`[ContactDetail] Fetch failed for ${key}:`, err.message, err.response?.status);
                         return fallback;
                     }
                 };
@@ -196,13 +201,14 @@ export default function ContactDetailScreen() {
                 const timelinePromise = getUnifiedTimeline("contact", id as string)
                     .then((res) => (Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []))
                     .catch((e) => {
+                        nextErrors.activities = e?.message || "Failed to load activities";
                         console.error("Timeline fetch failed:", e.message);
                         return [];
                     });
                 const secondaryAssetsPromise = Promise.all([
-                    safeFetch(getInventoryByContact(id as string), [], "Inventory"),
-                    safeFetch(getInventoryHistoryByContact(id as string), [], "History"),
-                    safeFetch(getDeals({ contactId: id as string }), [], "Deals"),
+                    safeFetch(getInventoryByContact(id as string), [], "inventory"),
+                    safeFetch(getInventoryHistoryByContact(id as string), [], "history"),
+                    safeFetch(getDeals({ contactId: id as string }), [], "deals"),
                 ]);
                 if (hasRentalCapability("view") && typeof getContactRentalSummary === "function") {
                     getContactRentalSummary(id as string)
@@ -235,6 +241,7 @@ export default function ContactDetailScreen() {
                 setOwnedInventory(currentInventory);
                 setHistoryInventory(currentHistory);
                 setDeals(currentDeals);
+                setTabErrors(nextErrors);
                 lastFetchRef.current = Date.now();
 
                 if (currentContact || contact) {
@@ -474,6 +481,11 @@ export default function ContactDetailScreen() {
             >
                 {/* 0. Activities */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
+                        </View>
+                    ) : null}
                     <ActivityTimelineTab
                         activities={activities}
                         profileNotes={profileNotes}
@@ -483,7 +495,7 @@ export default function ContactDetailScreen() {
                 </View>
 
                 {/* 1. Details */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <ContactLeadDetailsTab
                             record={contact}
@@ -495,10 +507,10 @@ export default function ContactDetailScreen() {
                             rentalSummary={rentalSummary}
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 2. Deals */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent} error={tabErrors.deals} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <View style={styles.sectionHeader}>
@@ -556,10 +568,10 @@ export default function ContactDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 6. Inventory */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.inventory} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <Text style={[styles.cardTitle, { color: theme.text }]}>Owned / Associated Units</Text>
@@ -608,10 +620,10 @@ export default function ContactDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 7. History */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent} error={tabErrors.history} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <Text style={[styles.cardTitle, { color: theme.text }]}>Previous Ownership History</Text>
@@ -673,10 +685,10 @@ export default function ContactDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 5. Docs (Preserving Phase 11 lifecycle rules + contact & owned-inventory legacy docs) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <View style={styles.sectionHeader}>
@@ -789,7 +801,7 @@ export default function ContactDetailScreen() {
                             })()}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
             </ScrollView>
 
             {/* Screenshot-Style Floating "+" Action Button */}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { useAuth } from '../context/AuthContext';
@@ -26,7 +26,9 @@ export interface OfflineSyncState {
   clearConflicts: () => Promise<void>;
 }
 
-export function useOfflineSync(): OfflineSyncState {
+const OfflineSyncContext = createContext<OfflineSyncState | null>(null);
+
+function useOfflineSyncEngine(): OfflineSyncState {
   const { isAuthenticated } = useAuth();
   const [isConnected, setIsConnected] = useState<boolean | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
@@ -132,4 +134,16 @@ export function useOfflineSync(): OfflineSyncState {
     refreshQueueStats,
     clearConflicts,
   };
+}
+
+export function OfflineSyncProvider({ children }: { children: React.ReactNode }) {
+  const value = useOfflineSyncEngine();
+  return React.createElement(OfflineSyncContext.Provider, { value }, children);
+}
+
+export function useOfflineSync(): OfflineSyncState {
+  const shared = useContext(OfflineSyncContext);
+  if (shared) return shared;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  return useOfflineSyncEngine();
 }

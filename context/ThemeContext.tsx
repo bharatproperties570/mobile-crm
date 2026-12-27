@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { AppState, useColorScheme } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { storage } from "@/services/storage";
 import { buildCustomPaletteDefinition, normalizeHexColor } from "@/utils/themeColor";
 
@@ -456,12 +457,22 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         };
     }, [dayAutoThemeEnabled]);
 
+    const readThemePref = async (key: string): Promise<string | null> => {
+        const fastVal = await AsyncStorage.getItem(key).catch(() => null);
+        if (fastVal !== null) return fastVal;
+        const legacyVal = await storage.getItem(key).catch(() => null);
+        if (legacyVal !== null) {
+            AsyncStorage.setItem(key, legacyVal).catch(() => {});
+        }
+        return legacyVal;
+    };
+
     const loadTheme = async () => {
         const [savedMode, savedPalette, savedDayAuto, savedCustomColor] = await Promise.all([
-            storage.getItem('isDarkMode').catch(() => null),
-            storage.getItem(THEME_PALETTE_STORAGE_KEY).catch(() => null),
-            storage.getItem(THEME_DAY_AUTO_STORAGE_KEY).catch(() => null),
-            storage.getItem(THEME_CUSTOM_COLOR_STORAGE_KEY).catch(() => null),
+            readThemePref('isDarkMode'),
+            readThemePref(THEME_PALETTE_STORAGE_KEY),
+            readThemePref(THEME_DAY_AUTO_STORAGE_KEY),
+            readThemePref(THEME_CUSTOM_COLOR_STORAGE_KEY),
         ]);
         if (savedMode !== null) {
             setIsDarkMode(savedMode === 'true');
@@ -482,7 +493,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const toggleTheme = useCallback(async () => {
         const newValue = !isDarkMode;
         setIsDarkMode(newValue);
-        await storage.setItem('isDarkMode', String(newValue));
+        await AsyncStorage.setItem('isDarkMode', String(newValue)).catch(() => {});
     }, [isDarkMode]);
 
     const setPalette = useCallback(async (id: ThemePaletteId) => {
@@ -491,8 +502,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setManualPaletteId(normalized);
         setDayAutoThemeState(false);
         await Promise.all([
-            storage.setItem(THEME_PALETTE_STORAGE_KEY, normalized),
-            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+            AsyncStorage.setItem(THEME_PALETTE_STORAGE_KEY, normalized).catch(() => {}),
+            AsyncStorage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false').catch(() => {}),
         ]);
     }, []);
 
@@ -503,9 +514,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setManualPaletteId('custom');
         setDayAutoThemeState(false);
         await Promise.all([
-            storage.setItem(THEME_CUSTOM_COLOR_STORAGE_KEY, cleanHex),
-            storage.setItem(THEME_PALETTE_STORAGE_KEY, 'custom'),
-            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+            AsyncStorage.setItem(THEME_CUSTOM_COLOR_STORAGE_KEY, cleanHex).catch(() => {}),
+            AsyncStorage.setItem(THEME_PALETTE_STORAGE_KEY, 'custom').catch(() => {}),
+            AsyncStorage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false').catch(() => {}),
         ]);
     }, []);
 
@@ -513,8 +524,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setManualPaletteId(DEFAULT_THEME_PALETTE_ID);
         setDayAutoThemeState(false);
         await Promise.all([
-            storage.setItem(THEME_PALETTE_STORAGE_KEY, DEFAULT_THEME_PALETTE_ID),
-            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
+            AsyncStorage.setItem(THEME_PALETTE_STORAGE_KEY, DEFAULT_THEME_PALETTE_ID).catch(() => {}),
+            AsyncStorage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false').catch(() => {}),
         ]);
     }, []);
 
@@ -522,14 +533,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setDayAutoThemeState(enabled);
         if (enabled) {
             setCurrentDayIndex(new Date().getDay());
-            await storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'true');
+            await AsyncStorage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'true').catch(() => {});
             return;
         }
         // Turning 7-day auto theme OFF cleanly restores the default theme color
         setManualPaletteId(DEFAULT_THEME_PALETTE_ID);
         await Promise.all([
-            storage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false'),
-            storage.setItem(THEME_PALETTE_STORAGE_KEY, DEFAULT_THEME_PALETTE_ID),
+            AsyncStorage.setItem(THEME_DAY_AUTO_STORAGE_KEY, 'false').catch(() => {}),
+            AsyncStorage.setItem(THEME_PALETTE_STORAGE_KEY, DEFAULT_THEME_PALETTE_ID).catch(() => {}),
         ]);
     }, []);
 

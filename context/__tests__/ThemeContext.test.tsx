@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text, TouchableOpacity } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
     DAY_THEME_SCHEDULE,
     DEFAULT_THEME_PALETTE_ID,
@@ -57,8 +58,9 @@ function Probe() {
 }
 
 describe('ThemeContext — Default + 7 Day Colors & Auto-Day Schedule', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         for (const k of Object.keys(mockStore)) delete mockStore[k];
+        await AsyncStorage.clear();
         jest.clearAllMocks();
     });
 
@@ -109,21 +111,21 @@ describe('ThemeContext — Default + 7 Day Colors & Auto-Day Schedule', () => {
             fireEvent.press(getByTestId('enable-auto'));
         });
 
-        await waitFor(() => {
+        await waitFor(async () => {
             expect(getByTestId('auto-flag').props.children).toBe('true');
             expect(getByTestId('effective-id').props.children).toBe(expectedTodayPalette);
             expect(getByTestId('manual-id').props.children).toBe('default');
-            expect(mockStore.themeDayAutoEnabled).toBe('true');
+            expect(await AsyncStorage.getItem('themeDayAutoEnabled')).toBe('true');
         });
 
         await act(async () => {
             fireEvent.press(getByTestId('disable-auto'));
         });
 
-        await waitFor(() => {
+        await waitFor(async () => {
             expect(getByTestId('auto-flag').props.children).toBe('false');
             expect(getByTestId('effective-id').props.children).toBe('default');
-            expect(mockStore.themeDayAutoEnabled).toBe('false');
+            expect(await AsyncStorage.getItem('themeDayAutoEnabled')).toBe('false');
         });
 
         await act(async () => {
@@ -133,11 +135,11 @@ describe('ThemeContext — Default + 7 Day Colors & Auto-Day Schedule', () => {
             fireEvent.press(getByTestId('pick-violet'));
         });
 
-        await waitFor(() => {
+        await waitFor(async () => {
             expect(getByTestId('auto-flag').props.children).toBe('false');
             expect(getByTestId('effective-id').props.children).toBe('violet');
             expect(getByTestId('manual-id').props.children).toBe('violet');
-            expect(mockStore.themePaletteId).toBe('violet');
+            expect(await AsyncStorage.getItem('themePaletteId')).toBe('violet');
         });
     });
 
@@ -157,12 +159,12 @@ describe('ThemeContext — Default + 7 Day Colors & Auto-Day Schedule', () => {
             fireEvent.press(getByTestId('pick-custom'));
         });
 
-        await waitFor(() => {
+        await waitFor(async () => {
             expect(getByTestId('effective-id').props.children).toBe('custom');
             expect(getByTestId('custom-color').props.children).toBe('#E11D48');
             expect(getByTestId('primary-hex').props.children).toBe('#E11D48');
-            expect(mockStore.themeCustomColor).toBe('#E11D48');
-            expect(mockStore.themePaletteId).toBe('custom');
+            expect(await AsyncStorage.getItem('themeCustomColor')).toBe('#E11D48');
+            expect(await AsyncStorage.getItem('themePaletteId')).toBe('custom');
         });
 
         await act(async () => {
@@ -179,12 +181,12 @@ describe('ThemeContext — Default + 7 Day Colors & Auto-Day Schedule', () => {
             fireEvent.press(getByTestId('disable-auto'));
         });
 
-        await waitFor(() => {
+        await waitFor(async () => {
             expect(getByTestId('auto-flag').props.children).toBe('false');
             expect(getByTestId('effective-id').props.children).toBe('default');
             expect(getByTestId('hero-bg').props.children).toBe('#0B1E3D');
             expect(getByTestId('primary-hex').props.children).toBe('#2563EB');
-            expect(mockStore.themePaletteId).toBe('default');
+            expect(await AsyncStorage.getItem('themePaletteId')).toBe('default');
         });
 
         await act(async () => {

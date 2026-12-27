@@ -49,6 +49,7 @@ import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
 import { ContactLeadDetailsTab } from "@/components/detail/ContactLeadDetailsTab";
 import JourneyIntel, { JourneyMilestoneDef } from "@/components/detail/JourneyIntel";
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
+import { DetailTabErrorBanner, LazyDetailTab } from "@/components/detail/DetailPrimitives";
 import { useAppWidth } from "@/utils/responsive";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -266,8 +267,10 @@ export default function LeadDetailScreen() {
         tabScrollViewRef,
         contentScrollViewRef,
         onTabPress,
+        shouldRenderTab,
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
     const [selectedStageIntel, setSelectedStageIntel] = useState<{
         id: string;
         label: string;
@@ -365,16 +368,20 @@ export default function LeadDetailScreen() {
                 }
 
                 // Phase 1 (Critical Path): Fetch lead first & render immediately; secondary tabs hydrate in parallel
+                const nextErrors: Record<string, string | null> = {};
                 const secondaryPromise = Promise.all([
                     getUnifiedTimeline("Lead", id as string).catch((e) => {
+                        nextErrors.activities = e?.message || "Failed to load activity timeline";
                         console.warn("Timeline Fetch Error:", e);
                         return null;
                     }),
                     getMatchingDeals(id as string).catch((e) => {
+                        nextErrors.match = e?.message || "Failed to load matching deals";
                         console.warn("Match Fetch Error:", e);
                         return null;
                     }),
                     api.get(`/stage-engine/leads/${id}/history`).catch((e) => {
+                        nextErrors.intelligence = e?.message || "Failed to load stage intelligence";
                         console.warn("History Fetch Error:", e);
                         return null;
                     }),
@@ -400,13 +407,17 @@ export default function LeadDetailScreen() {
 
                 // Start owned inventory in parallel with secondary endpoints rather than sequentially after them
                 const ownedInventoryPromise = currentLead?.contactDetails?._id
-                    ? getInventoryByContact(currentLead.contactDetails._id).catch(() => null)
+                    ? getInventoryByContact(currentLead.contactDetails._id).catch((e: any) => {
+                          nextErrors.inventory = e?.message || "Failed to load linked inventory";
+                          return null;
+                      })
                     : Promise.resolve(null);
 
                 const [[timelineRes, matchRes, historyRes, scoreRes], ownedRes] = await Promise.all([
                     secondaryPromise,
                     ownedInventoryPromise,
                 ]);
+                setTabErrors(nextErrors);
 
                 const currentActivities = Array.isArray(timelineRes?.data)
                     ? timelineRes.data
@@ -807,6 +818,11 @@ export default function LeadDetailScreen() {
             >
                 {/* 0. Activities */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
+                        </View>
+                    ) : null}
                     <ActivityTimelineTab
                         activities={activities}
                         profileNotes={profileNotes}
@@ -816,7 +832,7 @@ export default function LeadDetailScreen() {
                 </View>
 
                 {/* 1. Details */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <ContactLeadDetailsTab
                             record={lead}
@@ -826,10 +842,10 @@ export default function LeadDetailScreen() {
                             findTeam={findTeam}
                         />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 2. Requirement */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View
                             style={[
@@ -993,10 +1009,10 @@ export default function LeadDetailScreen() {
                             <InfoRow label="Funding" value={lead.funding} icon="analytics-outline" iconColor="#059669" />
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 3. Match (Unified Match Center) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.match} onRetry={() => fetchData(true)}>
                     <UnifiedMatchCenter
                         mode="lead"
                         entityId={String(id || "")}
@@ -1008,10 +1024,10 @@ export default function LeadDetailScreen() {
                         onRefreshMatches={refreshMatches}
                         onPostDispatch={() => refreshMatches()}
                     />
-                </View>
+                </LazyDetailTab>
 
                 {/* 4. Inventory */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent} error={tabErrors.inventory} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View
                             style={[
@@ -1130,10 +1146,10 @@ export default function LeadDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 5. Intelligence */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent} error={tabErrors.intelligence} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View
                             style={[
@@ -1302,10 +1318,10 @@ export default function LeadDetailScreen() {
                             </View>
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 6. Docs (Preserving Phase 11 lifecycle rules + legacy documents) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <View
                             style={[
@@ -1423,7 +1439,7 @@ export default function LeadDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
             </ScrollView>
 
             {/* Screenshot-Style Floating "+" Action Button */}

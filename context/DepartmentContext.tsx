@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { storage } from "@/services/storage";
 
 export type Department = 'Sales' | 'Inventory' | 'Post-Sales';
@@ -68,7 +69,11 @@ export function DepartmentProvider({ children }: { children: React.ReactNode }) 
     }, []);
 
     const loadDept = async () => {
-        const saved = await storage.getItem("currentDepartment");
+        let saved = await AsyncStorage.getItem("currentDepartment").catch(() => null);
+        if (!saved) {
+            saved = await storage.getItem("currentDepartment").catch(() => null);
+            if (saved) AsyncStorage.setItem("currentDepartment", saved).catch(() => {});
+        }
         if (saved && (saved === 'Sales' || saved === 'Inventory' || saved === 'Post-Sales')) {
             setCurrentDept(saved as Department);
         }
@@ -76,7 +81,7 @@ export function DepartmentProvider({ children }: { children: React.ReactNode }) 
 
     const setDepartment = async (dept: Department) => {
         setCurrentDept(dept);
-        await storage.setItem("currentDepartment", dept);
+        await AsyncStorage.setItem("currentDepartment", dept).catch(() => {});
     };
 
     return (

@@ -43,6 +43,8 @@ import {
     DetailEmptyBox,
     DetailInfoRow,
     DetailSectionHeader,
+    DetailTabErrorBanner,
+    LazyDetailTab,
 } from "@/components/detail/DetailPrimitives";
 import LiveBroadcastBoard from "@/components/marketing/LiveBroadcastBoard";
 import { useAppWidth } from "@/utils/responsive";
@@ -114,8 +116,10 @@ export default function ProjectDetailScreen() {
         tabScrollViewRef,
         contentScrollViewRef,
         onTabPress,
+        shouldRenderTab,
         scrollProps,
     } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
     const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
     const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
@@ -143,16 +147,31 @@ export default function ProjectDetailScreen() {
             }
         }
         try {
-            const actPromise =
+            const nextErrors: Record<string, string | null> = {};
+            const actPromise = (
                 typeof getProjectActivities === "function"
                     ? getProjectActivities(id as string).catch(() =>
-                          getActivities({ entityId: id as string, limit: 100 }).catch(() => null)
+                          getActivities({ entityId: id as string, limit: 100 })
                       )
-                    : getActivities({ entityId: id as string, limit: 100 }).catch(() => null);
+                    : getActivities({ entityId: id as string, limit: 100 })
+            ).catch((e: any) => {
+                nextErrors.activities = e?.message || "Failed to load project activities";
+                return null;
+            });
             const leadsPromise =
-                typeof getProjectLeads === "function" ? getProjectLeads(id as string).catch(() => null) : Promise.resolve(null);
+                typeof getProjectLeads === "function"
+                    ? getProjectLeads(id as string).catch((e: any) => {
+                          nextErrors.prospects = e?.message || "Failed to load project prospects";
+                          return null;
+                      })
+                    : Promise.resolve(null);
             const analyticsPromise =
-                typeof getProjectAnalytics === "function" ? getProjectAnalytics(id as string).catch(() => null) : Promise.resolve(null);
+                typeof getProjectAnalytics === "function"
+                    ? getProjectAnalytics(id as string).catch((e: any) => {
+                          nextErrors.analytics = e?.message || "Failed to load project analytics";
+                          return null;
+                      })
+                    : Promise.resolve(null);
 
             // Phase 1: Render project core immediately
             const projRes = await getProjectById(id as string);
@@ -176,6 +195,7 @@ export default function ProjectDetailScreen() {
             setActivities(nextActs);
             if (leadsRes) setProjectLeads(nextLeads);
             if (analyticsRes) setProjectAnalytics(nextAnalytics);
+            setTabErrors(nextErrors);
 
             if (found) {
                 writeDetailSnapshot("project", idStr, {
@@ -363,6 +383,11 @@ export default function ProjectDetailScreen() {
             >
                 {/* 0. Activities */}
                 <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
+                        </View>
+                    ) : null}
                     <ActivityTimelineTab
                         activities={activities}
                         onCompleteActivity={handleCompleteActivity}
@@ -371,7 +396,7 @@ export default function ProjectDetailScreen() {
                 </View>
 
                 {/* 1. Overview */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView
                         contentContainerStyle={styles.innerScroll}
                         showsVerticalScrollIndicator={false}
@@ -481,10 +506,10 @@ export default function ProjectDetailScreen() {
                             )}
                         </Animated.View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 2. Resources (Documents & Site Media) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -696,10 +721,10 @@ export default function ProjectDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 3. Prospects */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.prospects} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -735,10 +760,10 @@ export default function ProjectDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 4. Visual Analytics */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent} error={tabErrors.analytics} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader title="Project Absorption & Funnel" icon="bar-chart-outline" color="#8B5CF6" />
@@ -758,10 +783,10 @@ export default function ProjectDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
                 {/* 5. Marketing (Promote + Broadcast) */}
-                <View style={[styles.tabContent, { width: appWidth }]}>
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader
@@ -864,7 +889,7 @@ export default function ProjectDetailScreen() {
 
                         <LiveBroadcastBoard projectId={String(id || "")} />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
             </ScrollView>
 
             {/* Lead-Style Floating "+" Action Button */}

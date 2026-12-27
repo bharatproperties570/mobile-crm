@@ -529,7 +529,7 @@ if (__DEV__) {
 
 const api = axios.create({
   baseURL: BASE_URL,
-  timeout: 120000,
+  timeout: 20000,
   maxRedirects: !__DEV__ ? 0 : 5,
   headers: {
     "Content-Type": "application/json",
@@ -635,6 +635,19 @@ api.interceptors.request.use(
         delete headers["Content-Type"];
         delete headers["content-type"];
       }
+    }
+    const reqUrl = String(config.url || "");
+    const contentTypeHeader =
+      typeof (config.headers as any)?.get === "function"
+        ? (config.headers as any).get("Content-Type") || (config.headers as any).get("content-type")
+        : (config.headers as any)?.["Content-Type"] || (config.headers as any)?.["content-type"];
+    const isMultipartOrUpload =
+      reqUrl.includes("/upload") ||
+      /\/documents\/[^/]+\/(content|upload)/.test(reqUrl) ||
+      (typeof FormData !== "undefined" && config.data instanceof FormData) ||
+      String(contentTypeHeader || "").toLowerCase().includes("multipart/form-data");
+    if (isMultipartOrUpload && (!config.timeout || config.timeout <= 20000)) {
+      config.timeout = 120000;
     }
     if (__DEV__) {
       console.log(`[API] ${config.method?.toUpperCase()} ${sanitizeUrlPath(config.url)}`);
@@ -866,6 +879,7 @@ api.interceptors.response.use(
         const res = await axios.post(`${BASE_URL}/auth/refresh`, {
           refreshToken: savedRefreshToken
         }, {
+          timeout: 15000,
           maxRedirects: !__DEV__ ? 0 : 5,
           headers: { 
             "Content-Type": "application/json",
