@@ -803,13 +803,14 @@ export function TeamLeaderboardCard({
 
 const styles = StyleSheet.create({
     chapterWrap: {
-        marginBottom: 20,
+        width: "100%",
+        marginBottom: 16,
     },
     chapterHeader: {
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
-        marginBottom: 12,
+        marginBottom: 10,
         paddingHorizontal: 2,
     },
     chapterLeft: {
@@ -866,12 +867,15 @@ const styles = StyleSheet.create({
         alignItems: "center",
         justifyContent: "center",
     },
-    chapterBody: {},
+    chapterBody: {
+        width: "100%",
+    },
     card: {
+        width: "100%",
         borderRadius: 16,
         borderWidth: 1,
-        padding: 16,
-        marginBottom: 14,
+        padding: 15,
+        marginBottom: 12,
         shadowColor: "#0B1E3D",
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.04,
@@ -907,7 +911,8 @@ const styles = StyleSheet.create({
     metricTileLabel: { fontSize: 12.5, fontWeight: "700", marginTop: 2 },
     metricTileHint: { fontSize: 10.5, fontWeight: "600", marginTop: 2 },
     statBox: {
-        width: "48%",
+        flex: 1,
+        minWidth: "46%",
         padding: 12,
         borderRadius: 12,
         borderWidth: 1,
