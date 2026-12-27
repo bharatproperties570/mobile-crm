@@ -9,7 +9,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { useTheme } from "@/context/ThemeContext";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import api from "@/services/api";
-import { createDocument, uploadContent, deleteDocument } from "@/services/documents.service";
+import { createDocument, uploadContent, deleteDocument, listDocuments, getDownloadUrl } from "@/services/documents.service";
 import { getHierarchicalDocs } from "@/services/lookups.service";
 import {
     VIDEO_UPLOAD_UNAVAILABLE_MESSAGE,
@@ -40,9 +40,49 @@ export default function UploadMediaScreen() {
 
     const fetchInventory = async () => {
         try {
-            const body = await getInventoryById(id!);
+            const [body, docsRes] = await Promise.all([
+                getInventoryById(id!),
+                listDocuments("Inventory", id!).catch(() => ({ data: [], error: null })),
+            ]);
             const data = body.data || body;
-            setMedia(data.media || data.images || []);
+            const legacyMedia = Array.isArray(data?.media)
+                ? data.media
+                : Array.isArray(data?.images)
+                ? data.images
+                : Array.isArray(data?.inventoryImages)
+                ? data.inventoryImages.map((img: any) => ({ ...img, source: "legacy" }))
+                : [];
+
+            const rawDocs = Array.isArray(docsRes?.data)
+                ? docsRes.data
+                : Array.isArray((docsRes as any)?.data?.documents)
+                ? (docsRes as any).data.documents
+                : [];
+
+            const mediaDocs = rawDocs.filter((doc: any) => {
+                const cat = String(doc?.metadata?.documentName || doc?.metadata?.documentCategory || "").toLowerCase();
+                const mime = String(doc?.mimeType || "").toLowerCase();
+                return doc?.state !== "DELETED" && doc?.state !== "PURGED" && (cat.includes("media") || mime.startsWith("image/"));
+            });
+
+            const phase11Items = await Promise.all(
+                mediaDocs.map(async (doc: any) => {
+                    let resolvedUrl = "";
+                    if (doc.state === "ACTIVE") {
+                        const dl = await getDownloadUrl(doc.documentId).catch(() => null);
+                        resolvedUrl = dl?.data?.url || "";
+                    }
+                    return {
+                        documentId: doc.documentId,
+                        state: doc.state,
+                        title: doc?.metadata?.name || doc?.documentId,
+                        url: resolvedUrl,
+                        source: "phase11",
+                    };
+                })
+            );
+
+            setMedia([...phase11Items, ...legacyMedia]);
             setEntityName(`Unit ${data.unitNumber || data.unitNo} - ${data.projectName || "Property"}`);
         } catch (error) {
             console.error("Fetch error:", error);
@@ -222,6 +262,7 @@ export default function UploadMediaScreen() {
                 : "";
 
             if (successCount === totalCount && failedCount === 0 && rejectedVideoCount === 0) {
+                await fetchInventory();
                 Alert.alert("Success", `${successCount} file(s) uploaded successfully`, [
                     { text: "OK", onPress: () => router.back() }
                 ]);
@@ -252,17 +293,26 @@ export default function UploadMediaScreen() {
     };
 
     const removeMedia = async (index: number) => {
-        const updatedMedia = [...media];
-        updatedMedia.splice(index, 1);
+        const target = media[index];
+        const previousMedia = media;
+        const updatedMedia = media.filter((_, i) => i !== index);
         setMedia(updatedMedia);
         try {
-            await updateInventory(id!, { media: updatedMedia });
+            if (target?.documentId && target?.source === "phase11") {
+                const delRes = await deleteDocument(String(target.documentId));
+                if (delRes?.error) throw new Error(delRes.error);
+            } else {
+                const legacyRemaining = updatedMedia.filter((m) => m?.source !== "phase11");
+                await updateInventory(id!, { media: legacyRemaining });
+            }
         } catch (error: any) {
+            setMedia(previousMedia);
             console.error("Remove error:", error);
             const isLock = error?.response?.status === 503 && (error?.response?.data?.error === 'INVENTORY_WRITE_LOCK_ACTIVE' || error?.response?.data?.code === 'INVENTORY_WRITE_LOCK_ACTIVE');
-            if (isLock) {
-                Alert.alert("Maintenance Mode", error?.response?.data?.message || "Inventory maintenance in progress. Please try again later.");
-            }
+            Alert.alert(
+                isLock ? "Maintenance Mode" : "Delete Failed",
+                error?.response?.data?.message || error?.message || "Could not remove media item."
+            );
         }
     };
 
@@ -305,8 +355,17 @@ export default function UploadMediaScreen() {
                     </TouchableOpacity>
 
                     {media.map((item, index) => (
-                        <View key={index} style={styles.mediaCard}>
-                            <Image source={{ uri: item.url || item }} style={styles.image} />
+                        <View key={item.documentId || index} style={styles.mediaCard}>
+                            {item.url ? (
+                                <Image source={{ uri: item.url || item }} style={styles.image} />
+                            ) : (
+                                <View style={[styles.image, { alignItems: 'center', justifyContent: 'center', backgroundColor: isDarkMedia ? '#1E293B' : '#E2E8F0', padding: 6 }]}>
+                                    <Ionicons name="shield-checkmark-outline" size={22} color={mediaAccent} />
+                                    <Text style={{ fontSize: 9, fontWeight: '700', color: mediaAccent, textAlign: 'center', marginTop: 4 }} numberOfLines={2}>
+                                        {item.state === 'ACTIVE' ? 'Preview Unavailable' : (item.state || 'SCANNING')}
+                                    </Text>
+                                </View>
+                            )}
                             <TouchableOpacity style={styles.deleteBtn} onPress={() => removeMedia(index)}>
                                 <Ionicons name="trash" size={16} color="#fff" />
                             </TouchableOpacity>

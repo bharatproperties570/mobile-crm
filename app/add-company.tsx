@@ -78,7 +78,7 @@ export default function AddCompanyScreen() {
 
     // Lookups & System Data
     const [sources, setSources] = useState<{ label: string, value: string }[]>([]);
-    const [subSources, setSubSources] = useState<{ label: string, value: string }[]>([]);
+    const [subSources, setSubSources] = useState<{ label: string, value: string, parent?: string }[]>([]);
     const [companyTypes, setCompanyTypes] = useState<{ label: string, value: string }[]>([]);
     const [industries, setIndustries] = useState<{ label: string, value: string }[]>([]);
     const [profCategories, setProfCategories] = useState<{ label: string, value: string }[]>([]);
@@ -102,12 +102,18 @@ export default function AddCompanyScreen() {
             try {
                 const fetchLookup = async (type: string) => {
                     const res = await api.get('/lookups', { params: { lookup_type: type, limit: 1000 } });
-                    return res.data?.data?.map((l: any) => ({ label: l.lookup_value, value: l._id })) || [];
+                    return res.data?.data?.map((l: any) => ({
+                        label: l.lookup_value,
+                        value: l._id,
+                        parent: typeof l.parent_lookup_id === 'object' ? l.parent_lookup_id?._id : l.parent_lookup_id,
+                    })) || [];
                 };
 
-                const [src, subSrc, pCat, pSubCat, pDesig] = await Promise.all([
+                const [src, subSrc, cTypes, indList, pCat, pSubCat, pDesig] = await Promise.all([
                     fetchLookup('Source'),
                     fetchLookup('SubSource'),
+                    fetchLookup('CompanyType'),
+                    fetchLookup('Industry'),
                     fetchLookup('ProfessionalCategory'),
                     fetchLookup('ProfessionalSubCategory'),
                     fetchLookup('ProfessionalDesignation')
@@ -115,16 +121,11 @@ export default function AddCompanyScreen() {
 
                 setSources(src);
                 setSubSources(subSrc);
+                setCompanyTypes(cTypes);
+                setIndustries(indList);
                 setProfCategories(pCat);
                 setProfSubCategories(pSubCat);
                 setProfDesignations(pDesig);
-
-                const configRes = await api.get('/system-settings/company_master_fields');
-                if (configRes.data?.data?.value) {
-                    const val = configRes.data.data.value;
-                    if (val.companyTypes) setCompanyTypes(val.companyTypes.map((t: any) => ({ label: t.lookup_value || t.name || t, value: t._id || t.id || t })));
-                    if (val.industries) setIndustries(val.industries.map((i: any) => ({ label: i.lookup_value || i.name || i, value: i._id || i.id || i })));
-                }
 
                 const teamsRes = await api.get('/teams');
                 if (teamsRes.data?.data) {
@@ -222,10 +223,10 @@ export default function AddCompanyScreen() {
                     registeredOffice: {
                         hNo: form.hNo || undefined,
                         street: form.street || undefined,
-                        city: getValidHexId(form.city),
-                        state: getValidHexId(form.state),
+                        city: form.city.trim() || undefined,
+                        state: form.state.trim() || undefined,
                         pinCode: form.pinCode || undefined,
-                        country: form.country
+                        country: form.country || undefined
                     }
                 },
                 employees: form.employees.map(emp => emp._id || emp.id).filter(Boolean),
@@ -300,11 +301,11 @@ export default function AddCompanyScreen() {
                     <SectionHeader title="Source Details" icon="📣" subtitle="Lead acquisition tracking" />
                     <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
                         <Field label="Lead Source">
-                            <SelectButton value={form.source} options={sources} onSelect={set("source")} />
+                            <SelectButton value={form.source} options={sources} onSelect={(v) => setForm(f => ({ ...f, source: v, subSource: "" }))} />
                         </Field>
                         {form.source ? (
                             <Field label="Sub Source">
-                                <SelectButton value={form.subSource} options={subSources.filter((s: any) => !form.source || s.parent === form.source)} onSelect={set("subSource")} />
+                                <SelectButton value={form.subSource} options={subSources.filter((s) => !form.source || !s.parent || s.parent === form.source)} onSelect={set("subSource")} />
                             </Field>
                         ) : null}
                     </View>
@@ -320,7 +321,7 @@ export default function AddCompanyScreen() {
                                 {searchResults.slice(0, 5).map(c => (
                                     <TouchableOpacity key={c._id} style={[styles.searchResultItem, { borderBottomColor: theme.border }]} onPress={() => setSelectedContact(c)}>
                                         <Text style={[styles.searchResultName, { color: theme.textPrimary }]}>{c.name}</Text>
-                                        <Text style={[styles.searchResultPhone, { color: theme.textSecondary }]}>{c.mobile || c.phones?.[0]?.phoneNumber}</Text>
+                                        <Text style={[styles.searchResultPhone, { color: theme.textSecondary }]}>{c.mobile || c.phones?.[0]?.number || c.phones?.[0]?.phoneNumber}</Text>
                                     </TouchableOpacity>
                                 ))}
                             </View>
@@ -349,7 +350,7 @@ export default function AddCompanyScreen() {
                                     <View key={i} style={[styles.linkedEmployeeCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
                                         <View style={{ flex: 1 }}>
                                             <Text style={[styles.linkedEmployeeName, { color: theme.textPrimary }]}>{emp.name}</Text>
-                                            <Text style={[styles.linkedEmployeeSubtitle, { color: theme.textSecondary }]}>{emp.mobile || emp.phones?.[0]?.phoneNumber}</Text>
+                                            <Text style={[styles.linkedEmployeeSubtitle, { color: theme.textSecondary }]}>{emp.mobile || emp.phones?.[0]?.number || emp.phones?.[0]?.phoneNumber}</Text>
                                         </View>
                                         <TouchableOpacity onPress={() => setForm(f => ({ ...f, employees: f.employees.filter((_, idx) => idx !== i) }))}>
                                             <Text style={{ color: theme.error, fontWeight: 'bold' }}>Remove</Text>
@@ -388,7 +389,17 @@ export default function AddCompanyScreen() {
                         </Field>
 
                         <Field label="Owner">
-                            <SelectButton value={form.owner} options={users.filter(u => !form.teams?.length || form.teams.includes(u.team)).map(u => ({ label: u.name, value: u._id }))} onSelect={set("owner")} />
+                            <SelectButton
+                                value={form.owner}
+                                options={users
+                                    .filter(u => {
+                                        if (!form.teams?.length) return true;
+                                        const uTeamIds = Array.isArray(u.teams) ? u.teams.map((t: any) => t?._id || t) : (u.team ? [u.team?._id || u.team] : []);
+                                        return form.teams.some(tid => uTeamIds.includes(tid));
+                                    })
+                                    .map(u => ({ label: u.fullName || u.name, value: u._id }))}
+                                onSelect={set("owner")}
+                            />
                         </Field>
                         <Field label="Data Visibility">
                             <SelectButton value={form.visibleTo} options={[{ label: "Everyone", value: "Everyone" }, { label: "Team", value: "Team" }, { label: "Private", value: "Private" }]} onSelect={set("visibleTo")} />

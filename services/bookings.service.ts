@@ -71,13 +71,27 @@ export const closeBooking = async (id: string, payload: Record<string, any> = {}
 };
 
 export const recordBookingPayment = async (id: string, payload: {
-    amount: number;
+    scheduleItemId?: string;
+    label?: string;
+    dueDate?: string;
+    dueAmount?: number;
+    paidAmount?: number;
+    amount?: number;
     paymentMode: string;
     paymentPurpose?: string;
+    referenceNo?: string;
     referenceNumber?: string;
     paidDate?: string;
+    remarks?: string;
 }) => {
-    const res = await api.post(`/bookings/${encodeURIComponent(id)}/payments`, payload);
+    const cleanPayload: Record<string, any> = {
+        ...payload,
+        paidAmount: payload.paidAmount ?? payload.amount,
+        referenceNo: payload.referenceNo ?? payload.referenceNumber,
+    };
+    delete cleanPayload.amount;
+    delete cleanPayload.referenceNumber;
+    const res = await api.post(`/bookings/${encodeURIComponent(id)}/payments`, cleanPayload);
     return res.data;
 };
 
@@ -94,22 +108,32 @@ export const uploadPaymentReceipt = async (
     mimeType: string = "image/jpeg"
 ) => {
     const formData = new FormData();
+    formData.append("entityType", "Booking");
+    formData.append("entityName", `Booking_${id}`);
+    formData.append("docCategory", "PaymentReceipt");
     if (Platform.OS === "web" && typeof fetch === "function") {
         try {
             const resp = await fetch(fileUri);
             const blob = await resp.blob();
             const fileObj = typeof File !== "undefined" ? new File([blob], fileName, { type: mimeType || blob.type }) : blob;
-            formData.append("receipt", fileObj as any);
+            formData.append("file", fileObj as any);
         } catch {
-            formData.append("receipt", { uri: fileUri, name: fileName, type: mimeType } as any);
+            formData.append("file", { uri: fileUri, name: fileName, type: mimeType } as any);
         }
     } else {
-        formData.append("receipt", { uri: fileUri, name: fileName, type: mimeType } as any);
+        formData.append("file", { uri: fileUri, name: fileName, type: mimeType } as any);
     }
+
+    const upRes = await api.post("/upload", formData, { timeout: 60000 });
+    const receiptUrl = upRes.data?.url || upRes.data?.downloadUrl || upRes.data?.data?.url;
+    if (!receiptUrl) {
+        throw new Error("Receipt file upload did not return a URL.");
+    }
+
     const res = await api.post(
         `/bookings/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/receipt`,
-        formData,
-        { timeout: 60000 }
+        { receiptUrl },
+        { timeout: 30000 }
     );
     return res.data;
 };

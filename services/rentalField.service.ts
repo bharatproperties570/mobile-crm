@@ -578,13 +578,20 @@ export async function getRentObligations(params: Record<string, any> = {}) {
 
 export async function recordManualRentalPayment(payload: {
     tenancyId: string;
-    amount: number;
+    obligationId?: string;
+    expectedAmount?: number;
+    amount?: number;
     purpose?: string;
     paymentMode?: string;
-    referenceNumber?: string;
+    receiptReference: string;
+    evidenceRef: string;
+    idempotencyKey?: string;
     remarks?: string;
 }) {
-    const res = await api.post('/rental/payments/manual', payload);
+    const res = await api.post('/rental/payments/manual', {
+        ...payload,
+        expectedAmount: payload.expectedAmount ?? payload.amount ?? 0,
+    });
     return res.data;
 }
 
@@ -593,15 +600,28 @@ export async function getKycCases(params: Record<string, any> = {}) {
     return res.data?.data || [];
 }
 
+type KycDocUploadOpts = {
+    partyRole?: 'Tenant' | 'Owner' | 'Co-Applicant' | 'Guarantor';
+    partyName?: string;
+    docCategory?: 'Identity' | 'Address' | 'IncomeProof' | 'OwnershipTitle' | 'AuthorityNOC' | 'GuaranteeDeed' | 'Other';
+    title?: string;
+    uploadRemarks?: string;
+};
+
 export async function uploadRentalKycDocument(
     kycId: string,
     fileUri: string,
     fileName: string,
     mimeType = 'image/jpeg',
-    docType = 'Identity'
+    opts: KycDocUploadOpts | string = {}
 ) {
+    const normalized: KycDocUploadOpts = typeof opts === 'string' ? { docCategory: opts as KycDocUploadOpts['docCategory'] } : opts;
     const formData = new FormData();
-    formData.append('documentType', docType);
+    formData.append('partyRole', normalized.partyRole || 'Tenant');
+    formData.append('docCategory', normalized.docCategory || 'Identity');
+    formData.append('title', normalized.title || fileName || 'KYC Document');
+    if (normalized.partyName) formData.append('partyName', normalized.partyName);
+    if (normalized.uploadRemarks) formData.append('uploadRemarks', normalized.uploadRemarks);
     if (Platform.OS === 'web' && typeof fetch === 'function') {
         try {
             const resp = await fetch(fileUri);
@@ -625,6 +645,11 @@ export async function getMaintenanceRequests(params: Record<string, any> = {}) {
 
 export async function createMaintenanceRequest(payload: Record<string, any>) {
     const res = await api.post('/rental/maintenance', payload);
+    return res.data;
+}
+
+export async function authorizeMaintenanceWork(id: string, payload: Record<string, any> = {}) {
+    const res = await api.post(`/rental/maintenance/${encodeURIComponent(id)}/authorize`, payload);
     return res.data;
 }
 

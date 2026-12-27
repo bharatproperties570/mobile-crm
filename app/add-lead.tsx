@@ -234,12 +234,13 @@ function SearchableDropdown({
                 const projName = formData.projectName[0];
                 const params = new URLSearchParams();
                 params.append('area', projName);
+                params.append('limit', '500');
                 
                 // If specific tower/block is selected
                 if (formData.projectTowers.length > 0) {
                     const blockKey = formData.projectTowers[0]; // Take first selected block for unit lookup
                     const blockName = blockKey.split('-').pop(); // Handle "Project-Block" format
-                    if (blockName) params.append('location', blockName);
+                    if (blockName) params.append('block', blockName);
                 }
 
                 const response = await api.get(`/inventory?${params.toString()}`);
@@ -381,8 +382,13 @@ function SearchableDropdown({
                         campaign: l.campaign?.lookup_value || l.campaign || "",
                         subCampaign: l.subCampaign?.lookup_value || l.subCampaign || "",
                         owner: l.assignment?.assignedTo?._id || l.assignment?.assignedTo || "",
-                        teams: Array.isArray(l.assignment?.team) ? l.assignment.team : (l.assignment?.team ? [l.assignment.team] : []),
-                        team: l.assignment?.team?.[0] || "",
+                        teams: Array.isArray(l.assignment?.team)
+                            ? l.assignment.team.map((t: any) => typeof t === 'object' ? (t?._id || t?.id) : t).filter(Boolean)
+                            : (l.assignment?.team ? [typeof l.assignment.team === 'object' ? (l.assignment.team?._id || l.assignment.team?.id) : l.assignment.team].filter(Boolean) : []),
+                        team: (() => {
+                            const first = Array.isArray(l.assignment?.team) ? l.assignment.team[0] : l.assignment?.team;
+                            return typeof first === 'object' ? (first?._id || first?.id || "") : (first || "");
+                        })(),
                         visibleTo: l.assignment?.visibleTo || "Everyone",
                         stage: l.stage?.lookup_value || l.stage || "",
                         description: l.description || "",
@@ -491,6 +497,8 @@ function SearchableDropdown({
                 location: formData.location || undefined,
                 project: formData.project || undefined,
                 locBlock: formData.projectTowers,
+                range: formData.locRange ? String(formData.locRange) : undefined,
+                budget: formData.budget || undefined,
                 budgetMin: formData.budgetMin ? Number(formData.budgetMin) : undefined,
                 budgetMax: formData.budgetMax ? Number(formData.budgetMax) : undefined,
                 areaMin: formData.areaMin ? Number(formData.areaMin) : undefined,
@@ -525,13 +533,12 @@ function SearchableDropdown({
             }
 
             const res = id
-                ? await safeApiCall(() => updateLead(id, payload))
-                : await safeApiCall(() => addLead(payload));
+                ? await safeApiCallSingle<any>(() => updateLead(id, payload))
+                : await safeApiCallSingle<any>(() => addLead(payload));
 
             if (!res.error) {
-                const responseData = (res.data || res) as any;
-                const assignedAgent = responseData?.assignedAgent;
-                const createdLead = responseData?.data;
+                const createdLead = (res.data || res.raw?.data || res.raw) as any;
+                const assignedAgent = res.raw?.assignedAgent || createdLead?.assignedAgent;
 
 
                 if (assignedAgent && assignedAgent.userId && !id) {

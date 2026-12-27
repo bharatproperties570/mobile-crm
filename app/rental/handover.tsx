@@ -129,7 +129,7 @@ export default function RentalHandoverScreen() {
 
             if (result.canceled || !result.assets?.[0]) return;
             const asset = result.assets[0];
-            let finalUrl = asset.uri;
+            let finalUrl = '';
             try {
                 if (activeHandover?._id) {
                     const uploaded = await uploadRentalEntityDocument(
@@ -142,6 +142,10 @@ export default function RentalHandoverScreen() {
                         }
                     );
                     finalUrl = uploaded.reference;
+                    setPhotos((prev) => [
+                        ...prev,
+                        { roomOrCategory: phase === 'moveIn' ? 'Move-In Baseline' : 'Move-Out Condition', url: finalUrl, previewUri: asset.uri },
+                    ]);
                     if (uploaded.isScanPending) {
                         Alert.alert(
                             'Security Scan Pending',
@@ -149,16 +153,13 @@ export default function RentalHandoverScreen() {
                         );
                     }
                 } else {
-                    Alert.alert('Upload Blocked', 'Handover record ID is missing.');
+                    Alert.alert('Save Handover First', 'Please save the initial Move-In baseline before uploading photos so we can attach them to the handover record.');
                     return;
                 }
             } catch (uploadErr: any) {
-                Alert.alert('Upload Pending', uploadErr?.message || 'Photo could not be uploaded right now.');
+                Alert.alert('Upload Failed', uploadErr?.message || 'Photo could not be uploaded right now. Please retry when online.');
+                return;
             }
-            setPhotos((prev) => [
-                ...prev,
-                { roomOrCategory: phase === 'moveIn' ? 'Move-In Baseline' : 'Move-Out Condition', url: finalUrl },
-            ]);
         } catch (err: any) {
             Alert.alert('Photo Error', err?.message || 'Unable to capture photo');
         }
@@ -198,7 +199,7 @@ export default function RentalHandoverScreen() {
                             roomKeysCount: Number(roomKeys) || 0,
                             accessCardsCount: Number(accessCards) || 0,
                         },
-                        evidencePhotos: photos,
+                        evidencePhotos: photos.map(({ previewUri, ...rest }: any) => rest),
                     },
                     `Move-In Handover (${tid.slice(-6)})`
                 );
@@ -237,7 +238,7 @@ export default function RentalHandoverScreen() {
                             roomKeysCount: Number(roomKeys) || 0,
                             accessCardsCount: Number(accessCards) || 0,
                         },
-                        evidencePhotos: photos,
+                        evidencePhotos: photos.map(({ previewUri, ...rest }: any) => rest),
                     },
                     `Move-Out (${activeHandover.handoverNumber || activeHandover._id.slice(-6)})`
                 );
@@ -436,8 +437,8 @@ export default function RentalHandoverScreen() {
                                 </View>
                                 {photos.length > 0 ? (
                                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
-                                        {photos.map((p, idx) => (
-                                            <Image key={idx} source={{ uri: p.url }} style={styles.thumb} />
+                                        {photos.map((p: any, idx) => (
+                                            <Image key={idx} source={{ uri: p.previewUri || p.url }} style={styles.thumb} />
                                         ))}
                                     </ScrollView>
                                 ) : null}

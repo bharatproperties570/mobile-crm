@@ -9,8 +9,8 @@ import { Ionicons } from "@expo/vector-icons";
 // [SENIOR] High-stability imports using relative paths
 import api from "../services/api";
 import { getBookingById, addBooking, updateBooking } from "../services/bookings.service";
-import { leadName } from "../services/leads.service";
-import { extractList } from "../services/api.helpers";
+import { contactFullName } from "../services/contacts.service";
+import { extractList, safeApiCallSingle } from "../services/api.helpers";
 import { useProjects } from "../context/ProjectContext";
 import { useUsers } from "../context/UserContext";
 import { useTheme } from "../context/ThemeContext";
@@ -36,6 +36,8 @@ export default function AddBookingScreen() {
     const [step, setStep] = useState(0);
     const [loading, setLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
+    const [clientSearch, setClientSearch] = useState("");
+    const [partnerSearch, setPartnerSearch] = useState("");
 
     const [formData, setFormData] = useState<any>({
         type: "Sale",
@@ -51,8 +53,9 @@ export default function AddBookingScreen() {
         tokenAmount: "",
         agreementAmount: "",
         agreementDate: "",
-        isPartPaymentEnabled: false,
-        partPayments: [{ amount: "", date: "" }],
+        partPaymentAmount: "",
+        partPaymentDate: "",
+        finalPaymentDate: "",
         salesAgent: "",
         executiveIncentivePercent: "",
         executiveIncentiveAmount: 0,
@@ -64,49 +67,82 @@ export default function AddBookingScreen() {
         remarks: "",
     });
 
-    const [leads, setLeads] = useState<any[]>([]);
     const [deals, setDeals] = useState<any[]>([]);
     const [units, setUnits] = useState<any[]>([]);
     const [contacts, setContacts] = useState<any[]>([]);
 
+    const extractId = (v: any): string => {
+        if (!v) return "";
+        if (typeof v === "object") return String(v._id || v.id || "");
+        return String(v);
+    };
+
     useEffect(() => {
         const init = async () => {
             try {
-                const [lRes, dRes, cRes, bRes] = await Promise.all([
-                    api.get('/leads?limit=200').catch(() => ({ data: [] })),
+                const [dRes, cRes, bRes, lRes] = await Promise.all([
                     api.get('/deals?limit=100').catch(() => ({ data: [] })),
                     api.get('/contacts?limit=200').catch(() => ({ data: [] })),
                     id ? getBookingById(id).catch(() => null) : Promise.resolve(null),
+                    leadId && !id ? api.get(`/leads/${leadId}`).catch(() => null) : Promise.resolve(null),
                 ]);
 
-                setLeads(extractList(lRes));
-                setDeals(extractList(dRes));
-                setContacts(extractList(cRes));
+                const dealsList = extractList(dRes);
+                const contactsList = extractList(cRes);
+                setDeals(dealsList);
+                setContacts(contactsList);
 
                 if (bRes) {
                     const b = bRes.data || bRes;
+                    const resolvedPropId = extractId(b.property);
+                    const resolvedProjectId = extractId(b.property?.projectId) || extractId(b.project);
                     setFormData((prev: any) => ({
                         ...prev,
-                        ...b,
-                        partPayments: Array.isArray(b.partPayments) ? b.partPayments : [{ amount: "", date: "" }],
-                        totalDealAmount: String(b.totalDealAmount || ""),
-                        tokenAmount: String(b.tokenAmount || ""),
-                        agreementAmount: String(b.agreementAmount || ""),
-                        sellerBrokeragePercent: String(b.sellerBrokeragePercent || ""),
-                        buyerBrokeragePercent: String(b.buyerBrokeragePercent || ""),
-                        executiveIncentivePercent: String(b.executiveIncentivePercent || ""),
+                        type: b.type || "Sale",
+                        applicationNo: b.applicationNo || "",
+                        bookingDate: b.bookingDate ? String(b.bookingDate).slice(0, 10) : prev.bookingDate,
+                        status: b.status || "Pending",
+                        lead: extractId(b.lead),
+                        deal: extractId(b.dealId || b.deal),
+                        project: resolvedProjectId,
+                        property: resolvedPropId,
+                        unitNumber: b.unitNumber || b.property?.unitNo || b.property?.unitNumber || "",
+                        totalDealAmount: b.totalDealAmount != null ? String(b.totalDealAmount) : "",
+                        tokenAmount: b.tokenAmount != null ? String(b.tokenAmount) : "",
+                        agreementAmount: b.agreementAmount != null ? String(b.agreementAmount) : "",
+                        agreementDate: b.agreementDate ? String(b.agreementDate).slice(0, 10) : "",
+                        partPaymentAmount: b.partPaymentAmount != null ? String(b.partPaymentAmount) : "",
+                        partPaymentDate: b.partPaymentDate ? String(b.partPaymentDate).slice(0, 10) : "",
+                        finalPaymentDate: b.finalPaymentDate ? String(b.finalPaymentDate).slice(0, 10) : "",
+                        salesAgent: extractId(b.salesAgent),
+                        executiveIncentivePercent: b.executiveIncentivePercent != null ? String(b.executiveIncentivePercent) : "",
+                        executiveIncentiveAmount: Number(b.executiveIncentiveAmount) || 0,
+                        isChannelPartnerEnabled: Boolean(b.channelPartner),
+                        channelPartner: extractId(b.channelPartner),
+                        partnerSide: b.buyerSide === "External" ? "Seller Side" : (b.partnerSide || "Buyer Side"),
+                        sellerBrokeragePercent: b.sellerBrokeragePercent != null ? String(b.sellerBrokeragePercent) : "",
+                        buyerBrokeragePercent: b.buyerBrokeragePercent != null ? String(b.buyerBrokeragePercent) : "",
+                        remarks: b.remarks || "",
                     }));
                 } else if (dealId) {
-                    const d = extractList(dRes).find((x: any) => x._id === dealId);
+                    const d = dealsList.find((x: any) => x._id === dealId);
                     if (d) {
                         setFormData((prev: any) => ({
                             ...prev,
                             deal: d._id,
-                            project: d.projectId?._id || d.projectId || "",
-                            property: d.inventoryId?._id || d.inventoryId || "",
-                            lead: d.partyStructure?.buyer?._id || d.partyStructure?.buyer || prev.lead,
-                            totalDealAmount: String(d.price || d.amount || ""),
+                            project: extractId(d.projectId),
+                            property: extractId(d.inventoryId),
+                            unitNumber: d.unitNo || d.inventoryId?.unitNo || d.inventoryId?.unitNumber || "",
+                            lead: extractId(d.associatedContact) || extractId(d.partyStructure?.buyer) || prev.lead,
+                            totalDealAmount: d.price || d.amount ? String(d.price || d.amount) : "",
+                            salesAgent: extractId(d.assignedTo) || prev.salesAgent,
                         }));
+                    }
+                } else if (lRes) {
+                    const lDoc = lRes.data?.data || lRes.data;
+                    const linkedContactId = extractId(lDoc?.contactId || lDoc?.associatedContact);
+                    if (linkedContactId) {
+                        setFormData((prev: any) => ({ ...prev, lead: linkedContactId }));
                     }
                 }
             } catch (e) {
@@ -116,7 +152,7 @@ export default function AddBookingScreen() {
             }
         };
         init();
-    }, [id, dealId]);
+    }, [id, dealId, leadId]);
 
     useEffect(() => {
         if (!formData.project) return;
@@ -132,30 +168,84 @@ export default function AddBookingScreen() {
         fetchUnits();
     }, [formData.project, projects]);
 
+    const filteredContacts = useMemo(() => {
+        const q = clientSearch.trim().toLowerCase();
+        if (!q) return contacts.slice(0, 25);
+        return contacts.filter((c) => {
+            const name = contactFullName(c).toLowerCase();
+            const phone = String(c.mobile || c.phones?.[0]?.number || "").toLowerCase();
+            return name.includes(q) || phone.includes(q);
+        }).slice(0, 25);
+    }, [contacts, clientSearch]);
+
+    const filteredPartners = useMemo(() => {
+        const q = partnerSearch.trim().toLowerCase();
+        if (!q) return contacts.slice(0, 20);
+        return contacts.filter((c) => contactFullName(c).toLowerCase().includes(q)).slice(0, 20);
+    }, [contacts, partnerSearch]);
+
     const comms = useMemo(() => {
         const total = parseFloat(formData.totalDealAmount) || 0;
         const sP = parseFloat(formData.sellerBrokeragePercent) || 0;
         const bP = parseFloat(formData.buyerBrokeragePercent) || 0;
-        const sAmt = (total * sP) / 100;
-        const bAmt = (total * bP) / 100;
-        return { sAmt, bAmt, total: sAmt + bAmt };
-    }, [formData.totalDealAmount, formData.sellerBrokeragePercent, formData.buyerBrokeragePercent]);
+        const eP = parseFloat(formData.executiveIncentivePercent) || 0;
+        const sAmt = Math.round((total * sP) / 100);
+        const bAmt = Math.round((total * bP) / 100);
+        const totalComm = sAmt + bAmt;
+        const execAmt = Math.round((totalComm * eP) / 100);
+        return { sAmt, bAmt, total: totalComm, execAmt };
+    }, [formData.totalDealAmount, formData.sellerBrokeragePercent, formData.buyerBrokeragePercent, formData.executiveIncentivePercent]);
 
     const handleSave = async () => {
         if (!formData.lead || !formData.project) {
-            Alert.alert("Error", "Client and Project are required.");
+            Alert.alert("Error", "Client (Contact) and Project are required.");
             return;
         }
         setIsSaving(true);
         try {
-            const payload = { ...formData, sellerBrokerageAmount: comms.sAmt, buyerBrokerageAmount: comms.bAmt };
-            const res = id ? await updateBooking(id, payload) : await addBooking(payload);
-            if (res) {
-                Alert.alert("Success", "Booking synchronized.");
-                router.back();
+            const toNum = (v: any) => {
+                if (v === "" || v === null || v === undefined) return undefined;
+                const n = Number(v);
+                return Number.isFinite(n) ? n : undefined;
+            };
+            const cleanId = (v: any) => (v && /^[a-f0-9]{24}$/i.test(String(v)) ? String(v) : undefined);
+
+            const payload: Record<string, any> = {
+                type: formData.type === "Rent" ? "Rent" : "Sale",
+                status: formData.status || "Pending",
+                lead: cleanId(formData.lead) || formData.lead,
+                ...(cleanId(formData.deal) ? { dealId: cleanId(formData.deal) } : {}),
+                ...(cleanId(formData.property) ? { property: cleanId(formData.property) } : {}),
+                ...(formData.applicationNo?.trim() ? { applicationNo: formData.applicationNo.trim() } : {}),
+                ...(formData.bookingDate ? { bookingDate: formData.bookingDate } : {}),
+                ...(toNum(formData.totalDealAmount) !== undefined ? { totalDealAmount: toNum(formData.totalDealAmount) } : {}),
+                ...(toNum(formData.tokenAmount) !== undefined ? { tokenAmount: toNum(formData.tokenAmount) } : {}),
+                ...(toNum(formData.agreementAmount) !== undefined ? { agreementAmount: toNum(formData.agreementAmount) } : {}),
+                ...(formData.agreementDate ? { agreementDate: formData.agreementDate } : {}),
+                ...(toNum(formData.partPaymentAmount) !== undefined ? { partPaymentAmount: toNum(formData.partPaymentAmount) } : {}),
+                ...(formData.partPaymentDate ? { partPaymentDate: formData.partPaymentDate } : {}),
+                ...(formData.finalPaymentDate ? { finalPaymentDate: formData.finalPaymentDate } : {}),
+                ...(cleanId(formData.salesAgent) ? { salesAgent: cleanId(formData.salesAgent) } : {}),
+                ...(toNum(formData.executiveIncentivePercent) !== undefined ? { executiveIncentivePercent: toNum(formData.executiveIncentivePercent), executiveIncentiveAmount: comms.execAmt } : {}),
+                ...(formData.isChannelPartnerEnabled && cleanId(formData.channelPartner) ? { channelPartner: cleanId(formData.channelPartner), buyerSide: formData.partnerSide === "Seller Side" ? "External" : "Internal" } : {}),
+                ...(toNum(formData.sellerBrokeragePercent) !== undefined ? { sellerBrokeragePercent: toNum(formData.sellerBrokeragePercent), sellerBrokerageAmount: comms.sAmt } : {}),
+                ...(toNum(formData.buyerBrokeragePercent) !== undefined ? { buyerBrokeragePercent: toNum(formData.buyerBrokeragePercent), buyerBrokerageAmount: comms.bAmt } : {}),
+                totalCommissionAmount: comms.total,
+                ...(formData.remarks?.trim() ? { remarks: formData.remarks.trim() } : {}),
+            };
+
+            const res = id
+                ? await safeApiCallSingle(() => updateBooking(id, payload))
+                : await safeApiCallSingle(() => addBooking(payload));
+            if (!res.error) {
+                Alert.alert("Success", "Booking synchronized.", [
+                    { text: "OK", onPress: () => (router.canGoBack() ? router.back() : router.replace("/(tabs)/bookings")) }
+                ]);
+            } else {
+                Alert.alert("Error", res.error || "Synchronization failed.");
             }
-        } catch (e) {
-            Alert.alert("Error", "Synchronization failed.");
+        } catch (e: any) {
+            Alert.alert("Error", e?.response?.data?.message || e?.message || "Synchronization failed.");
         } finally {
             setIsSaving(false);
         }
@@ -191,27 +281,34 @@ export default function AddBookingScreen() {
                 {step === 0 && (
                     <FormCard>
                         <FormSectionHeader title="Client Context" icon="person-outline" color="#2563EB" />
-                        <Text style={[styles.label, { color: ft.mutedText }]}>SELECT CLIENT (LEAD)</Text>
+                        <Text style={[styles.label, { color: ft.mutedText }]}>SEARCH CLIENT (CONTACT)</Text>
+                        <TextInput
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, marginBottom: 10 }]}
+                            value={clientSearch}
+                            onChangeText={setClientSearch}
+                            placeholder="Search contact name or mobile..."
+                            placeholderTextColor={ft.mutedText}
+                        />
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                            {leads.slice(0, 15).map(l => {
-                                const selected = formData.lead === l._id;
+                            {filteredContacts.map(c => {
+                                const selected = formData.lead === c._id;
                                 return (
                                     <TouchableOpacity
-                                        key={l._id}
+                                        key={c._id}
                                         style={[
                                             styles.chip,
                                             { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
                                         ]}
-                                        onPress={() => setFormData({ ...formData, lead: l._id })}
+                                        onPress={() => setFormData({ ...formData, lead: c._id })}
                                     >
-                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{leadName(l)}</Text>
+                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{contactFullName(c)}</Text>
                                     </TouchableOpacity>
                                 );
                             })}
                         </ScrollView>
                         <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>BOOKING TYPE</Text>
                         <View style={styles.tabRow}>
-                            {["Sale", "Rent", "Lease"].map(t => {
+                            {["Sale", "Rent"].map(t => {
                                 const selected = formData.type === t;
                                 return (
                                     <TouchableOpacity
@@ -229,6 +326,11 @@ export default function AddBookingScreen() {
                                     </TouchableOpacity>
                                 );
                             })}
+                        </View>
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>APPLICATION NO. & BOOKING DATE</Text>
+                        <View style={{ flexDirection: 'row', gap: 10 }}>
+                            <TextInput style={[styles.input, { flex: 1, backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.applicationNo} onChangeText={t => setFormData({ ...formData, applicationNo: t })} placeholder="App No." placeholderTextColor={ft.mutedText} />
+                            <TextInput style={[styles.input, { flex: 1, backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.bookingDate} onChangeText={t => setFormData({ ...formData, bookingDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
                         </View>
                     </FormCard>
                 )}
@@ -257,7 +359,7 @@ export default function AddBookingScreen() {
                         <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>SELECT UNIT</Text>
                         {units.length === 0 ? <Text style={{ color: ft.mutedText, fontStyle: 'italic' }}>Select project first...</Text> : (
                             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                                {units.slice(0, 20).map(u => {
+                                {units.slice(0, 50).map(u => {
                                     const selected = formData.property === u._id;
                                     return (
                                         <TouchableOpacity
@@ -274,6 +376,21 @@ export default function AddBookingScreen() {
                                 })}
                             </ScrollView>
                         )}
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>BOOKING STAGE</Text>
+                        <View style={styles.tabRow}>
+                            {["Pending", "Booked", "Agreement"].map(st => {
+                                const selected = formData.status === st;
+                                return (
+                                    <TouchableOpacity
+                                        key={st}
+                                        style={[styles.tab, { backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]}
+                                        onPress={() => setFormData({ ...formData, status: st })}
+                                    >
+                                        <Text style={[styles.tabTxt, { color: selected ? "#fff" : ft.secondaryText }]}>{st}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
                     </FormCard>
                 )}
 
@@ -282,8 +399,123 @@ export default function AddBookingScreen() {
                         <FormSectionHeader title="Financials" icon="wallet-outline" color="#10B981" />
                         <Text style={[styles.label, { color: ft.mutedText }]}>TOTAL DEAL VALUE</Text>
                         <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.totalDealAmount} onChangeText={t => setFormData({ ...formData, totalDealAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
-                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>TOKEN AMOUNT</Text>
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 16 }]}>TOKEN AMOUNT</Text>
                         <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.tokenAmount} onChangeText={t => setFormData({ ...formData, tokenAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
+                        <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>AGREEMENT AMOUNT</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.agreementAmount} onChangeText={t => setFormData({ ...formData, agreementAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>AGREEMENT DATE</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.agreementDate} onChangeText={t => setFormData({ ...formData, agreementDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
+                            </View>
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>PART PAYMENT</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.partPaymentAmount} onChangeText={t => setFormData({ ...formData, partPaymentAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>FINAL DUE DATE</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.finalPaymentDate} onChangeText={t => setFormData({ ...formData, finalPaymentDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
+                            </View>
+                        </View>
+                    </FormCard>
+                )}
+
+                {step === 3 && (
+                    <FormCard>
+                        <FormSectionHeader title="Brokerage & Partner" icon="cash-outline" color="#D97706" />
+                        <View style={{ flexDirection: 'row', gap: 10 }}>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>SELLER BROKERAGE (%)</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.sellerBrokeragePercent} onChangeText={t => setFormData({ ...formData, sellerBrokeragePercent: t })} placeholder="e.g. 1" placeholderTextColor={ft.mutedText} />
+                                <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>≈ ₹{comms.sAmt.toLocaleString('en-IN')}</Text>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>BUYER BROKERAGE (%)</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.buyerBrokeragePercent} onChangeText={t => setFormData({ ...formData, buyerBrokeragePercent: t })} placeholder="e.g. 1" placeholderTextColor={ft.mutedText} />
+                                <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>≈ ₹{comms.bAmt.toLocaleString('en-IN')}</Text>
+                            </View>
+                        </View>
+                        <View style={{ marginTop: 14, padding: 12, borderRadius: 12, backgroundColor: ft.subBoxBg, borderWidth: 1, borderColor: ft.cardBorder }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: ft.mutedText }}>TOTAL EXPECTED COMMISSION</Text>
+                            <Text style={{ fontSize: 18, fontWeight: '900', color: ft.accentBlue, marginTop: 4 }}>₹{comms.total.toLocaleString('en-IN')}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 18 }}>
+                            <Text style={[styles.label, { color: ft.primaryText, marginBottom: 0 }]}>CHANNEL PARTNER INVOLVED</Text>
+                            <Switch value={Boolean(formData.isChannelPartnerEnabled)} onValueChange={(v) => setFormData({ ...formData, isChannelPartnerEnabled: v })} />
+                        </View>
+                        {formData.isChannelPartnerEnabled && (
+                            <View style={{ marginTop: 12 }}>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, marginBottom: 8 }]} value={partnerSearch} onChangeText={setPartnerSearch} placeholder="Search channel partner..." placeholderTextColor={ft.mutedText} />
+                                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+                                    {filteredPartners.map(c => {
+                                        const selected = formData.channelPartner === c._id;
+                                        return (
+                                            <TouchableOpacity key={c._id} style={[styles.chip, { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder }]} onPress={() => setFormData({ ...formData, channelPartner: c._id })}>
+                                                <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{contactFullName(c)}</Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </ScrollView>
+                                <View style={[styles.tabRow, { marginTop: 8 }]}>
+                                    {["Buyer Side", "Seller Side"].map(side => {
+                                        const selected = formData.partnerSide === side;
+                                        return (
+                                            <TouchableOpacity key={side} style={[styles.tab, { backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]} onPress={() => setFormData({ ...formData, partnerSide: side })}>
+                                                <Text style={[styles.tabTxt, { color: selected ? "#fff" : ft.secondaryText }]}>{side}</Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+                            </View>
+                        )}
+                    </FormCard>
+                )}
+
+                {step === 4 && (
+                    <FormCard>
+                        <FormSectionHeader title="Team & Incentives" icon="people-outline" color="#2563EB" />
+                        <Text style={[styles.label, { color: ft.mutedText }]}>CLOSING SALES EXECUTIVE</Text>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+                            {users.map((u: any) => {
+                                const uid = u._id || u.id;
+                                const selected = formData.salesAgent === uid;
+                                return (
+                                    <TouchableOpacity key={uid} style={[styles.chip, { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder }]} onPress={() => setFormData({ ...formData, salesAgent: uid })}>
+                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{u.fullName || u.name}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 16 }]}>EXECUTIVE INCENTIVE (%)</Text>
+                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.executiveIncentivePercent} onChangeText={t => setFormData({ ...formData, executiveIncentivePercent: t })} placeholder="e.g. 10" placeholderTextColor={ft.mutedText} />
+                        <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>Incentive Payout ≈ ₹{comms.execAmt.toLocaleString('en-IN')}</Text>
+                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 16 }]}>REMARKS</Text>
+                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, minHeight: 80, textAlignVertical: 'top' }]} multiline value={formData.remarks} onChangeText={t => setFormData({ ...formData, remarks: t })} placeholder="Special conditions or booking notes..." placeholderTextColor={ft.mutedText} />
+                    </FormCard>
+                )}
+
+                {step === 5 && (
+                    <FormCard>
+                        <FormSectionHeader title="Confirm Booking Summary" icon="checkmark-done-outline" color="#10B981" />
+                        {[
+                            { label: "Client", value: contactFullName(contacts.find(c => c._id === formData.lead)) || formData.lead || "Not selected" },
+                            { label: "Type / Stage", value: `${formData.type} • ${formData.status}` },
+                            { label: "Project", value: projects.find(p => p._id === formData.project)?.name || "Not selected" },
+                            { label: "Unit No", value: formData.unitNumber || "Not specified" },
+                            { label: "Total Deal Value", value: formData.totalDealAmount ? `₹${Number(formData.totalDealAmount).toLocaleString('en-IN')}` : "—" },
+                            { label: "Token Amount", value: formData.tokenAmount ? `₹${Number(formData.tokenAmount).toLocaleString('en-IN')}` : "—" },
+                            { label: "Total Commission", value: `₹${comms.total.toLocaleString('en-IN')}` },
+                            { label: "Sales Agent", value: users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.fullName || users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.name || "Unassigned" },
+                        ].map((row, idx) => (
+                            <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: ft.cardBorder }}>
+                                <Text style={{ color: ft.mutedText, fontSize: 12, fontWeight: '700' }}>{row.label}</Text>
+                                <Text style={{ color: ft.primaryText, fontSize: 13, fontWeight: '800' }}>{row.value}</Text>
+                            </View>
+                        ))}
                     </FormCard>
                 )}
             </ScrollView>

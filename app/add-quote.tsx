@@ -60,9 +60,19 @@ export default function AddQuote() {
                 if (dealRes.data) {
                     const dealData = dealRes.data.data || dealRes.data;
                     setDeal(dealData);
+                    const prevCalcs = dealData.calculations || {};
                     setFormData(prev => ({
                         ...prev,
-                        customPrice: String(dealData.price || '')
+                        customPrice: String(dealData.quotePrice || prevCalcs.basePrice || dealData.price || ''),
+                        buyerType: prevCalcs.buyerType || prev.buyerType,
+                        collectorRateId: prevCalcs.collectorRateId || prev.collectorRateId,
+                        revenueRuleId: prevCalcs.revenueRuleId || prev.revenueRuleId,
+                        gstPercent: prevCalcs.gstPercent !== undefined ? String(prevCalcs.gstPercent) : prev.gstPercent,
+                        includeGst: prevCalcs.includeGst !== undefined ? Boolean(prevCalcs.includeGst) : prev.includeGst,
+                        tdsPercent: prevCalcs.tdsPercent !== undefined ? String(prevCalcs.tdsPercent) : prev.tdsPercent,
+                        includeTds: prevCalcs.includeTds !== undefined ? Boolean(prevCalcs.includeTds) : prev.includeTds,
+                        brokeragePercent: prevCalcs.brokeragePercent !== undefined ? String(prevCalcs.brokeragePercent) : prev.brokeragePercent,
+                        includeBrokerage: prevCalcs.includeBrokerage !== undefined ? Boolean(prevCalcs.includeBrokerage) : prev.includeBrokerage,
                     }));
                     if (dealData.associatedContact) {
                         setSelectedLead(dealData.associatedContact);
@@ -81,7 +91,7 @@ export default function AddQuote() {
                     const rates = ratesRes.data.data.docs || [];
                     setCollectorRates(rates);
                     if (rates.length > 0) {
-                        setFormData(prev => ({ ...prev, collectorRateId: rates[0]._id }));
+                        setFormData(prev => ({ ...prev, collectorRateId: prev.collectorRateId || rates[0]._id }));
                     }
                 }
 
@@ -89,7 +99,7 @@ export default function AddQuote() {
                     const rules = Array.isArray(rulesRes.data.data) ? rulesRes.data.data : (rulesRes.data.data.docs || []);
                     setRevenueRules(rules);
                     if (rules.length > 0) {
-                        setFormData(prev => ({ ...prev, revenueRuleId: rules[0]._id }));
+                        setFormData(prev => ({ ...prev, revenueRuleId: prev.revenueRuleId || rules[0]._id }));
                     }
                 }
             } catch (error) {
@@ -151,8 +161,17 @@ export default function AddQuote() {
         }
 
         if (selectedCollectorRate) {
-            const inventoryArea = deal.inventoryId?.totalArea || deal.inventoryId?.area || deal.size || 0;
-            const area = Number(inventoryArea) || 0;
+            const inv = deal.inventoryId;
+            const rawArea =
+                inv?.totalSaleableArea?.value ??
+                inv?.builtUpArea?.value ??
+                inv?.carpetArea?.value ??
+                inv?.size?.value ??
+                inv?.totalArea ??
+                inv?.area ??
+                (typeof deal.size === 'object' && deal.size !== null ? deal.size?.value : deal.size) ??
+                0;
+            const area = Number(rawArea) || 0;
             collectorValue = (selectedCollectorRate.rate || 0) * area;
         }
 
@@ -177,7 +196,16 @@ export default function AddQuote() {
             totalGovtCharges,
             netPayable,
             legalFees,
-            stampDutyPercent
+            stampDutyPercent,
+            buyerType: formData.buyerType,
+            collectorRateId: formData.collectorRateId,
+            revenueRuleId: formData.revenueRuleId,
+            gstPercent: formData.gstPercent,
+            includeGst: formData.includeGst,
+            tdsPercent: formData.tdsPercent,
+            includeTds: formData.includeTds,
+            brokeragePercent: formData.brokeragePercent,
+            includeBrokerage: formData.includeBrokerage,
         };
     }, [deal, formData, selectedCollectorRate, selectedRevenueRule]);
 
@@ -225,7 +253,7 @@ export default function AddQuote() {
                         .amount { text-align: right; font-weight: 700; color: #0f172a; }
                         
                         .total-card { margin-top: 40px; background: #f8fafc; border-left: 6px solid #2563eb; padding: 30px; border-radius: 0 12px 12px 0; display: flex; justify-content: space-between; align-items: center; }
-                        .total-label-group { display: flex; flexDirection: column; }
+                        .total-label-group { display: flex; flex-direction: column; }
                         .total-label { font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 1px; }
                         .total-value { font-size: 32px; font-weight: 900; color: #2563eb; }
                         
@@ -437,7 +465,7 @@ export default function AddQuote() {
             }
 
             const res = await api.put(`/deals/${dealId}`, payload);
-            if (res.data && (res.data.success || res.status === 200 || res.data._id)) {
+            if (res.status === 200 || (res.data && (res.data.success || res.data._id))) {
                 if (generatePDF && (uploadedQuoteDocId || pdfUri)) {
                     setShowShareModal(true);
                 } else {
@@ -622,6 +650,19 @@ export default function AddQuote() {
                             onValueChange={(v) => setFormData({ ...formData, includeGst: v })}
                             trackColor={{ false: "#767577", true: "#2563EB80" }}
                             thumbColor={formData.includeGst ? "#2563EB" : "#f4f3f4"}
+                        />
+                    </View>
+
+                    <View style={styles.switchRow}>
+                        <View>
+                            <Text style={[styles.switchLabel, { color: ft.primaryText }]}>Deduct TDS ({formData.tdsPercent}%)</Text>
+                            <Text style={[styles.switchSub, { color: ft.mutedText }]}>Tax Deducted at Source</Text>
+                        </View>
+                        <Switch
+                            value={formData.includeTds}
+                            onValueChange={(v) => setFormData({ ...formData, includeTds: v })}
+                            trackColor={{ false: "#767577", true: "#2563EB80" }}
+                            thumbColor={formData.includeTds ? "#2563EB" : "#f4f3f4"}
                         />
                     </View>
 

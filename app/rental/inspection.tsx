@@ -112,7 +112,7 @@ export default function RentalInspectionScreen() {
                 : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.75 });
             if (res.canceled || !res.assets?.[0]) return;
             const asset = res.assets[0];
-            let uploadedUrl = asset.uri;
+            let uploadedUrl = '';
             try {
                 if (activeInsp?._id) {
                     const uploaded = await uploadRentalInspectionDocument(asset, activeInsp._id, {
@@ -120,6 +120,7 @@ export default function RentalInspectionScreen() {
                         docCategory: 'InspectionPhoto',
                     });
                     uploadedUrl = uploaded.reference;
+                    setPhotos((prev) => [...prev, { category: 'Living Room', url: uploadedUrl, previewUri: asset.uri }]);
                     if (uploaded.isScanPending) {
                         Alert.alert(
                             'Security Scan Pending',
@@ -131,10 +132,9 @@ export default function RentalInspectionScreen() {
                     return;
                 }
             } catch (uploadErr: any) {
-                // Offline/transient failure retains local URI in queue payload; never fake clean upload
-                Alert.alert('Upload Pending', uploadErr?.message || 'Photo could not be uploaded right now.');
+                Alert.alert('Upload Failed', uploadErr?.message || 'Photo could not be uploaded right now. Please retry when online.');
+                return;
             }
-            setPhotos((prev) => [...prev, { category: 'Living Room', url: uploadedUrl }]);
         } catch (err: any) {
             Alert.alert('Photo Error', err?.message || 'Unable to add photo');
         }
@@ -156,7 +156,7 @@ export default function RentalInspectionScreen() {
                     estimatedRepairCost: estimatedRepairCost ? Number(estimatedRepairCost) : undefined,
                     recommendedRent: recommendedRent ? Number(recommendedRent) : undefined,
                     remarks,
-                    photos,
+                    photos: photos.map(({ previewUri, ...rest }: any) => rest),
                     ...(pos ? { gpsVerification: pos } : {}),
                 },
                 `${activeInsp.propertyId?.projectName || 'Inspection'} ${activeInsp.propertyId?.unitNo || ''}`
@@ -322,8 +322,8 @@ export default function RentalInspectionScreen() {
                                 </View>
                                 {photos.length > 0 ? (
                                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
-                                        {photos.map((p, i) => (
-                                            <Image key={i} source={{ uri: p.url }} style={styles.thumb} />
+                                        {photos.map((p: any, i) => (
+                                            <Image key={i} source={{ uri: p.previewUri || p.url }} style={styles.thumb} />
                                         ))}
                                     </ScrollView>
                                 ) : null}

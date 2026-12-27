@@ -116,7 +116,9 @@ export default function OutcomeScreen() {
     const loadInitialData = async () => {
         try {
             setLoading(true);
-            const setRes = await safeApiCallSingle(() => getSystemSettingsByKey("activity_master_fields"));
+            const setRes = await safeApiCallSingle(() =>
+                getSystemSettingsByKey("activityMasterFields").catch(() => getSystemSettingsByKey("activity_master_fields"))
+            );
             if ((setRes as any)?.data) setMasterSettings((setRes as any).data.value);
 
             let targetType = pActType || "Call";
@@ -320,7 +322,18 @@ export default function OutcomeScreen() {
 
     const uploadAudio = async (uri: string) => {
         const formData = new FormData() as any;
-        const filename = uri.split('/').pop() || 'voice_memo.m4a';
+        const rawName = uri.split('/').pop()?.split('?')[0] || 'voice_memo.m4a';
+        const filename = /\.(m4a|mp3|aac|wav|webm|ogg|amr)$/i.test(rawName) ? rawName : `${rawName}.m4a`;
+
+        if (Platform.OS === 'web' && typeof fetch === 'function') {
+            const resp = await fetch(uri);
+            const blob = await resp.blob();
+            const mime = blob.type || 'audio/mp4';
+            const fileObj = typeof File !== 'undefined' ? new File([blob], filename, { type: mime }) : blob;
+            formData.append('file', fileObj);
+            const response = await api.post('/upload', formData, { timeout: 60000 });
+            return response.data?.url || response.data?.downloadUrl;
+        }
 
         formData.append('file', {
             uri: Platform.OS === 'ios' ? uri.replace('file://', '') : uri,
@@ -330,9 +343,10 @@ export default function OutcomeScreen() {
 
         const response = await api.post('/upload', formData, {
             headers: { 'Content-Type': 'multipart/form-data' },
+            timeout: 60000,
         });
 
-        return response.data?.url;
+        return response.data?.url || response.data?.downloadUrl;
     };
 
     const handleJarvisCallAnalysis = async () => {
@@ -399,13 +413,14 @@ export default function OutcomeScreen() {
         Vibration.vibrate(50);
         try {
             let audioUrl = null;
+            let audioUploadFailed = false;
             if (recordingUri) {
                 try {
                     audioUrl = await uploadAudio(recordingUri);
+                    if (!audioUrl) audioUploadFailed = true;
                 } catch (err) {
                     console.error('Audio upload failed:', err);
-                    // Continue without audio if upload fails? Or ask user?
-                    // For now, continue but log error.
+                    audioUploadFailed = true;
                 }
             }
 
@@ -446,7 +461,14 @@ export default function OutcomeScreen() {
                             stageFormData: payload.details,
                         });
                         savedActivity = completeRes?.data || activity;
-                    } catch {
+                    } catch (completeErr: any) {
+                        const errData = completeErr?.response?.data;
+                        if (completeErr?.response?.status === 422 && errData?.requiresForm) {
+                            const missing = Array.isArray(errData.missingFields) ? errData.missingFields.join(', ') : 'required stage fields';
+                            Alert.alert("Additional Info Required", `Please fill ${missing} to complete stage transition.`);
+                            setSaving(false);
+                            return;
+                        }
                         const res = await api.put(`/activities/${id}`, payload, {
                             headers: { 'X-Idempotency-Key': idempotencyKey },
                         });
@@ -502,7 +524,7 @@ export default function OutcomeScreen() {
             //
             // We only need to sync the Deal stage if there's a linked deal.
             const entityId = savedActivity?.entityId || savedActivity?.relatedTo?.[0]?.id;
-            const entityType = (savedActivity?.entityType || savedActivity?.relatedTo?.[0]?.entityType || "Lead").toLowerCase();
+            const entityType = (savedActivity?.entityType || savedActivity?.relatedTo?.[0]?.model || savedActivity?.relatedTo?.[0]?.entityType || "Lead").toLowerCase();
             const dealId = savedActivity?.relatedTo?.find((r: any) => r.model?.toLowerCase() === "deal" || r.entityType?.toLowerCase() === "deal")?.id;
 
             if (entityId && entityType === "lead" && dealId) {
@@ -516,10 +538,12 @@ export default function OutcomeScreen() {
             // ────────────────────────────────────────────────────────────────────
 
             Alert.alert(
-                partialCommit ? "Outcome Saved" : "Success",
+                partialCommit ? "Outcome Saved" : (audioUploadFailed ? "Saved (Voice Memo Skipped)" : "Success"),
                 partialCommit
                     ? "Your outcome was saved, though background notifications were deferred by the server."
-                    : "Outcome logged successfully",
+                    : (audioUploadFailed
+                        ? "Outcome saved, but the audio voice memo upload could not complete."
+                        : "Outcome logged successfully"),
                 [{ text: "Done", onPress: () => router.back() }]
             );
         } catch (e) {

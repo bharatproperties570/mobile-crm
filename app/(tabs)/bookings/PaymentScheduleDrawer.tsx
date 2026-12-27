@@ -50,22 +50,27 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
         const bd = res.data.data;
         setData(bd);
 
-        const dealVal = bd?.financials?.dealValue || 0;
-        const totalComm = bd?.financials?.totalCommission || Math.round(dealVal * 0.02); // Fallback 2%
+        const dealVal = bd?.totalDealAmount || bd?.financials?.dealValue || 0;
+        const sPct = bd?.sellerBrokeragePercent ?? bd?.financials?.commissionSeller ?? 1;
+        const bPct = bd?.buyerBrokeragePercent ?? bd?.financials?.commissionBuyer ?? 1;
+        const totalComm = bd?.totalCommissionAmount ?? bd?.financials?.totalCommission ?? Math.round(dealVal * ((Number(sPct) + Number(bPct)) / 100));
 
         setCommissionForm({
-          sellerCommissionPercent: String(bd.financials?.commissionSeller || '1'),
-          buyerCommissionPercent: String(bd.financials?.commissionBuyer || '1'),
+          sellerCommissionPercent: String(sPct),
+          buyerCommissionPercent: String(bPct),
           totalCommission: String(totalComm),
           commissionReceived: String(bd.commissionReceived || '0'),
           channelPartnerCommissionReceived: String(bd.channelPartnerCommissionReceived || '0')
         });
 
         if (bd.paymentSchedule?.length) {
-            setScheduleRows(bd.paymentSchedule);
+            setScheduleRows(bd.paymentSchedule.map((row: any) => ({
+              ...row,
+              dueDate: row?.dueDate ? String(row.dueDate).slice(0, 10) : '',
+            })));
         } else {
           setScheduleRows([
-            { id: '1', label: 'Token Amount', dueDate: bd?.dealDate?.split?.('T')[0] || new Date().toISOString().split('T')[0], dueAmount: Math.round(dealVal * 0.05), status: 'Pending', paidAmount: 0 },
+            { id: '1', label: 'Token Amount', dueDate: (bd?.bookingDate || bd?.dealDate)?.split?.('T')[0] || new Date().toISOString().split('T')[0], dueAmount: Math.round(dealVal * 0.05), status: 'Pending', paidAmount: 0 },
             { id: '2', label: 'Agreement Execution', dueDate: '', dueAmount: Math.round(dealVal * 0.15), status: 'Pending', paidAmount: 0 },
             { id: '3', label: 'First Installment', dueDate: '', dueAmount: Math.round(dealVal * 0.30), status: 'Pending', paidAmount: 0 },
             { id: '4', label: 'Final Settlement', dueDate: '', dueAmount: Math.round(dealVal * 0.50), status: 'Pending', paidAmount: 0 },
@@ -88,7 +93,22 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
     if (!booking?._id) return;
     setSaving(true);
     try {
-      await api.patch(`/bookings/${booking._id}/commission`, commissionForm);
+      const dealVal = Number(data?.totalDealAmount || data?.financials?.dealValue || 0);
+      const sPct = Number(commissionForm.sellerCommissionPercent) || 0;
+      const bPct = Number(commissionForm.buyerCommissionPercent) || 0;
+      const sAmt = Math.round((dealVal * sPct) / 100);
+      const bAmt = Math.round((dealVal * bPct) / 100);
+      const totalComm = Number(commissionForm.totalCommission) || (sAmt + bAmt);
+
+      await api.patch(`/bookings/${booking._id}/commission`, {
+        sellerBrokeragePercent: sPct,
+        buyerBrokeragePercent: bPct,
+        sellerBrokerageAmount: sAmt,
+        buyerBrokerageAmount: bAmt,
+        totalCommissionAmount: totalComm,
+        commissionReceived: Number(commissionForm.commissionReceived) || 0,
+        channelPartnerCommissionReceived: Number(commissionForm.channelPartnerCommissionReceived) || 0,
+      });
       toast.show({ type: 'success', text1: 'Commission details updated' });
       await fetchFull();
       onUpdate?.();
@@ -147,30 +167,49 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
       }
       setRecordingPay(true);
       try {
+          const targetRow = scheduleRows[idx];
+          const isValidScheduleId = targetRow?._id && /^[a-f0-9]{24}$/i.test(String(targetRow._id));
           const res = await recordBookingPayment(booking._id, {
-              amount: amt,
+              ...(isValidScheduleId ? { scheduleItemId: String(targetRow._id) } : {}),
+              label: targetRow?.label || 'Installment',
+              dueAmount: Number(targetRow?.dueAmount) || amt,
+              dueDate: targetRow?.dueDate || undefined,
+              paidAmount: amt,
               paymentMode: payMode,
-              paymentPurpose: scheduleRows[idx]?.label || 'Installment',
-              referenceNumber: payRef.trim() || undefined,
+              paymentPurpose: targetRow?.label || 'Installment',
+              referenceNo: payRef.trim() || undefined,
               paidDate: new Date().toISOString().split('T')[0],
           });
-          const payments = res?.data?.payments || res?.data?.transactions || [];
-          const createdPayId = res?.paymentId || payments?.[payments.length - 1]?._id;
+          const updatedSchedule = res?.data?.paymentSchedule || [];
+          const createdPayId =
+              (isValidScheduleId ? String(targetRow._id) : undefined) ||
+              updatedSchedule?.[idx]?._id ||
+              updatedSchedule?.[updatedSchedule.length - 1]?._id ||
+              res?.paymentId;
+
+          let receiptWarn = false;
           if (receiptFile && createdPayId) {
-              await uploadPaymentReceipt(booking._id, String(createdPayId), receiptFile.uri, receiptFile.name, receiptFile.mimeType).catch(() => {});
+              try {
+                  await uploadPaymentReceipt(booking._id, String(createdPayId), receiptFile.uri, receiptFile.name, receiptFile.mimeType);
+              } catch {
+                  receiptWarn = true;
+              }
           }
           setScheduleRows(prev => {
               const newRows = [...prev];
               newRows[idx].paidAmount = (newRows[idx].paidAmount || 0) + amt;
-              newRows[idx].status = newRows[idx].paidAmount >= newRows[idx].dueAmount ? 'Paid' : 'Partially Paid';
+              newRows[idx].status = newRows[idx].paidAmount >= newRows[idx].dueAmount ? 'Paid' : 'Partial';
               return newRows;
           });
           setPayModalIdx(null);
-          toast.show({ type: 'success', text1: 'Payment & receipt recorded' });
+          toast.show({
+              type: receiptWarn ? 'info' : 'success',
+              text1: receiptWarn ? 'Payment recorded (receipt upload pending)' : 'Payment recorded'
+          });
           await fetchFull();
           onUpdate?.();
-      } catch {
-          toast.show({ type: 'error', text1: 'Failed to record payment' });
+      } catch (err: any) {
+          toast.show({ type: 'error', text1: err?.response?.data?.message || 'Failed to record payment' });
       } finally {
           setRecordingPay(false);
       }
@@ -191,7 +230,7 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
       <ScrollView showsVerticalScrollIndicator={false}>
         {scheduleRows.map((row, idx) => {
             const isPaid = row.status === 'Paid';
-            const isPartial = row.status === 'Partially Paid';
+            const isPartial = row.status === 'Partial' || row.status === 'Partially Paid';
             const statusColor = isPaid ? '#10B981' : isPartial ? '#F59E0B' : '#EF4444';
             return (
               <View key={idx} style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
@@ -264,7 +303,7 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
   );
 
   const renderCommission = () => {
-      const dealVal = data?.financials?.dealValue || 0;
+      const dealVal = data?.totalDealAmount || data?.financials?.dealValue || 0;
       const totalC = Number(commissionForm.totalCommission) || 0;
       const received = Number(commissionForm.commissionReceived) || 0;
       const pending = totalC - received;

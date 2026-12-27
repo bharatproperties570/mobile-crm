@@ -88,6 +88,21 @@ export default function RentalVisitToursScreen() {
             .filter(Boolean);
         try {
             const res = await optimizeVisitStops(propIds);
+            const orderedIds: string[] = Array.isArray(res?.orderedIds) ? res.orderedIds.map(String) : [];
+            if (orderedIds.length > 0 && activeBatch?._id) {
+                const orderMap = new Map(orderedIds.map((id, i) => [id, i]));
+                setBatches((prev) =>
+                    prev.map((b) => {
+                        if (b._id !== activeBatch._id || !Array.isArray(b.visits)) return b;
+                        const sortedVisits = [...b.visits].sort((v1, v2) => {
+                            const id1 = String(v1.propertyId?._id || v1.propertyId || '');
+                            const id2 = String(v2.propertyId?._id || v2.propertyId || '');
+                            return (orderMap.get(id1) ?? 999) - (orderMap.get(id2) ?? 999);
+                        });
+                        return { ...b, visits: sortedVisits };
+                    })
+                );
+            }
             Alert.alert(
                 res?.optimized ? 'Route Optimized' : 'Route Checked',
                 res?.optimized
@@ -133,7 +148,7 @@ export default function RentalVisitToursScreen() {
                 visit._id,
                 {
                     status: 'Started',
-                    ...(gps ? { gpsCheckIn: { lat: gps.latitude, lng: gps.longitude, capturedAt: gps.capturedAt } } : {}),
+                    ...(gps ? { gpsCheckIn: { latitude: gps.latitude, longitude: gps.longitude, capturedAt: gps.capturedAt } } : {}),
                 },
                 `Start Stop ${visit.propertyId?.unitNo || ''}`
             );
@@ -388,7 +403,7 @@ export default function RentalVisitToursScreen() {
                             </View>
                             <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textMuted, marginBottom: 6 }}>NEXT ACTION</Text>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
-                                {['Apply Now', 'Second Visit', 'Follow Up Call', 'Negotiate Terms', 'Drop Property'].map((act) => (
+                                {['Shortlist for Offer', 'Second Visit', 'Follow Up Call', 'Negotiate Rent', 'Proceed to Application', 'Drop Property'].map((act) => (
                                     <TouchableOpacity
                                         key={act}
                                         style={[styles.pillChoice, { borderColor: nextAction === act ? '#2563EB' : theme.borderStrong, backgroundColor: nextAction === act ? '#2563EB18' : 'transparent' }]}

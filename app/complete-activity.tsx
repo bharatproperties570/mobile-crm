@@ -7,7 +7,7 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { completeActivity, getActivityById } from "@/services/activities.service";
-import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
+import { safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
@@ -71,26 +71,44 @@ export default function CompleteActivityScreen() {
     const handleSave = async () => {
         console.log("[CompleteActivity] handleSave pressed");
         setSaving(true);
+        const primaryOutcome = formData.callOutcome || formData.meetingOutcomeStatus || formData.completionResult || "Completed";
         const completionPayload = {
-            outcome: formData.callOutcome || formData.meetingOutcomeStatus || formData.completionResult || "Completed",
-            outcomeReason: "", // Optional reason
+            outcome: primaryOutcome,
+            outcomeReason: formData.outcomeReason || "",
             completionNotes: formData.clientFeedback,
-            stageFormData: {} // Backend can request this if needed
+            stageFormData: {
+                direction: formData.direction,
+                completionDate: formData.completionDate,
+                completionTime: formData.completionTime,
+                meetingOutcomeStatus: formData.meetingOutcomeStatus || primaryOutcome,
+                callOutcome: formData.callOutcome,
+                visitedProperties: formData.visitedProperties,
+                clientFeedback: formData.clientFeedback,
+            }
         };
 
-        const res = await safeApiCall(() => completeActivity(params.id, completionPayload));
+        const res = await safeApiCallSingle<any>(() => completeActivity(params.id, completionPayload));
         setSaving(false);
 
         if (!res.error) {
-            // Global Sync Dispatch
+            const respBody = res.raw || res.data || {};
+            if (respBody.requiresForm) {
+                const missing = Array.isArray(respBody.missingFields) ? respBody.missingFields.join(", ") : "required stage fields";
+                Alert.alert("Additional Info Required", `Activity completed, but stage transition requires: ${missing}`);
+                return;
+            }
+            if (respBody.sequenceGuardBlocked) {
+                Alert.alert("Sequence Guard Notice", respBody.message || "Stage transition blocked by Sequence Guard.");
+                return;
+            }
+
             const { emitSyncEvent, SyncEvents } = require("@/utils/sync-events");
             emitSyncEvent(SyncEvents.ACTIVITY_COMPLETED, { id: params.id, entityId: formData.entityId || formData.relatedTo?.[0]?.id });
             emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: formData.entityId || formData.relatedTo?.[0]?.id });
 
-            if ((res.data as any)?.stageChanged) {
-                console.log(`[StageEngine] Backend triggered stage change: ${(res.data as any).prevStage} -> ${(res.data as any).newStage}`);
+            if (respBody?.stageChanged) {
+                console.log(`[StageEngine] Backend triggered stage change: ${respBody.prevStage} -> ${respBody.newStage}`);
             }
-            // ─────────────────────────────────────────────────────────────────
 
             Alert.alert("Success", "Outcome logged successfully", [
                 { text: "OK", onPress: () => router.canGoBack() ? router.back() : router.replace("/(tabs)/activities") }
@@ -291,6 +309,40 @@ export default function CompleteActivityScreen() {
                                 />
                             </View>
                         ))}
+                    </Section>
+                )}
+
+                {/* Email Form */}
+                {params.actType === "Email" && (
+                    <Section title="Email Delivery Status" color="#2563EB">
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Mail Outcome</Text>
+                        <View style={styles.chipGrid}>
+                            {MAIL_STATUSES.map(ms => {
+                                const active = formData.completionResult === ms;
+                                return (
+                                    <TouchableOpacity
+                                        key={ms}
+                                        style={[
+                                            styles.chip,
+                                            { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
+                                            active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                        ]}
+                                        onPress={() => setFormData((p: any) => ({ ...p, completionResult: ms }))}
+                                    >
+                                        <Text style={[styles.chipText, { color: ft.secondaryText }, active && styles.activeChipText]}>{ms}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 16 }]}>Email Notes</Text>
+                        <TextInput
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, height: 100, textAlignVertical: 'top' }]}
+                            multiline
+                            value={formData.clientFeedback}
+                            onChangeText={t => setFormData((p: any) => ({ ...p, clientFeedback: t }))}
+                            placeholder="Response summary..."
+                            placeholderTextColor={ft.mutedText}
+                        />
                     </Section>
                 )}
 

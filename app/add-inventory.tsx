@@ -13,7 +13,7 @@ import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
-import { safeApiCall } from "@/services/api.helpers";
+import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import {
     FormSectionHeader,
@@ -268,52 +268,75 @@ export default function AddInventoryScreen() {
                     const res = await api.get(`/inventory/${id}`);
                     const inv = res.data?.data || res.data;
                     if (inv) {
+                        const extractId = (v: any): string => (typeof v === 'object' && v !== null ? String(v._id || v.id || '') : String(v || ''));
+                        const extractLabel = (v: any): string => (typeof v === 'object' && v !== null ? String(v.lookup_value || v.name || '') : String(v || ''));
+                        const rawSize = inv.size;
+                        const sizeStr = typeof rawSize === 'object' && rawSize !== null
+                            ? (rawSize.value !== undefined && rawSize.value !== null ? String(rawSize.value) : "")
+                            : String(rawSize ?? "");
+                        const primaryIntent = Array.isArray(inv.intent) ? inv.intent[0] : inv.intent;
+
+                        const ownerLinks: OwnerLink[] = (inv.owners || []).map((o: any) => ({
+                            id: extractId(o),
+                            name: o?.name || o?.fullName || "Owner",
+                            mobile: o?.mobile || o?.phone || o?.phones?.[0]?.number || "",
+                            role: "Property Owner" as const,
+                        })).filter((o: OwnerLink) => Boolean(o.id));
+
+                        const associateLinks: OwnerLink[] = (inv.associates || []).map((a: any) => {
+                            const contactObj = typeof a?.contact === 'object' && a?.contact !== null ? a.contact : a;
+                            return {
+                                id: extractId(a?.contact || a),
+                                name: contactObj?.name || contactObj?.fullName || "Associate",
+                                mobile: contactObj?.mobile || contactObj?.phone || contactObj?.phones?.[0]?.number || "",
+                                role: "Associate" as const,
+                                relationship: a?.relationship || "Associate",
+                            };
+                        }).filter((a: OwnerLink) => Boolean(a.id));
+
                         setForm({
                             ...INITIAL,
-                            category: inv.category?.lookup_value || inv.category || "Residential",
-                            subCategory: inv.subCategory?.lookup_value || inv.subCategory || "",
+                            category: extractLabel(inv.category) || "Residential",
+                            subCategory: extractLabel(inv.subCategory) || "",
                             unitNo: inv.unitNo || inv.unitNumber || "",
-                            unitType: inv.unitType?.lookup_value || inv.unitType || "",
-                            unitConfig: inv.unitConfig || "",
-                            projectName: inv.projectName || "",
-                            projectId: inv.projectId || "",
+                            unitType: extractLabel(inv.unitType) || "",
+                            unitConfig: extractLabel(inv.unitConfig) || "",
+                            projectName: extractLabel(inv.projectId) || inv.projectName || "",
+                            projectId: extractId(inv.projectId),
                             block: inv.block || "",
-                            size: inv.size || "",
-                            direction: inv.direction?.lookup_value || inv.direction || "",
-                            facing: inv.facing?.lookup_value || inv.facing || "",
-                            roadWidth: inv.roadWidth || "",
-                            ownership: inv.ownership || "",
+                            size: sizeStr,
+                            direction: extractLabel(inv.direction) || "",
+                            facing: extractLabel(inv.facing) || "",
+                            roadWidth: extractLabel(inv.roadWidth) || "",
+                            ownership: extractLabel(inv.ownership) || "",
                             builtupDetail: inv.builtupDetail || "",
-                            builtupType: inv.builtupType || "",
-                            builtupDetails: inv.builtupDetails || [{ floor: "Ground Floor", cluster: "", length: "", width: "", totalArea: "" }],
-                            possessionStatus: inv.possessionStatus || "",
-                            furnishType: inv.furnishType || "",
+                            builtupType: extractLabel(inv.builtupType) || "",
+                            builtupDetails: Array.isArray(inv.builtupDetails) && inv.builtupDetails.length > 0
+                                ? inv.builtupDetails
+                                : [{ floor: "Ground Floor", cluster: "", length: "", width: "", totalArea: "" }],
+                            possessionStatus: extractLabel(inv.possessionStatus) || "",
+                            furnishType: extractLabel(inv.furnishType) || "",
                             address: {
-                                country: inv.address?.country || "",
-                                state: inv.address?.state || "",
-                                city: inv.address?.city || "",
-                                location: inv.address?.location || "",
-                                tehsil: inv.address?.tehsil || "",
-                                postOffice: inv.address?.postOffice || "",
-                                pincode: inv.address?.pincode || inv.address?.pinCode || "",
+                                country: extractId(inv.address?.country),
+                                state: extractId(inv.address?.state),
+                                city: extractId(inv.address?.city),
+                                location: extractId(inv.address?.location),
+                                tehsil: extractId(inv.address?.tehsil),
+                                postOffice: extractId(inv.address?.postOffice),
+                                pincode: extractId(inv.address?.pincode || inv.address?.pinCode),
                                 hNo: inv.address?.hNo || "",
                                 street: inv.address?.street || "",
                                 area: inv.address?.area || "",
                             },
-                            owners: (inv.owners || []).map((o: any) => ({
-                                id: o._id || o.id,
-                                name: o.name || o.fullName,
-                                mobile: o.mobile || o.phone || "",
-                                role: "Property Owner"
-                            })),
-                            assignedTo: inv.assignedTo?._id || inv.assignedTo || "",
-                            team: inv.team?._id || inv.team || "",
-                            teams: Array.isArray(inv.teams) ? inv.teams.map((t: any) => t._id || t) : (inv.team ? [inv.team._id || inv.team] : []),
-                            status: inv.status?.lookup_value || inv.status || "Available",
-                            intent: inv.intent?.lookup_value || inv.intent || "Sell",
+                            owners: [...ownerLinks, ...associateLinks],
+                            assignedTo: extractId(inv.assignedTo),
+                            team: extractId(inv.team),
+                            teams: Array.isArray(inv.teams) ? inv.teams.map(extractId).filter(Boolean) : (inv.team ? [extractId(inv.team)].filter(Boolean) : []),
+                            status: extractLabel(inv.status) || "Available",
+                            intent: extractLabel(primaryIntent) || "Sell",
                             visibleTo: inv.visibleTo || "Everyone",
                         });
-                        if (inv.sizeId) setSelectedSizeId(inv.sizeId);
+                        if (inv.sizeId || inv.sizeConfig) setSelectedSizeId(extractId(inv.sizeId || inv.sizeConfig));
                     }
                 } catch (e) {
                     console.error("[InventoryUI] Fetch inventory failed", e);
@@ -390,8 +413,8 @@ export default function AddInventoryScreen() {
                     city: form.address.city,
                     location: form.address.location,
                     area: form.address.area || form.address.location, // Fallback area to location if empty
-                    india: "India"
                 },
+                ...(selectedSizeId ? { sizeConfig: selectedSizeId } : {}),
                 
                 owners: form.owners.filter(o => o.role === 'Property Owner').map(o => o.id),
                 associates: form.owners.filter(o => o.role === 'Associate').map(o => ({ contact: o.id, relationship: o.relationship })),
@@ -403,8 +426,8 @@ export default function AddInventoryScreen() {
             }
 
             const res = id 
-                ? await safeApiCall(() => api.put(`/inventory/${id}`, payload)) 
-                : await safeApiCall(() => api.post("/inventory", payload));
+                ? await safeApiCallSingle(() => api.put(`/inventory/${id}`, payload)) 
+                : await safeApiCallSingle(() => api.post("/inventory", payload));
 
             if (!res.error) {
                 console.log('[DEBUG-INVENTORY] Save Successful');
@@ -735,8 +758,21 @@ export default function AddInventoryScreen() {
                 <SearchableDropdown visible={activeLocDropdown === 'state'} onClose={() => setActiveLocDropdown(null)} options={states.map(s => ({ label: s.lookup_value, value: s._id }))} placeholder="Search State" onSelect={setAddress('state')} />
                 <SearchableDropdown visible={activeLocDropdown === 'city'} onClose={() => setActiveLocDropdown(null)} options={cities.map(c => ({ label: c.lookup_value, value: c._id }))} placeholder="Search City" onSelect={setAddress('city')} />
                 <SearchableDropdown visible={activeLocDropdown === 'location'} onClose={() => setActiveLocDropdown(null)} options={locations.map(l => ({ label: l.lookup_value, value: l._id }))} placeholder="Search Location" onSelect={setAddress('location')} />
-                <SearchableDropdown visible={activeLocDropdown === 'team'} onClose={() => setActiveLocDropdown(null)} options={getLookupsByType("Team").map(l => ({ label: l.lookup_value, value: l._id }))} placeholder="Search Team" onSelect={(val) => setForm(f => ({ ...f, team: val, assignedTo: "" }))} />
-                <SearchableDropdown visible={activeLocDropdown === 'assignedTo'} onClose={() => setActiveLocDropdown(null)} options={users.filter(u => !form.team || u.team === form.team).map(u => ({ label: u.fullName || u.name, value: u._id || u.id }))} placeholder="Search User" onSelect={(val) => setForm(f => ({ ...f, assignedTo: val }))} />
+                <SearchableDropdown
+                    visible={activeLocDropdown === 'assignedTo'}
+                    onClose={() => setActiveLocDropdown(null)}
+                    options={users
+                        .filter(u => {
+                            if (form.teams.length > 0) {
+                                const uTeams = Array.isArray(u.teams) ? u.teams.map((t: any) => t?._id || t) : (u.team ? [(u.team as any)?._id || u.team] : []);
+                                return form.teams.some(tid => uTeams.includes(tid));
+                            }
+                            return !form.team || ((u.team as any)?._id || u.team) === form.team;
+                        })
+                        .map(u => ({ label: u.fullName || u.name, value: u._id || u.id }))}
+                    placeholder="Search User"
+                    onSelect={(val) => setForm(f => ({ ...f, assignedTo: val }))}
+                />
                 <SearchableDropdown visible={activeLocDropdown === 'listingAgent'} onClose={() => setActiveLocDropdown(null)} options={users.map(u => ({ label: u.fullName || u.name, value: u._id || u.id }))} placeholder="Search Listing Agent" onSelect={(val) => setForm(f => ({ ...f, listingAgent: val }))} />
                 <SearchableDropdown visible={activeLocDropdown === 'status'} onClose={() => setActiveLocDropdown(null)} options={getLookupsByType("Status").map(l => ({ label: l.lookup_value, value: l._id }))} placeholder="Search Status" onSelect={(val) => setForm(f => ({ ...f, status: val }))} />
                 <ContactSearchModal visible={isContactModalOpen} onClose={() => setIsContactModalOpen(false)} onSelect={(c) => setSelectedOwner(c)} />

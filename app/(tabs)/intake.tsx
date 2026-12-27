@@ -104,9 +104,29 @@ export default function IntakeScreen() {
             const mapped: ParsedDeal[] = [];
             list.forEach((doc: any) => {
                 const raw = doc?.raw_source_data?.text || doc?.description || doc?.contentSnippet || '';
-                const parsed: ParsedDeal | null = doc?.meta?.parsedData
+                let parsed: ParsedDeal | null = doc?.meta?.parsedData
                     ? doc.meta.parsedData
                     : (raw && typeof raw === 'string' ? parseDealContent(raw, parserConfig) : null);
+
+                if (!parsed && (doc?._id || doc?.title || doc?.status)) {
+                    const fallbackContacts = Array.isArray(doc?.contact_numbers)
+                        ? doc.contact_numbers.map((num: any) => ({ name: 'Contact', mobile: String(num) }))
+                        : [];
+                    parsed = {
+                        intent: (doc?.seller_intent as any) || 'SELL',
+                        category: 'Residential',
+                        type: doc?.source_type || 'Property',
+                        title: doc?.title || `${doc?.source_type || 'Intake'} (${doc?.status || 'Queued'})`,
+                        location: doc?.location || '',
+                        city: doc?.city || '',
+                        price: doc?.price ? String(doc.price) : '',
+                        size: doc?.size ? String(doc.size) : '',
+                        contacts: fallbackContacts,
+                        confidenceScore: doc?.status === 'Queued' ? 50 : 60,
+                        rawText: raw || doc?.source_url || doc?.title || '',
+                    } as unknown as ParsedDeal;
+                }
+
                 if (parsed) {
                     const i = mapped.length;
                     mapped.push(parsed);
@@ -231,10 +251,22 @@ export default function IntakeScreen() {
                         return shifted;
                     });
                 } else {
-                    // Fallback to local if meta is missing
+                    // Fallback to local if meta is missing, shifting existing itemMetas so indexes stay aligned
                     const segments = splitIntakeMessage(pastedText);
                     const parsed = segments.map(seg => parseDealContent(seg, parserConfig));
+                    const shiftBy = parsed.length;
                     setParsedItems(prev => [...parsed, ...prev]);
+                    if (shiftBy > 0) {
+                        setItemMetas(prev => {
+                            const shifted: Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }> = {
+                                0: docMeta,
+                            };
+                            Object.entries(prev).forEach(([k, v]) => {
+                                shifted[Number(k) + shiftBy] = v;
+                            });
+                            return shifted;
+                        });
+                    }
                 }
 
                 setPastedText('');
@@ -270,6 +302,11 @@ export default function IntakeScreen() {
                 setUrlInput('');
                 setIsModalOpen(false);
                 Alert.alert("URL Extracted", "Property listing parsed and added to Intake queue.");
+            } else if (res?.success) {
+                setUrlInput('');
+                setIsModalOpen(false);
+                Alert.alert("URL Queued", res?.message || "Listing queued for background extraction.");
+                await loadSavedIntakes(true);
             } else {
                 Alert.alert("No Deal Found", res?.message || "Could not extract structured deal data from URL.");
             }
@@ -356,6 +393,15 @@ export default function IntakeScreen() {
             parsingService.deleteIntake(meta._id).catch(() => {});
         }
         setParsedItems(prev => prev.filter((_, i) => i !== idx));
+        setItemMetas(prev => {
+            const reindexed: Record<number, IntakeCardMeta & { rawText?: string; wa_verification?: any }> = {};
+            Object.entries(prev).forEach(([k, v]) => {
+                const n = Number(k);
+                if (n < idx) reindexed[n] = v;
+                else if (n > idx) reindexed[n - 1] = v;
+            });
+            return reindexed;
+        });
     };
 
     const handleScanPhoto = async () => {
@@ -374,17 +420,34 @@ export default function IntakeScreen() {
             const ocrRes = await parsingService.processOCR(file.uri);
 
             if (ocrRes.success) {
-                // Use backend parsed data from OCR result
                 const backendData = ocrRes.data?.meta?.parsedData;
+                const rawText = typeof (ocrRes.data?.content || ocrRes.data?.text) === 'string'
+                    ? (ocrRes.data.content || ocrRes.data.text)
+                    : '';
                 if (backendData) {
                     setParsedItems(prev => [backendData, ...prev]);
+                    setItemMetas(prev => {
+                        const shifted: any = { 0: { _id: ocrRes.data?._id, status: ocrRes.data?.status } };
+                        Object.entries(prev).forEach(([k, v]) => { shifted[Number(k) + 1] = v; });
+                        return shifted;
+                    });
                     Alert.alert("Success", "Professional OCR complete. Deal extracted.");
-                } else {
-                    // Manual fallback if backend only returned text
-                    const text = ocrRes.data.content || ocrRes.data.text;
-                    const segments = splitIntakeMessage(text);
+                } else if (rawText.trim()) {
+                    const segments = splitIntakeMessage(rawText);
                     const parsed = segments.map(seg => parseDealContent(seg, parserConfig)).filter(p => p.confidenceScore > 10);
+                    const shiftBy = parsed.length;
                     setParsedItems(prev => [...parsed, ...prev]);
+                    if (shiftBy > 0) {
+                        setItemMetas(prev => {
+                            const shifted: any = { 0: { _id: ocrRes.data?._id, status: ocrRes.data?.status, rawText } };
+                            Object.entries(prev).forEach(([k, v]) => { shifted[Number(k) + shiftBy] = v; });
+                            return shifted;
+                        });
+                    }
+                    Alert.alert("Success", `OCR extracted ${parsed.length} deal(s).`);
+                } else {
+                    Alert.alert("OCR Queued", ocrRes.message || "Photo queued for background OCR processing.");
+                    await loadSavedIntakes(true);
                 }
             } else {
                 throw new Error(ocrRes.message || "OCR processing failed.");
@@ -435,7 +498,8 @@ export default function IntakeScreen() {
                     } else if (backendItems) {
                         setParsedItems(prev => [backendItems, ...prev]);
                     } else {
-                        Alert.alert("No Data", "No usable property deals found in archive files.");
+                        Alert.alert("Archive Queued", zipRes.message || "ZIP archive queued for background processing.");
+                        await loadSavedIntakes(true);
                     }
                 } else {
                     Alert.alert("Invalid Archive", "This ZIP file structure is not supported.");
@@ -444,20 +508,33 @@ export default function IntakeScreen() {
                 // OCR Path
                 const ocrRes = await parsingService.processOCR(file.uri);
                 if (ocrRes.success) {
-                    const segments = splitIntakeMessage(ocrRes.data.text);
-                    const parsed = segments.map(seg => parseDealContent(seg, parserConfig))
-                        .filter(p => p.confidenceScore > 10);
-                    setParsedItems(prev => [...parsed, ...prev]);
+                    const rawText = typeof (ocrRes.data?.text || ocrRes.data?.content) === 'string'
+                        ? (ocrRes.data.text || ocrRes.data.content)
+                        : '';
+                    if (rawText.trim()) {
+                        const segments = splitIntakeMessage(rawText);
+                        const parsed = segments.map(seg => parseDealContent(seg, parserConfig))
+                            .filter(p => p.confidenceScore > 10);
+                        setParsedItems(prev => [...parsed, ...prev]);
+                    } else {
+                        Alert.alert("OCR Queued", ocrRes.message || "Photo queued for background OCR processing.");
+                        await loadSavedIntakes(true);
+                    }
                 }
             } else if (file.name.toLowerCase().endsWith('.pdf')) {
                 const pdfRes = await parsingService.processPdf(file.uri, file.name);
                 if (pdfRes.success && pdfRes.data) {
-                    const text = pdfRes.data.content;
-                    const segments = splitIntakeMessage(text);
-                    const parsed = segments.map(seg => parseDealContent(seg, parserConfig))
-                        .filter(p => p.confidenceScore > 20);
-                    setParsedItems(prev => [...parsed, ...prev]);
-                    Alert.alert("Success", `Processed PDF and extracted ${parsed.length} deals.`);
+                    const text = typeof pdfRes.data.content === 'string' ? pdfRes.data.content : '';
+                    if (text.trim()) {
+                        const segments = splitIntakeMessage(text);
+                        const parsed = segments.map(seg => parseDealContent(seg, parserConfig))
+                            .filter(p => p.confidenceScore > 20);
+                        setParsedItems(prev => [...parsed, ...prev]);
+                        Alert.alert("Success", `Processed PDF and extracted ${parsed.length} deals.`);
+                    } else {
+                        Alert.alert("PDF Queued", pdfRes.message || "PDF queued for background extraction.");
+                        await loadSavedIntakes(true);
+                    }
                 } else {
                     Alert.alert("Error", pdfRes.message || "Failed to process PDF.");
                 }

@@ -25,7 +25,7 @@ export interface FieldRule {
     module: "lead" | "contact" | "deal" | "inventory" | "activity";
     ruleName: string;
     field: string;
-    ruleType: "MANDATORY" | "READ_ONLY" | "HIDDEN" | "VALIDATION" | "UNIQUE";
+    ruleType: "MANDATORY" | "READ_ONLY" | "READONLY" | "HIDDEN" | "VALIDATION" | "UNIQUE";
     isActive: boolean;
     matchType?: "AND" | "OR";
     conditions?: FieldRuleCondition[];
@@ -140,7 +140,10 @@ export const validateEntity = (
         hiddenFields: [],
     };
 
-    const activeRules = rules.filter(r => r.module === module && r.isActive);
+    const normTarget = String(module).toLowerCase().replace(/s$/, "");
+    const activeRules = rules.filter(
+        r => String(r.module || "").toLowerCase().replace(/s$/, "") === normTarget && r.isActive
+    );
 
     activeRules.forEach(rule => {
         const applies = evaluateConditions(data, rule);
@@ -159,7 +162,7 @@ export const validateEntity = (
         }
 
         // READ ONLY
-        if (rule.ruleType === "READ_ONLY") {
+        if (rule.ruleType === "READ_ONLY" || rule.ruleType === "READONLY") {
             result.readonlyFields.push(rule.field);
         }
 

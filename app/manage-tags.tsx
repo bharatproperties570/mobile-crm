@@ -6,6 +6,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 
@@ -13,6 +14,8 @@ export default function ManageTagsScreen() {
     const { id } = useLocalSearchParams<{ id: string }>();
     const router = useRouter();
     const { theme } = useTheme();
+    const { getLookupsByType } = useLookup();
+    const lookupTags = getLookupsByType("Tag").map((l: any) => l?.lookup_value).filter(Boolean);
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -33,9 +36,9 @@ export default function ManageTagsScreen() {
             let processedTags: string[] = [];
             
             if (Array.isArray(rawTags)) {
-                processedTags = rawTags;
+                processedTags = rawTags.map((t: any) => String(t).trim()).filter(t => Boolean(t) && t !== '-');
             } else if (typeof rawTags === 'string') {
-                processedTags = rawTags.split(',').map(t => t.trim()).filter(Boolean);
+                processedTags = rawTags.split(',').map(t => t.trim()).filter(t => Boolean(t) && t !== '-');
             }
             
             setTags(processedTags);
@@ -119,6 +122,31 @@ export default function ManageTagsScreen() {
                 </View>
 
                 <View style={styles.tagsContainer}>
+                    {lookupTags.length > 0 && (
+                        <View style={{ marginBottom: 18 }}>
+                            <Text style={[styles.sectionLabel, { color: theme.textLight }]}>CRM TAG PRESETS</Text>
+                            <View style={styles.tagsInner}>
+                                {lookupTags.map((preset: string) => {
+                                    const active = tags.includes(preset);
+                                    return (
+                                        <TouchableOpacity
+                                            key={preset}
+                                            onPress={() => active ? handleRemoveTag(preset) : setTags(prev => [...prev, preset])}
+                                            style={[
+                                                styles.tagChip,
+                                                {
+                                                    backgroundColor: active ? '#2563EB' : theme.card,
+                                                    borderColor: active ? '#2563EB' : theme.border,
+                                                }
+                                            ]}
+                                        >
+                                            <Text style={[styles.tagText, { color: active ? '#fff' : theme.text }]}>+ {preset}</Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </View>
+                        </View>
+                    )}
                     <Text style={[styles.sectionLabel, { color: theme.textLight }]}>ACTIVE TAGS</Text>
                     <ScrollView contentContainerStyle={styles.tagsInner}>
                         {(!tags || !Array.isArray(tags) || tags.length === 0) ? (

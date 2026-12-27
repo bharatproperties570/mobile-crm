@@ -6,6 +6,7 @@ import {
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
+import { addDealOffer } from "@/services/deals.service";
 import { useTheme } from "@/context/ThemeContext";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
@@ -34,6 +35,7 @@ export default function AddOffer() {
     });
 
     const [searchText, setSearchText] = useState("");
+    const [searchingLeads, setSearchingLeads] = useState(false);
     const [allLeads, setAllLeads] = useState<any[]>([]);
     const [showAll, setShowAll] = useState(false);
 
@@ -65,7 +67,8 @@ export default function AddOffer() {
                 }
                 
                 if (matchRes.data && matchRes.data.success) {
-                    setMatchingLeads(matchRes.data.data || []);
+                    const matched = matchRes.data.matchingLeads || matchRes.data.data || [];
+                    setMatchingLeads(Array.isArray(matched) ? matched : []);
                 }
             } catch (error) {
                 console.error("Error fetching offer context:", error);
@@ -82,16 +85,16 @@ export default function AddOffer() {
             Alert.alert("Input Needed", "Please enter at least 3 characters to search.");
             return;
         }
-        setLoading(true);
+        setSearchingLeads(true);
         try {
-            const res = await api.get("/leads", { params: { search: searchText, limit: 10 } });
+            const res = await api.get("/leads", { params: { search: searchText, limit: 15 } });
             const data = res.data.records || res.data.data?.records || res.data.data || [];
             setAllLeads(Array.isArray(data) ? data : []);
             setShowAll(true);
         } catch (e) {
             Alert.alert("Search Error", "Could not fetch leads list.");
         } finally {
-            setLoading(false);
+            setSearchingLeads(false);
         }
     };
 
@@ -109,32 +112,31 @@ export default function AddOffer() {
         setSaving(true);
         try {
             const offerBy = formData.leadName || "Prospect";
-            const offerData = {
-                round: (deal.negotiationRounds || []).length + 1,
+            const round = (deal.negotiationRounds || []).length + 1;
+            const amountNum = Number(formData.amount);
+            const counterNum = formData.counterAmount ? Number(formData.counterAmount) : 0;
+
+            // Atomically record in BOTH deal.offerHistory and deal.negotiationRounds via dedicated offer endpoint
+            const offerRes = await addDealOffer(String(dealId), {
+                round,
                 date: new Date().toISOString(),
                 offerBy,
-                buyerOffer: Number(formData.amount),
-                ownerCounter: formData.counterAmount ? Number(formData.counterAmount) : 0,
+                amount: amountNum,
+                counterAmount: counterNum,
                 status: formData.status,
-                notes: formData.conditions
-            };
+                conditions: formData.conditions,
+                note: formData.conditions,
+            });
 
-            const payload: any = {
-                negotiationRounds: [
-                    ...(deal.negotiationRounds || []),
-                    offerData
-                ],
-                associatedContact: formData.leadId,
-                stage: deal.stage === 'Closed' || deal.stage === 'Lost' ? deal.stage : 'Negotiation'
-            };
-
-            const res = await api.put(`/deals/${dealId}`, payload);
-            
-            if (res.data && (res.data.success || res.status === 200)) {
+            if (offerRes?.success) {
+                const nextStage = deal.stage === 'Closed' || deal.stage === 'Lost' ? deal.stage : 'Negotiation';
+                if (deal.stage !== nextStage) {
+                    await api.put(`/deals/${dealId}`, { stage: nextStage }).catch(() => {});
+                }
                 Alert.alert("Success", "Offer recorded and deal updated.");
                 router.back();
             } else {
-                throw new Error(res.data?.error || "Failed to save");
+                throw new Error(offerRes?.error || "Failed to save offer");
             }
         } catch (error: any) {
             console.error("[CRITICAL] Offer Save Error:", error.response?.data || error.message);
@@ -196,8 +198,12 @@ export default function AddOffer() {
                         onChangeText={setSearchText}
                         onSubmitEditing={handleSearchLeads}
                     />
-                    <TouchableOpacity onPress={handleSearchLeads}>
-                        <Ionicons name="search" size={20} color={ft.accentBlue} />
+                    <TouchableOpacity onPress={handleSearchLeads} disabled={searchingLeads}>
+                        {searchingLeads ? (
+                            <ActivityIndicator size="small" color={ft.accentBlue} />
+                        ) : (
+                            <Ionicons name="search" size={20} color={ft.accentBlue} />
+                        )}
                     </TouchableOpacity>
                 </View>
 

@@ -237,17 +237,25 @@ export default function PromoteStudioScreen() {
             };
         }
         if (key === "youtube") {
-            const c = Boolean(googleStatus?.youtubeConnected || googleStatus?.connected || unifiedStatus?.youtube?.connected);
+            const c = Boolean(
+                googleStatus?.services?.youtube ||
+                googleStatus?.youtubeConnected ||
+                unifiedStatus?.youtube?.connected
+            );
             return {
                 connected: c,
-                detail: c ? "YouTube Channel" : "Requires Google",
+                detail: c ? "YouTube Channel" : "Requires YouTube Scope",
             };
         }
         if (key === "google_business") {
-            const c = Boolean(googleStatus?.gbpConnected || googleStatus?.connected || unifiedStatus?.googleBusiness?.connected);
+            const c = Boolean(
+                googleStatus?.services?.business ||
+                googleStatus?.gbpConnected ||
+                unifiedStatus?.googleBusiness?.connected
+            );
             return {
                 connected: c,
-                detail: c ? "GBP Location" : "Requires Google",
+                detail: c ? "GBP Location" : "Requires GBP Scope",
             };
         }
         const tw = Boolean(unifiedStatus?.twitter?.connected || unifiedStatus?.x?.connected);
@@ -296,17 +304,22 @@ export default function PromoteStudioScreen() {
                 return;
             }
             const res = await ImagePicker.launchImageLibraryAsync({
-                mediaTypes: ["images"],
+                mediaTypes: platform === "youtube" || format === "reel" ? ["images", "videos"] : ["images"],
                 quality: 0.85,
             });
             if (res.canceled || !res.assets?.[0]) return;
+            const picked = res.assets[0];
+            const isVideoAsset =
+                picked.type === "video" ||
+                String(picked.mimeType || "").startsWith("video/") ||
+                /\.(mp4|mov|m4v|webm|avi)$/i.test(String(picked.fileName || picked.uri || ""));
             setUploadingMedia(true);
-            const uploadRes = await socialService.uploadMediaAsset(res.assets[0]);
+            const uploadRes = await socialService.uploadMediaAsset(picked);
             const uploadedUrl = uploadRes?.url || uploadRes?.downloadUrl || uploadRes?.data?.url;
             if (uploadedUrl) {
                 setMediaUrl(String(uploadedUrl));
-                setMediaKind("image");
-                Toast.show({ type: "success", text1: "Media Uploaded", text2: "Ready for social publishing." });
+                setMediaKind(isVideoAsset ? "video" : "image");
+                Toast.show({ type: "success", text1: "Media Uploaded", text2: isVideoAsset ? "Video ready for publishing." : "Ready for social publishing." });
             } else {
                 Alert.alert("Upload Failed", uploadRes?.error || "Server did not return a media URL.");
             }

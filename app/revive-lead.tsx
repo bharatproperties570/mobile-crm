@@ -91,13 +91,40 @@ export default function ReviveLeadScreen() {
     };
 
     const handleRevive = async () => {
-        if (!formData.description) {
+        if (!formData.description.trim()) {
             Alert.alert("Required", "Please provide revival notes.");
             return;
         }
         setSaving(true);
         try {
-            await updateLead(id, { ...formData } as any);
+            // 1. Transition stage out of Terminal State FIRST so PUT /leads/:id is authorized
+            const stageRes = await updateLeadStage(id, "Prospect", {
+                activityType: "Call",
+                outcome: "Interested",
+                reason: formData.description.trim(),
+                triggeredBy: "activity"
+            });
+            if (stageRes?.success === false) {
+                throw new Error(stageRes?.error || "Could not transition lead stage to Prospect.");
+            }
+
+            // 2. Update lead requirements (never overwrite Lead.description with revival call note)
+            const leadUpdates: Record<string, any> = {
+                requirement: formData.requirement || undefined,
+                propertyType: formData.propertyType,
+                subType: formData.subType,
+                unitType: formData.unitType,
+                budgetMin: formData.budgetMin ? Number(formData.budgetMin) : undefined,
+                budgetMax: formData.budgetMax ? Number(formData.budgetMax) : undefined,
+                locCity: formData.locCity || undefined,
+                locArea: formData.locArea || undefined,
+                projectName: formData.projectName,
+                facing: formData.facing,
+                direction: formData.direction,
+            };
+            await updateLead(id, leadUpdates as any);
+
+            // 3. Log completed re-engagement activity
             const activityPayload = {
                 type: "Call",
                 subject: "Lead Revival Call",
@@ -107,7 +134,7 @@ export default function ReviveLeadScreen() {
                 dueTime: new Date().toTimeString().slice(0, 5),
                 priority: "High",
                 status: "Completed",
-                description: `[Mobile Revival] ${formData.description}`,
+                description: `[Mobile Revival] ${formData.description.trim()}`,
                 details: {
                     purpose: "Revival / Re-engagement",
                     callOutcome: "Connected",
@@ -119,15 +146,9 @@ export default function ReviveLeadScreen() {
             }
             await addActivity(activityPayload, { idempotencyKey: reviveActivityKeyRef.current });
             reviveActivityKeyRef.current = null;
-            await updateLeadStage(id, "Prospect", {
-                activityType: "Call",
-                outcome: "Interested",
-                reason: formData.description,
-                triggeredBy: "activity"
-            });
             Alert.alert("Success", "Lead revived!", [{ text: "OK", onPress: () => router.push(`/lead-detail?id=${id}`) }]);
-        } catch (error) {
-            Alert.alert("Error", "Revival failed");
+        } catch (error: any) {
+            Alert.alert("Error", error?.response?.data?.message || error?.message || "Revival failed");
         } finally {
             setSaving(false);
         }
@@ -179,7 +200,51 @@ export default function ReviveLeadScreen() {
                         );
                     })}
                 </View>
-                <View style={styles.row}>
+                {categories.length > 0 && (
+                    <>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 14 }]}>Property Category</Text>
+                        <View style={styles.chipRow}>
+                            {categories.map(it => {
+                                const selected = formData.propertyType.includes(it._id);
+                                return (
+                                    <TouchableOpacity
+                                        key={it._id}
+                                        style={[styles.chip, { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]}
+                                        onPress={() => setFormData(p => ({
+                                            ...p,
+                                            propertyType: selected ? p.propertyType.filter(x => x !== it._id) : [...p.propertyType, it._id]
+                                        }))}
+                                    >
+                                        <Text style={[styles.chipText, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{it.lookup_value}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </>
+                )}
+                {subCategories.length > 0 && (
+                    <>
+                        <Text style={[styles.label, { color: ft.secondaryText, marginTop: 14 }]}>Property Type</Text>
+                        <View style={styles.chipRow}>
+                            {subCategories.map(it => {
+                                const selected = formData.subType.includes(it._id);
+                                return (
+                                    <TouchableOpacity
+                                        key={it._id}
+                                        style={[styles.chip, { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]}
+                                        onPress={() => setFormData(p => ({
+                                            ...p,
+                                            subType: selected ? p.subType.filter(x => x !== it._id) : [...p.subType, it._id]
+                                        }))}
+                                    >
+                                        <Text style={[styles.chipText, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{it.lookup_value}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </>
+                )}
+                <View style={[styles.row, { marginTop: 14 }]}>
                     <View style={styles.flex1}>
                         <Text style={[styles.label, { color: ft.secondaryText }]}>Min Budget</Text>
                         <TextInput style={[styles.input, { backgroundColor: ft.inputBg, color: ft.primaryText, borderColor: ft.cardBorder }]} keyboardType="numeric" value={formData.budgetMin} onChangeText={v => setFormData(p => ({ ...p, budgetMin: v }))} />

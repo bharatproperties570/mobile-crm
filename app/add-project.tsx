@@ -171,6 +171,9 @@ export default function AddProjectScreen() {
                     const res = await safeApiCallSingle<Project>(() => api.get(`/projects/${id}`));
                     if (res.data) {
                         const p = res.data;
+                        const extractId = (v: any): string => (typeof v === 'object' && v !== null ? String(v._id || v.id || '') : String(v || ''));
+                        const toDateInput = (v: any): string => (v ? String(v).slice(0, 10) : '');
+                        const addr = (p.address || {}) as any;
                         setFormData({
                             ...p,
                             category: (p.category as any[])?.map(c => c.lookup_value || c) || [],
@@ -178,13 +181,30 @@ export default function AddProjectScreen() {
                             status: (p.status as any)?.lookup_value || p.status || "",
                             parkingType: (p.parkingType as any)?.lookup_value || p.parkingType || "",
                             developerName: (p.developerName as any)?.name || p.developerName || "",
+                            launchDate: toDateInput(p.launchDate),
+                            expectedCompletionDate: toDateInput(p.expectedCompletionDate),
+                            possessionDate: toDateInput(p.possessionDate),
+                            address: {
+                                ...addr,
+                                country: extractId(addr.country),
+                                state: extractId(addr.state),
+                                city: extractId(addr.city),
+                                location: extractId(addr.location),
+                                tehsil: extractId(addr.tehsil),
+                                postOffice: extractId(addr.postOffice),
+                                pincode: extractId(addr.pincode || addr.pinCode),
+                            },
                             blocks: (p.blocks || []).map(b => ({
                                 ...b,
                                 status: (b.status as any)?.lookup_value || b.status || "",
                                 parkingType: (b.parkingType as any)?.lookup_value || b.parkingType || "",
+                                launchDate: toDateInput((b as any).launchDate),
+                                expectedCompletionDate: toDateInput((b as any).expectedCompletionDate),
+                                possessionDate: toDateInput((b as any).possessionDate),
                             })),
                             teams: Array.isArray(p.teams) ? p.teams.map((t: any) => (t as any)?._id || t) : (p.team ? [(p.team as any)?._id || p.team] : []),
                             assignedTo: Array.isArray(p.assign) ? p.assign.map((u: any) => (u as any)?._id || u) : [],
+                            visibility: (p as any).visibleTo || (p as any).visibility || "Public",
                         });
                     }
                 } catch (e) {
@@ -199,7 +219,12 @@ export default function AddProjectScreen() {
 
     const filteredUsersByTeam = useMemo(() => {
         if (!formData.teams || formData.teams.length === 0) return users;
-        return users.filter(u => formData.teams?.includes(u.team));
+        return users.filter(u => {
+            const uTeams = Array.isArray((u as any).teams)
+                ? (u as any).teams.map((t: any) => t?._id || t)
+                : ((u as any).team ? [(u as any).team?._id || (u as any).team] : []);
+            return formData.teams?.some(tid => uTeams.includes(tid));
+        });
     }, [users, formData.teams]);
 
     const getLookupId = (cat: string, val: any) => {
@@ -231,10 +256,13 @@ export default function AddProjectScreen() {
             team: formData?.teams?.[0] || formData?.team,
             teams: formData?.teams,
             assign: formData?.assignedTo,
-            owner: formData?.assignedTo?.[0] || (formData as any)?.owner
+            owner: formData?.assignedTo?.[0] || (formData as any)?.owner,
+            visibleTo: (formData as any)?.visibility || (formData as any)?.visibleTo || "Team",
         };
+        delete (payload as any).visibility;
+        delete (payload as any).assignedTo;
 
-        const res = id ? await safeApiCall(() => api.put(`/projects/${id}`, payload)) : await safeApiCall(() => createProject(payload));
+        const res = id ? await safeApiCallSingle(() => api.put(`/projects/${id}`, payload)) : await safeApiCallSingle(() => createProject(payload));
         setLoading(false);
         if (!res.error) {
             Alert.alert("Success", id ? "Project updated successfully!" : "Project created successfully!");

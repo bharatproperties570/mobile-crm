@@ -54,6 +54,7 @@ export default function MarketingBroadcastScreen() {
     const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
     const [selectedContactGroups, setSelectedContactGroups] = useState<string[]>([]);
     const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+    const [leadSearch, setLeadSearch] = useState("");
 
     // WhatsApp Sender Account & Baileys Groups
     const [waAccounts, setWaAccounts] = useState<any[]>([]);
@@ -147,9 +148,9 @@ export default function MarketingBroadcastScreen() {
 
     const isSelectedBaileys = Boolean(
         selectedWaAccount &&
-            (selectedWaAccount.type === "baileys" ||
-                selectedWaAccount.provider === "baileys" ||
-                selectedWaAccount.isBaileys)
+            (String(selectedWaAccount.type || "").toLowerCase() === "baileys" ||
+                String(selectedWaAccount.provider || "").toLowerCase() === "baileys" ||
+                Boolean(selectedWaAccount.isBaileys))
     );
 
     useEffect(() => {
@@ -397,8 +398,36 @@ export default function MarketingBroadcastScreen() {
                             icon="sparkles-outline"
                             color="#10B981"
                         />
+                        {matchedLeads.length > 6 && (
+                            <TextInput
+                                style={{
+                                    backgroundColor: ft.inputBg,
+                                    borderColor: ft.cardBorder,
+                                    borderWidth: 1,
+                                    borderRadius: 10,
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 8,
+                                    color: ft.primaryText,
+                                    fontSize: 13,
+                                    marginBottom: 10,
+                                }}
+                                placeholder="Filter prospects by name or phone..."
+                                placeholderTextColor={ft.mutedText}
+                                value={leadSearch}
+                                onChangeText={setLeadSearch}
+                            />
+                        )}
                         <View style={styles.groupsContainer}>
-                            {matchedLeads.slice(0, 14).map((m: any, idx: number) => {
+                            {matchedLeads
+                                .filter((m: any) => {
+                                    const q = leadSearch.trim().toLowerCase();
+                                    if (!q) return true;
+                                    const l = m.lead || m;
+                                    const name = [l.firstName, l.lastName, l.name, l.mobile].filter(Boolean).join(" ").toLowerCase();
+                                    return name.includes(q);
+                                })
+                                .slice(0, 40)
+                                .map((m: any, idx: number) => {
                                 const l = m.lead || m;
                                 const lId = String(l._id || idx);
                                 const selected = selectedLeadIds.includes(lId);

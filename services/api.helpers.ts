@@ -143,6 +143,7 @@ export async function safeApiCall<T>(fn: () => Promise<any>): Promise<SafeApiRes
 
 export interface SafeApiSingleResponse<T> {
     data: T | null;
+    raw?: any;
     error: string | null;
     httpStatus?: number;
     backendCode?: string;
@@ -173,6 +174,7 @@ export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<Safe
         if (body && body.success === true && body.data && typeof body.data === 'object' && !Array.isArray(body.data)) {
             return {
                 data: body.data,
+                raw: body,
                 error: null,
                 ...(body.activityCommitted === true ? { activityCommitted: true } : {}),
                 ...(body.partial === true ? { partial: true } : {}),
@@ -185,7 +187,7 @@ export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<Safe
         const data = res && typeof res.success === 'boolean'
             ? (res.data && !Array.isArray(res.data) ? res.data : res)
             : (res?.data && !Array.isArray(res.data) ? res.data : res);
-        return { data, error: null };
+        return { data, raw: body, error: null };
     } catch (err: any) {
         const respData = err?.response?.data;
         const backendMessage = respData?.message;

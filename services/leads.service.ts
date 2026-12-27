@@ -184,6 +184,6 @@ export const createCuratedPortfolio = async (payload: {
 };
 
 export const recalculateLeadScore = async (leadId: string) => {
-    const res = await api.post(`/activities/leads/${encodeURIComponent(leadId)}/recalculate-score`);
+    const res = await api.post(`/activities/completion/leads/${encodeURIComponent(leadId)}/recalculate-score`);
     return res.data;
 };

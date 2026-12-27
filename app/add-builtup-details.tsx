@@ -19,7 +19,7 @@ export default function AddBuiltupDetailsScreen() {
     const router = useRouter();
     const { id, type } = useLocalSearchParams<{ id: string; type: string }>();
     const { theme } = useTheme();
-    const { propertyConfig, masterFields, getLookupValue } = useLookup();
+    const { propertyConfig, masterFields, getLookupValue, getLookupsByType } = useLookup();
 
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -64,9 +64,11 @@ export default function AddBuiltupDetailsScreen() {
 
             const subCatVal = getLookupValue('SubCategory', data.subCategory);
             const bTypeVal = getLookupValue('BuiltupType', data.builtupType);
+            const subCatId = typeof data.subCategory === 'object' && data.subCategory !== null ? data.subCategory._id : data.subCategory;
+            const bTypeId = typeof data.builtupType === 'object' && data.builtupType !== null ? data.builtupType._id : data.builtupType;
 
-            if (subCatVal && subCatVal !== "—") setSubCategory({ name: subCatVal, _id: data.subCategory });
-            if (bTypeVal && bTypeVal !== "—") setBuiltupType({ name: bTypeVal, _id: data.builtupType });
+            if (subCatVal && subCatVal !== "—") setSubCategory({ name: subCatVal, _id: subCatId });
+            if (bTypeVal && bTypeVal !== "—") setBuiltupType({ name: bTypeVal, _id: bTypeId });
 
             const initialDetails = (data.builtupDetails && data.builtupDetails.length > 0)
                 ? data.builtupDetails.map((row: any) => ({
@@ -324,10 +326,13 @@ export default function AddBuiltupDetailsScreen() {
             };
 
             if (type === 'Deal') {
-                payload.websiteMetadata = {
-                    ...entityData.websiteMetadata,
-                    featuredImage: heroImage
-                };
+                const isSafeRemoteUrl = typeof heroImage === 'string' && /^https?:\/\//i.test(heroImage);
+                if (isSafeRemoteUrl) {
+                    payload.websiteMetadata = {
+                        ...entityData?.websiteMetadata,
+                        featuredImage: heroImage
+                    };
+                }
             }
 
             const endpoint = type === 'Deal' ? `/deals/${id}` : `/inventory/${id}`;
@@ -472,9 +477,11 @@ export default function AddBuiltupDetailsScreen() {
                                     <TouchableOpacity onPress={() => updateBuiltupRow(idx, 'imageUrl', '')} style={{ marginLeft: 10, padding: 8, backgroundColor: '#fee2e2', borderRadius: 8 }}>
                                         <Ionicons name="close" size={16} color="#ef4444" />
                                     </TouchableOpacity>
-                                    <TouchableOpacity onPress={() => setHeroImage(row.imageUrl)} style={{ marginLeft: 10, padding: 8, backgroundColor: heroImage === row.imageUrl ? '#fef3c7' : theme.border, borderRadius: 8 }}>
-                                        <Ionicons name={heroImage === row.imageUrl ? "star" : "star-outline"} size={16} color={heroImage === row.imageUrl ? "#d97706" : theme.textLight} />
-                                    </TouchableOpacity>
+                                    {typeof row.imageUrl === 'string' && /^https?:\/\//i.test(row.imageUrl) && (
+                                        <TouchableOpacity onPress={() => setHeroImage(row.imageUrl)} style={{ marginLeft: 10, padding: 8, backgroundColor: heroImage === row.imageUrl ? '#fef3c7' : theme.border, borderRadius: 8 }}>
+                                            <Ionicons name={heroImage === row.imageUrl ? "star" : "star-outline"} size={16} color={heroImage === row.imageUrl ? "#d97706" : theme.textLight} />
+                                        </TouchableOpacity>
+                                    )}
                                 </View>
                             ) : row.uploading ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -497,7 +504,13 @@ export default function AddBuiltupDetailsScreen() {
                 <View style={styles.row}>
                     <View style={styles.col}>
                         <Text style={[styles.label, { color: theme.textLight }]}>POSSESSION STATUS</Text>
-                        <TouchableOpacity style={[styles.input, { borderColor: theme.border }]} onPress={() => openModal('possessionStatus', [{ name: 'Ready to Move' }, { name: 'Under Construction' }])}>
+                        <TouchableOpacity
+                            style={[styles.input, { borderColor: theme.border }]}
+                            onPress={() => {
+                                const dynamicPoss = getLookupsByType('PossessionStatus').map((l: any) => ({ name: l.lookup_value }));
+                                openModal('possessionStatus', dynamicPoss.length > 0 ? dynamicPoss : [{ name: 'Ready to Move' }, { name: 'Under Construction' }]);
+                            }}
+                        >
                             <Text style={{ color: possessionStatus ? theme.text : theme.textLight }}>{possessionStatus || "Select"}</Text>
                             <Ionicons name="chevron-down" size={16} color={theme.textLight} />
                         </TouchableOpacity>
@@ -508,10 +521,31 @@ export default function AddBuiltupDetailsScreen() {
                     </View>
                 </View>
 
+                <View style={styles.section}>
+                    <Text style={[styles.label, { color: theme.textLight }]}>OCCUPATION DATE (YYYY-MM-DD)</Text>
+                    <TextInput
+                        style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+                        placeholder="YYYY-MM-DD"
+                        placeholderTextColor={theme.textLight}
+                        value={occupationDate}
+                        onChangeText={setOccupationDate}
+                    />
+                </View>
+
                 {/* Furnishing */}
                 <View style={styles.section}>
                     <Text style={[styles.label, { color: theme.textLight }]}>FURNISH STATUS</Text>
-                    <TouchableOpacity style={[styles.input, { borderColor: theme.border }]} onPress={() => openModal('furnishType', [{ name: 'Fully Furnished' }, { name: 'Semi Furnished' }, { name: 'Unfurnished' }])}>
+                    <TouchableOpacity
+                        style={[styles.input, { borderColor: theme.border }]}
+                        onPress={() => {
+                            const dynamicFurnish = [
+                                ...getLookupsByType('FurnishType'),
+                                ...getLookupsByType('FurnishingStatus')
+                            ].map((l: any) => ({ name: l.lookup_value }));
+                            const uniqueFurnish = Array.from(new Map(dynamicFurnish.map(item => [item.name, item])).values());
+                            openModal('furnishType', uniqueFurnish.length > 0 ? uniqueFurnish : [{ name: 'Fully Furnished' }, { name: 'Semi Furnished' }, { name: 'Unfurnished' }]);
+                        }}
+                    >
                         <Text style={{ color: furnishType ? theme.text : theme.textLight }}>{furnishType || "Select Status"}</Text>
                         <Ionicons name="chevron-down" size={16} color={theme.textLight} />
                     </TouchableOpacity>

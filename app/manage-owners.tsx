@@ -14,6 +14,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
 import { getInventoryById, updateInventory, getSuggestedOwners, Inventory } from "@/services/inventory.service";
 import { getContacts, Contact, contactFullName, contactPhone } from "@/services/contacts.service";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
@@ -39,6 +40,17 @@ export default function ManageOwnersScreen() {
     const { id } = useLocalSearchParams<{ id: string }>();
     const router = useRouter();
     const { theme } = useTheme();
+    const { getLookupsByType } = useLookup();
+
+    const dynamicRelationships = (() => {
+        const fromLookups = [
+            ...getLookupsByType("Relation"),
+            ...getLookupsByType("RelationshipType"),
+        ]
+            .map((l: any) => l?.lookup_value)
+            .filter(Boolean);
+        return fromLookups.length > 0 ? Array.from(new Set(fromLookups)) : RELATIONSHIPS;
+    })();
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -118,12 +130,12 @@ export default function ManageOwnersScreen() {
         };
 
         if (linkRole === 'Property Owner') {
-            if (owners.some(o => (o._id || o) === newEntry._id)) {
+            if (owners.some(o => String(o?._id || o?.id || o) === String(newEntry._id))) {
                 return Alert.alert("Already Added", "This contact is already an owner.");
             }
             setOwners([...owners, { ...newEntry, role: 'Property Owner', source: linkSource }]);
         } else {
-            if (associates.some(a => (a._id || a) === newEntry._id)) {
+            if (associates.some(a => String(a?.contact?._id || a?.contact || a?._id || a) === String(newEntry._id))) {
                 return Alert.alert("Already Added", "This contact is already an associate.");
             }
             if (!linkRelationship) return Alert.alert("Input Required", "Please select a relationship for the associate.");
@@ -341,7 +353,7 @@ export default function ManageOwnersScreen() {
                                 <View style={styles.relationshipContainer}>
                                     <Text style={[styles.label, { color: theme.textLight }]}>Relationship</Text>
                                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.relScroll}>
-                                        {RELATIONSHIPS.map(rel => (
+                                        {dynamicRelationships.map(rel => (
                                             <TouchableOpacity
                                                 key={rel}
                                                 style={[styles.relChip, linkRelationship === rel && { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}

@@ -147,6 +147,7 @@ export default function AddActivityScreen() {
             meetingLocation: "",
             direction: "Outgoing Call",
             completionResult: "",
+            outcomeReason: "",
             meetingOutcomeStatus: "",
             completionDate: new Date().toISOString().split("T")[0],
             completionTime: new Date().toTimeString().slice(0, 5),
@@ -284,7 +285,9 @@ export default function AddActivityScreen() {
             }
 
             // 3. Fetch Activity Master Fields
-            const settingsRes: any = await safeApiCallSingle(() => getSystemSettingsByKey("activity_master_fields"));
+            const settingsRes: any = await safeApiCallSingle(() =>
+                getSystemSettingsByKey("activityMasterFields").catch(() => getSystemSettingsByKey("activity_master_fields"))
+            );
             if (!settingsRes.error && settingsRes.data) {
                 // safeApiCallSingle returns { data: settingRecord, error: null }
                 const settingValue = settingsRes.data.value;
@@ -369,6 +372,7 @@ export default function AddActivityScreen() {
                     mobile: selectedEntity.mobile
                 }],
                 completionResult: formData.details.completionResult, // Legacy top-level mapping
+                tasks: formData.type === "Task" ? formData.details.tasks : [],
                 details: {
                     ...formData.details,
                     clientFeedback: formData.clientFeedback, // Aligned with Web CRM
@@ -996,8 +1000,8 @@ export default function AddActivityScreen() {
                                         <TextInput
                                             style={[styles.input, { height: 60, textAlignVertical: "top" }]}
                                             multiline
-                                            value={formData.details.completionResult}
-                                            onChangeText={t => setFormData(p => ({ ...p, details: { ...p.details, completionResult: t } }))}
+                                            value={formData.details.outcomeReason || formData.details.completionResult}
+                                            onChangeText={t => setFormData(p => ({ ...p, details: { ...p.details, outcomeReason: t, completionResult: t } }))}
                                             placeholder="Why was this visit cancelled?"
                                         />
                                     </View>
@@ -1296,7 +1300,7 @@ export default function AddActivityScreen() {
                                         // Fetch Units from Deals
                                         setFetchingUnits(true);
                                         setIsUnitModalVisible(true);
-                                        const dealRes = await safeApiCall(() => getDeals({ projectName: tempProject?.name || "", block: item.name }));
+                                        const dealRes = await safeApiCall(() => getDeals({ projectName: tempProject?.name || "", block: item.name, limit: 500 }));
                                         const deals = extractList(dealRes.data);
                                         // Filter units that actually exist in deals
                                         const units = Array.from(new Set(deals.map((d: any) => d.unitNo).filter(Boolean))) as string[];
@@ -1317,7 +1321,7 @@ export default function AddActivityScreen() {
 
                                         setFetchingUnits(true);
                                         setIsUnitModalVisible(true);
-                                        const dealRes = await safeApiCall(() => getDeals({ projectName: tempProject?.name || "", block: "General" }));
+                                        const dealRes = await safeApiCall(() => getDeals({ projectName: tempProject?.name || "", block: "General", limit: 500 }));
                                         const deals = extractList(dealRes.data);
                                         const units = Array.from(new Set(deals.map((d: any) => d.unitNo).filter(Boolean))) as string[];
                                         setUnitNumbers(units);

@@ -44,7 +44,12 @@ export default function AddEmployeeScreen() {
     useEffect(() => {
         const loadLookups = async () => {
             try {
-                const res = await api.get("/lookups", { params: { limit: 2000 } });
+                const res = await api.get("/lookups", {
+                    params: {
+                        lookup_type: "ProfessionalCategory,ProfessionalSubCategory,ProfessionalDesignation",
+                        limit: 2000
+                    }
+                });
                 const all = res.data?.data || [];
                 setLookups(all);
 
@@ -60,7 +65,10 @@ export default function AddEmployeeScreen() {
     useEffect(() => {
         if (form.professionCategory) {
             const filtered = lookups
-                .filter((l: any) => l.lookup_type === 'ProfessionalSubCategory' && l.parent_lookup_id === form.professionCategory)
+                .filter((l: any) => {
+                    const pId = typeof l.parent_lookup_id === 'object' ? l.parent_lookup_id?._id : l.parent_lookup_id;
+                    return l.lookup_type === 'ProfessionalSubCategory' && String(pId || '') === String(form.professionCategory);
+                })
                 .map((l: any) => ({ label: l.lookup_value, value: l._id }));
             setSubCategories(filtered);
         } else {
@@ -104,10 +112,17 @@ export default function AddEmployeeScreen() {
             const companyRes = await api.get(`/companies/${companyId}`);
             const company = companyRes.data?.data;
             if (company) {
-                const currentEmployees = company.employees || [];
-                if (!currentEmployees.includes(selectedContact._id)) {
+                const currentEmployeeIds = Array.from(
+                    new Set(
+                        (company.employees || [])
+                            .map((e: any) => String(typeof e === 'object' ? (e?._id || e?.id || '') : e || ''))
+                            .filter(Boolean)
+                    )
+                );
+                const targetId = String(selectedContact._id);
+                if (!currentEmployeeIds.includes(targetId)) {
                     await api.put(`/companies/${companyId}`, {
-                        employees: [...currentEmployees, selectedContact._id]
+                        employees: [...currentEmployeeIds, targetId]
                     });
                 }
             }

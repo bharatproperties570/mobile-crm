@@ -12,7 +12,7 @@ import { useTheme, SPACING } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
-import { extractList, safeApiCall } from "@/services/api.helpers";
+import { extractList, safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import api from "@/services/api";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
@@ -211,15 +211,49 @@ export default function AddDealScreen() {
                     const existing = await getDealById(id);
                     if (existing) {
                         const d = existing.data || existing;
+                        const extractId = (v: any): string => (typeof v === 'object' && v !== null ? String(v._id || v.id || '') : String(v || ''));
+                        const extractLabel = (v: any): string => (typeof v === 'object' && v !== null ? String(v.lookup_value || v.name || v.fullName || '') : String(v || ''));
+                        const rawSize = d.size;
+                        const normalizedSize = typeof rawSize === 'object' && rawSize !== null
+                            ? String(rawSize.value ?? '')
+                            : String(rawSize ?? '');
+                        const normalizedSizeUnit = (typeof rawSize === 'object' && rawSize !== null ? rawSize.unit : undefined) || d.sizeUnit || 'Sq.Ft.';
+                        const normalizedTeams = Array.isArray(d.teams)
+                            ? d.teams.map(extractId).filter(Boolean)
+                            : (d.team ? [extractId(d.team)].filter(Boolean) : []);
+
                         setFormData((prev: any) => ({
                             ...prev,
                             ...d,
                             price: String(d.price || ""),
                             quotePrice: String(d.quotePrice || ""),
                             ratePrice: String(d.ratePrice || ""),
+                            quoteRatePrice: String(d.quoteRatePrice || ""),
                             dealProbability: String(d.dealProbability || "50"),
-                            projectName: d.projectName || "",
-                            stage: d.stage || "Open"
+                            projectName: extractLabel(d.projectId) || d.projectName || "",
+                            projectId: extractId(d.projectId),
+                            inventoryId: extractId(d.inventoryId),
+                            size: normalizedSize,
+                            sizeUnit: normalizedSizeUnit,
+                            propertyType: extractLabel(d.propertyType),
+                            unitType: extractLabel(d.unitType),
+                            status: extractLabel(d.status) || "Open",
+                            intent: extractLabel(d.intent) || "Sell",
+                            dealType: extractLabel(d.dealType),
+                            transactionType: extractLabel(d.transactionType),
+                            source: extractLabel(d.source),
+                            teams: normalizedTeams,
+                            team: extractId(d.team) || normalizedTeams[0] || "",
+                            assignedTo: extractId(d.assignedTo),
+                            owner: d.owner || null,
+                            associatedContact: d.associatedContact || null,
+                            isOwnerSelected: Boolean(d.owner),
+                            isAssociateSelected: Boolean(d.associatedContact),
+                            expectedRent: String(d.financialDetails?.monthlyRent ?? d.expectedRent ?? ""),
+                            securityDeposit: String(d.financialDetails?.securityDeposit ?? d.securityDeposit ?? ""),
+                            leaseTermMonths: String(d.financialDetails?.leaseTermMonths ?? d.leaseTermMonths ?? ""),
+                            lockInMonths: String(d.financialDetails?.lockInMonths ?? d.lockInMonths ?? ""),
+                            stage: extractLabel(d.stage) || "Open",
                         }));
                     }
                 } 
@@ -266,8 +300,9 @@ export default function AddDealScreen() {
             try {
                 const params = new URLSearchParams();
                 params.append('area', formData.projectName);
+                params.append('limit', '500');
                 if (formData.block) {
-                    params.append('location', formData.block);
+                    params.append('block', formData.block);
                 }
                 const response = await api.get(`/inventory?${params.toString()}`);
                 if (response.data && (response.data.success || response.status === 200)) {
@@ -301,11 +336,13 @@ export default function AddDealScreen() {
                 ...formData,
                 unitNo,
                 inventoryId: unit._id,
-                propertyType: unit.type || unit.category || formData.propertyType,
-                category: unit.category || "",
-                subCategory: unit.subCategory || "",
-                size: unit.size ? String(unit.size) : formData.size,
-                sizeUnit: unit.sizeUnit || formData.sizeUnit,
+                propertyType: (typeof (unit.type || unit.category) === 'object' ? (unit.type?.lookup_value || unit.category?.lookup_value) : (unit.type || unit.category)) || formData.propertyType,
+                category: typeof unit.category === 'object' ? (unit.category?.lookup_value || '') : (unit.category || ""),
+                subCategory: typeof unit.subCategory === 'object' ? (unit.subCategory?.lookup_value || '') : (unit.subCategory || ""),
+                size: typeof unit.size === 'object' && unit.size !== null
+                    ? String(unit.size.value ?? '')
+                    : (unit.size !== undefined && unit.size !== null ? String(unit.size) : formData.size),
+                sizeUnit: (typeof unit.size === 'object' && unit.size !== null ? unit.size.unit : undefined) || unit.sizeUnit || formData.sizeUnit,
                 location: unit.location || unit.address?.city || formData.location,
 
                 // Detailed Data Inheritance
@@ -452,8 +489,23 @@ export default function AddDealScreen() {
                 payload.associatedContact = null;
             }
 
+            // Map rental financials into nested financialDetails expected by DealSchema
+            if (formData.intent === 'Rent' || formData.intent === 'Lease') {
+                payload.financialDetails = {
+                    ...(payload.financialDetails || {}),
+                    ...(payload.expectedRent !== undefined ? { monthlyRent: payload.expectedRent } : {}),
+                    ...(payload.securityDeposit !== undefined ? { securityDeposit: payload.securityDeposit } : {}),
+                    ...(payload.leaseTermMonths !== undefined ? { leaseTermMonths: payload.leaseTermMonths } : {}),
+                    ...(payload.lockInMonths !== undefined ? { lockInMonths: payload.lockInMonths } : {}),
+                };
+            }
+
             // Other populated drop downs
-            payload.teams = formData.teams.length > 0 ? formData.teams : (formData.team ? [formData.team] : []);
+            payload.teams = (formData.teams || []).map((t: any) => typeof t === 'object' ? (t?._id || t?.id) : t).filter(Boolean);
+            if (payload.teams.length === 0 && formData.team) {
+                const tid = typeof formData.team === 'object' ? (formData.team?._id || formData.team?.id) : formData.team;
+                if (tid) payload.teams = [tid];
+            }
             if (payload.assignedTo && typeof payload.assignedTo === 'object') payload.assignedTo = payload.assignedTo._id || payload.assignedTo.id;
 
             // Optional: If units is loaded, set inventoryId to sync inventory status
@@ -484,14 +536,14 @@ export default function AddDealScreen() {
             }
 
             const res = id
-                ? await safeApiCall(() => api.put(`/deals/${id}`, payload))
-                : await safeApiCall(() => api.post('/deals', payload));
+                ? await safeApiCallSingle<any>(() => api.put(`/deals/${id}`, payload))
+                : await safeApiCallSingle<any>(() => api.post('/deals', payload));
 
             
             if (!res.error) {
                 // Global Sync Dispatch
                 const { emitSyncEvent, SyncEvents } = require("@/utils/sync-events");
-                emitSyncEvent(SyncEvents.DEAL_UPDATED, { id: id || (res.data as any)?._id });
+                emitSyncEvent(SyncEvents.DEAL_UPDATED, { id: id || res.data?._id });
 
                 Alert.alert("✅ Success", `Deal ${id ? "updated" : "created"} successfully!`);
                 router.dismissAll();

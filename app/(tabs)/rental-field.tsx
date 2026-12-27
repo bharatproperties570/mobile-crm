@@ -20,6 +20,7 @@ import {
     getKycCases,
     uploadRentalKycDocument,
     getMaintenanceRequests,
+    authorizeMaintenanceWork,
     completeMaintenanceWork,
     MobileFieldSummaryPayload
 } from '@/services/rentalField.service';
@@ -463,25 +464,39 @@ export default function RentalFieldWorkspaceScreen() {
                                 ) : fieldRows.length === 0 ? (
                                     <Text style={{ color: theme.textMuted, textAlign: 'center', marginVertical: 24 }}>No active records found.</Text>
                                 ) : (
-                                    fieldRows.slice(0, 15).map((row: any, idx: number) => (
+                                    fieldRows.slice(0, 15).map((row: any, idx: number) => {
+                                        const dueAmt = Number(row.balanceAmount ?? row.totalDueAmount ?? row.amountDue ?? row.balanceDue ?? 0);
+                                        const statusLabel = row.overallStatus || row.status || 'Open';
+                                        const canCompleteMaint = ['Approved', 'In Progress'].includes(String(row.status || ''));
+                                        return (
                                         <View key={row._id || idx} style={[styles.queueItem, { backgroundColor: theme.background, borderColor: theme.border }]}>
                                             <View style={{ flex: 1 }}>
                                                 <Text style={[styles.queueTitle, { color: theme.text }]}>
-                                                    {row.title || row.periodKey || row.tenantName || row.caseNumber || `Record #${idx + 1}`}
+                                                    {row.title || row.periodKey || row.kycNumber || row.requestNumber || row.tenantName || row.caseNumber || `Record #${idx + 1}`}
                                                 </Text>
                                                 <Text style={[styles.queueMeta, { color: theme.textMuted }]}>
-                                                    Status: {row.status || 'Open'} {row.amountDue ? `• ₹${row.amountDue}` : ''}
+                                                    Status: {statusLabel}{dueAmt > 0 ? ` • ₹${dueAmt.toLocaleString('en-IN')}` : ''}
                                                 </Text>
                                             </View>
                                             {fieldSheet === 'collections' && (
                                                 <TouchableOpacity
                                                     onPress={async () => {
                                                         try {
+                                                            const tid = String(row.tenancyId?._id || row.tenancyId || '');
+                                                            if (!tid || dueAmt <= 0) {
+                                                                Alert.alert('Invalid Obligation', 'Missing tenancy or zero balance due.');
+                                                                return;
+                                                            }
+                                                            const ref = `MOB-${String(row.periodKey || 'RENT')}-${Date.now().toString().slice(-6)}`;
                                                             await recordManualRentalPayment({
-                                                                tenancyId: String(row.tenancyId?._id || row.tenancyId || ''),
-                                                                amount: Number(row.amountDue || row.balanceDue || 0),
+                                                                tenancyId: tid,
+                                                                obligationId: String(row._id),
+                                                                expectedAmount: dueAmt,
                                                                 purpose: 'MonthlyRent',
                                                                 paymentMode: 'UPI',
+                                                                receiptReference: ref,
+                                                                evidenceRef: `mobile-collect://${row._id}/${ref}`,
+                                                                idempotencyKey: `mob_pay_${row._id}_${row.periodKey || '1'}`,
                                                             });
                                                             Alert.alert('Recorded', 'Manual rent payment submitted.');
                                                             openFieldDesk('collections');
@@ -501,7 +516,12 @@ export default function RentalFieldWorkspaceScreen() {
                                                         if (docRes.canceled || !docRes.assets?.[0]) return;
                                                         const f = docRes.assets[0];
                                                         try {
-                                                            await uploadRentalKycDocument(String(row._id), f.uri, f.name || 'kyc.jpg', f.mimeType || 'image/jpeg');
+                                                            await uploadRentalKycDocument(String(row._id), f.uri, f.name || 'kyc.jpg', f.mimeType || 'image/jpeg', {
+                                                                partyRole: row.parties?.[0]?.role || 'Tenant',
+                                                                partyName: row.parties?.[0]?.fullName,
+                                                                docCategory: 'Identity',
+                                                                title: f.name || `KYC_${row.kycNumber || 'Doc'}`,
+                                                            });
                                                             Alert.alert('Uploaded', 'KYC document attached.');
                                                             openFieldDesk('kyc');
                                                         } catch (e: any) {
@@ -517,20 +537,30 @@ export default function RentalFieldWorkspaceScreen() {
                                                 <TouchableOpacity
                                                     onPress={async () => {
                                                         try {
-                                                            await completeMaintenanceWork(String(row._id), { remarks: 'Completed via Mobile Field Ops' });
-                                                            Alert.alert('Completed', 'Maintenance ticket marked complete.');
+                                                            if (!canCompleteMaint) {
+                                                                await authorizeMaintenanceWork(String(row._id), {
+                                                                    approvedCost: Number(row?.costAuthorization?.estimatedCost || 0),
+                                                                    ownerConsentStatus: 'Approved',
+                                                                    approvalRemarks: 'Authorized via Mobile Field Ops',
+                                                                });
+                                                                Alert.alert('Authorized', 'Ticket approved! Tap Complete once work is done.');
+                                                            } else {
+                                                                await completeMaintenanceWork(String(row._id), { remarks: 'Completed via Mobile Field Ops' });
+                                                                Alert.alert('Completed', 'Maintenance ticket marked complete.');
+                                                            }
                                                             openFieldDesk('maintenance');
                                                         } catch (e: any) {
-                                                            Alert.alert('Failed', e?.response?.data?.message || 'Could not complete ticket.');
+                                                            Alert.alert('Failed', e?.response?.data?.message || 'Could not update ticket.');
                                                         }
                                                     }}
-                                                    style={{ backgroundColor: '#D97706', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                                                    style={{ backgroundColor: canCompleteMaint ? '#D97706' : '#2563EB', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
                                                 >
-                                                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Complete</Text>
+                                                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>{canCompleteMaint ? 'Complete' : 'Approve'}</Text>
                                                 </TouchableOpacity>
                                             )}
                                         </View>
-                                    ))
+                                        );
+                                    })
                                 )}
                             </ScrollView>
                         </View>

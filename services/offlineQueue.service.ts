@@ -118,13 +118,14 @@ function sanitizeFlatPrimitives(obj: any, maxKeys = 15, maxStrLen = 80): Record<
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function sanitizePhotoEvidenceList(arr: any): Array<{ category?: string; url: string; caption?: string }> | undefined {
+function sanitizePhotoEvidenceList(arr: any): Array<{ category?: string; roomOrCategory?: string; url: string; caption?: string }> | undefined {
   if (!Array.isArray(arr)) return undefined;
   const cleaned = arr
     .filter((p) => p && typeof p.url === 'string' && !p.url.includes('X-Amz-'))
     .slice(0, 10)
     .map((p) => ({
       ...(p.category ? { category: String(p.category).slice(0, 50) } : {}),
+      ...(p.roomOrCategory ? { roomOrCategory: String(p.roomOrCategory).slice(0, 50) } : {}),
       url: String(p.url).slice(0, 280),
       ...(p.caption ? { caption: String(p.caption).slice(0, 100) } : {}),
     }));

@@ -12,7 +12,7 @@ import api from "@/services/api";
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
 import { getTeams } from "@/services/teams.service";
-import { safeApiCall } from "@/services/api.helpers";
+import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import { useUsers } from "@/context/UserContext";
 import { validateWithFieldRules } from "@/services/field-rules.service";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
@@ -156,48 +156,88 @@ export default function AddContactScreen() {
     const [localUsers, setLocalUsers] = useState<any[]>([]);
     // Address lookups handled by getLookupsByType
 
+    const extractId = (val: any): string => {
+        if (!val) return "";
+        if (typeof val === "object") return String(val._id || val.id || "");
+        return String(val);
+    };
+
+    const normalizeAddressState = (addr: any, fallback: ContactForm["personalAddress"]) => {
+        if (!addr || typeof addr !== "object") return fallback;
+        return {
+            ...fallback,
+            hNo: addr.hNo || "",
+            street: addr.street || "",
+            country: extractId(addr.country) || "India",
+            state: extractId(addr.state),
+            city: extractId(addr.city),
+            location: extractId(addr.location),
+            tehsil: extractId(addr.tehsil),
+            postOffice: extractId(addr.postOffice),
+            pinCode: extractId(addr.pincode || addr.pinCode),
+            area: addr.area || "",
+        };
+    };
+
+    // Load teams & users for both Create and Edit modes
+    useEffect(() => {
+        let mounted = true;
+        const loadSystemLists = async () => {
+            try {
+                const [teamsRes, usersRes] = await Promise.all([
+                    getTeams().catch(() => ({ data: [] })),
+                    api.get("/users?limit=1000").catch(() => ({ data: { data: [] } })),
+                ]);
+                if (!mounted) return;
+                setLocalTeams(Array.isArray(teamsRes?.data) ? teamsRes.data : []);
+                const uList = usersRes?.data?.data || usersRes?.data?.records || users || [];
+                setLocalUsers(Array.isArray(uList) ? uList : []);
+            } catch (e) {
+                console.warn("[ContactUI] System list load warning", e);
+            }
+        };
+        loadSystemLists();
+        return () => { mounted = false; };
+    }, [users]);
+
     useEffect(() => {
         if (id) {
             const fetchContact = async () => {
                 setLoadingContact(true);
                 try {
-                    const [res, teamsRes, usersRes] = await Promise.all([
-                        api.get(`/contacts/${id}`),
-                        getTeams(),
-                        api.get("/users?limit=1000")
-                    ]);
-                    
+                    const res = await api.get(`/contacts/${id}`);
                     const c = res.data?.data || res.data;
-                    setLocalTeams(teamsRes.data || []);
-                    setLocalUsers(usersRes.data?.data || []);
 
                     if (c) {
+                        const rawTeamList = Array.isArray(c.assignment?.team) && c.assignment.team.length > 0
+                            ? c.assignment.team
+                            : (Array.isArray(c.teams) && c.teams.length > 0 ? c.teams : (c.team ? [c.team] : []));
                         setForm({
                             ...INITIAL,
                             salutation: typeof c.title === 'object' ? c.title?.lookup_value : c.title || "Mr.",
-                            firstName: c.firstName || c.name?.split(' ')[0] || "",
-                            lastName: c.lastName || c.name?.split(' ').slice(1).join(' ') || "",
+                            firstName: c.firstName || c.name || "",
+                            lastName: c.lastName || c.surname || "",
                             fatherName: c.fatherName || "",
                             phones: Array.isArray(c.phones) && c.phones.length > 0 ? c.phones : [{ number: "", type: "Mobile" }],
                             emails: Array.isArray(c.emails) && c.emails.length > 0 ? c.emails : [{ address: "", type: "Personal" }],
                             description: c.description || "",
-                            professionCategory: typeof c.professionCategory === 'object' ? c.professionCategory?._id : c.professionCategory || "",
-                            professionSubCategory: typeof c.professionSubCategory === 'object' ? c.professionSubCategory?._id : c.professionSubCategory || "",
-                            designation: typeof c.designation === 'object' ? c.designation?._id : c.designation || "",
-                            company: typeof c.company === 'object' ? (c.company?._id || c.company?.id) : c.company || "",
-                            source: typeof c.source === 'object' ? c.source?._id : c.source || "",
-                            subSource: typeof c.subSource === 'object' ? c.subSource?._id : c.subSource || "",
+                            professionCategory: extractId(c.professionCategory),
+                            professionSubCategory: extractId(c.professionSubCategory),
+                            designation: extractId(c.designation),
+                            company: typeof c.company === 'object' ? (c.company?.name || c.company?._id || c.company?.id || "") : c.company || "",
+                            source: extractId(c.source),
+                            subSource: extractId(c.subSource),
                             tags: Array.isArray(c.tags) ? c.tags : [],
-                            team: typeof c.team === 'object' ? c.team?._id : c.team || "",
-                            teams: Array.isArray(c.teams) ? c.teams.map((t: any) => t._id || t) : (c.team ? [c.team._id || c.team] : []),
-                            owner: typeof c.owner === 'object' ? c.owner?._id : c.owner || "",
-                            visibleTo: c.visibleTo || "Everyone",
-                            personalAddress: c.addresses?.personal || INITIAL.personalAddress,
-                            correspondenceAddress: c.addresses?.correspondence || INITIAL.correspondenceAddress,
+                            team: extractId(c.team || rawTeamList[0]),
+                            teams: rawTeamList.map(extractId).filter(Boolean),
+                            owner: extractId(c.owner || c.assignedTo || c.assignment?.assignedTo),
+                            visibleTo: c.visibleTo || c.assignment?.visibleTo || "Everyone",
+                            personalAddress: normalizeAddressState(c.personalAddress || c.addresses?.personal, INITIAL.personalAddress),
+                            correspondenceAddress: normalizeAddressState(c.correspondenceAddress || c.addresses?.correspondence, INITIAL.correspondenceAddress),
                             gender: c.gender || "",
                             maritalStatus: c.maritalStatus || "",
-                            birthDate: c.birthDate || "",
-                            anniversaryDate: c.anniversaryDate || "",
+                            birthDate: c.birthDate ? String(c.birthDate).slice(0, 10) : "",
+                            anniversaryDate: c.anniversaryDate ? String(c.anniversaryDate).slice(0, 10) : "",
                         });
                     }
                 } catch (e) {
@@ -231,14 +271,25 @@ export default function AddContactScreen() {
             Alert.alert("Required", "Please enter the first name and primary mobile number.");
             return;
         }
+        const buildAddressPayload = (addr: ContactForm["personalAddress"]) => ({
+            hNo: addr.hNo || undefined,
+            street: addr.street || undefined,
+            city: addr.city || undefined,
+            state: addr.state || undefined,
+            pincode: addr.pinCode || undefined,
+            country: addr.country || undefined,
+            location: addr.location || undefined,
+            tehsil: addr.tehsil || undefined,
+            postOffice: addr.postOffice || undefined,
+        });
+
         setSaving(true);
         try {
             const payload = {
                 title: resolveId('Title', form.salutation),
-                firstName: form.firstName.trim(),
-                lastName: form.lastName.trim(),
-                name: `${form.firstName} ${form.lastName}`.trim(),
-                fatherName: form.fatherName.trim(),
+                name: form.firstName.trim(),
+                surname: form.lastName.trim() || undefined,
+                fatherName: form.fatherName.trim() || undefined,
                 phones: form.phones.filter(p => p.number),
                 emails: form.emails.filter(e => e.address),
                 description: form.description || undefined,
@@ -252,11 +303,14 @@ export default function AddContactScreen() {
                 team: form.teams[0] || form.team || undefined,
                 teams: form.teams.length > 0 ? form.teams : (form.team ? [form.team] : []),
                 owner: form.owner || undefined,
-                visibleTo: form.visibleTo || "Everyone",
-                addresses: {
-                    personal: form.personalAddress,
-                    correspondence: form.correspondenceAddress
+                assignment: {
+                    team: form.teams.length > 0 ? form.teams : (form.team ? [form.team] : []),
+                    assignedTo: form.owner || undefined,
+                    visibleTo: form.visibleTo || "Everyone",
                 },
+                visibleTo: form.visibleTo || "Everyone",
+                personalAddress: buildAddressPayload(form.personalAddress),
+                correspondenceAddress: buildAddressPayload(form.correspondenceAddress),
                 gender: form.gender || undefined,
                 maritalStatus: form.maritalStatus || undefined,
                 birthDate: form.birthDate || undefined,
@@ -279,15 +333,14 @@ export default function AddContactScreen() {
             }
 
             const res = id
-                ? await safeApiCall(() => api.put(`/contacts/${id}`, payload))
-                : await safeApiCall(() => api.post("/contacts", payload));
-
+                ? await safeApiCallSingle<any>(() => api.put(`/contacts/${id}`, payload))
+                : await safeApiCallSingle<any>(() => api.post("/contacts", payload));
 
             if (!res.error) {
                 if (dealId && !id) {
-                    const contactId = (res.data as any)?.[0]?._id || (res.data as any)?._id; 
+                    const contactId = res.data?._id || res.data?.id;
                     if (contactId) {
-                        await safeApiCall(() => api.put(`/deals/${dealId}`, {
+                        await safeApiCallSingle(() => api.put(`/deals/${dealId}`, {
                             associatedContact: contactId,
                             isAssociateSelected: true
                         }));
