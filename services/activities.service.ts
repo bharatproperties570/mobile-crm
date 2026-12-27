@@ -16,7 +16,7 @@ export interface Activity {
     dueDate: string;
     dueTime?: string;
     priority: "Low" | "Normal" | "High";
-    status: "Pending" | "In Progress" | "Completed" | "Deferred" | "Overdue";
+    status: "Pending" | "Scheduled" | "In Progress" | "Completed" | "Deferred" | "Overdue" | "Cancelled" | string;
     description?: string;
     details?: any;
     assignedTo?: any;
@@ -235,9 +235,39 @@ export const completeActivityWithForm = async (id: string, data: {
     return res.data;
 };
 
+export const scheduleSiteVisit = async (data: {
+    leadId: string;
+    date: string;
+    time: string;
+    properties?: Array<{
+        order?: number;
+        project?: string;
+        block?: string;
+        property?: string;
+        unitNo?: string;
+        inventoryId?: string | null;
+        notes?: string;
+        result?: string;
+    }>;
+    assignedTo?: string;
+    pickupRequired?: boolean;
+    pickupAddress?: string;
+    remarks?: string;
+    source?: string;
+    priority?: string;
+}) => {
+    const res = await api.post('/site-visits', data);
+    return res.data;
+};
+
 export const getSiteVisitJourneyLink = async (id: string, rotate = false) => {
     const endpoint = rotate ? `/site-visits/${id}/journey-link/rotate` : `/site-visits/${id}/journey-link`;
     const res = await api.post(endpoint, rotate ? { reason: "Rotated from Mobile CRM" } : {});
+    return res.data;
+};
+
+export const revokeSiteVisitJourneyLink = async (id: string, reason = "Revoked from Mobile CRM") => {
+    const res = await api.post(`/site-visits/${id}/journey-link/revoke`, { reason });
     return res.data;
 };
 
@@ -246,17 +276,57 @@ export const resendSiteVisitJourney = async (id: string) => {
     return res.data;
 };
 
-export const rescheduleSiteVisit = async (id: string, data: { dueDate: string; dueTime?: string; reason?: string }) => {
-    const res = await api.post(`/site-visits/${id}/reschedule`, data);
+export const rescheduleSiteVisit = async (id: string, data: { newDate?: string; newTime?: string; dueDate?: string; dueTime?: string; reason: string }) => {
+    const payload = {
+        newDate: data.newDate || data.dueDate,
+        newTime: data.newTime || data.dueTime,
+        reason: data.reason,
+    };
+    const res = await api.post(`/site-visits/${id}/reschedule`, payload);
     return res.data;
 };
 
-export const cancelSiteVisit = async (id: string, data?: { reason?: string }) => {
-    const res = await api.post(`/site-visits/${id}/cancel`, data || {});
+export const cancelSiteVisit = async (id: string, data: { reason: string }) => {
+    const res = await api.post(`/site-visits/${id}/cancel`, data);
     return res.data;
 };
 
-export const completeSiteVisit = async (id: string, data?: Record<string, any>) => {
-    const res = await api.post(`/site-visits/${id}/complete`, data || {});
+export const completeSiteVisit = async (id: string, data: {
+    outcome: string;
+    visitedProperties?: any[];
+    dealId?: string;
+    completionNotes?: string;
+    clientRating?: number;
+}) => {
+    const res = await api.post(`/site-visits/${id}/complete`, data);
     return res.data;
+};
+
+export const optimizeSiteVisitRoute = async (visitedProperties: any[]) => {
+    const propIds = (visitedProperties || [])
+        .map((p) => String(p?.inventoryId || p?._id || ''))
+        .filter((id) => id.length >= 12);
+    if (propIds.length < 2) {
+        return { ordered: visitedProperties, optimized: false, reason: 'Select at least 2 inventory units to optimize route order.' };
+    }
+    const res = await api.post('/rental/visits/optimize-route', { propertyIds: propIds });
+    const data = res.data?.data || res.data || {};
+    const orderedIds: string[] = Array.isArray(data.orderedIds) ? data.orderedIds.map(String) : [];
+    if (orderedIds.length < 2) {
+        return { ordered: visitedProperties, optimized: false, reason: data.reason || 'Using current stop sequence.' };
+    }
+    const map = new Map(visitedProperties.map((p) => [String(p?.inventoryId || p?._id || ''), p]));
+    const reordered = orderedIds.map((id) => map.get(id)).filter(Boolean);
+    const extras = visitedProperties.filter((p) => !orderedIds.includes(String(p?.inventoryId || p?._id || '')));
+    return {
+        ordered: [...reordered, ...extras],
+        optimized: Boolean(data.optimized),
+        optimizationSource: data.optimizationSource || 'GOOGLE_ROUTES_API',
+        reason: data.reason,
+    };
+};
+
+export const getSiteVisitSchedulers = async () => {
+    const res = await api.get('/dynamic-forms', { params: { category: 'site_visit' } });
+    return res.data?.data || res.data || [];
 };

@@ -20,7 +20,8 @@ import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormThemeTokens, useFormTheme } from "@/components/form/FormPrimitives";
 import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
-import { addActivity } from "@/services/activities.service";
+import { addActivity, getActivityById, optimizeSiteVisitRoute, scheduleSiteVisit, updateActivity } from "@/services/activities.service";
+import { getInventory } from "@/services/inventory.service";
 import { getLeadById, leadName, getLeads, type Lead } from "@/services/leads.service";
 import { getDeals, getDealById } from "@/services/deals.service";
 import { getContacts, getContactById, contactFullName } from "@/services/contacts.service";
@@ -151,10 +152,14 @@ export default function AddActivityScreen() {
             meetingOutcomeStatus: "",
             completionDate: new Date().toISOString().split("T")[0],
             completionTime: new Date().toTimeString().slice(0, 5),
+            visitConfirmation: "Confirmed",
+            sendUnitLocation: true,
             visitedProperties: [] as any[],
             tasks: [{ subject: '', reminder: false, reminderTime: '10:00' }] as any[],
         }
     });
+    const [editingActivityId, setEditingActivityId] = useState<string | null>(null);
+    const [optimizingRoute, setOptimizingRoute] = useState(false);
 
     const [activeTaskPicker, setActiveTaskPicker] = useState<number | null>(null);
     const [activePickerField, setActivePickerField] = useState<"due" | "completion" | "task">("due");
@@ -171,7 +176,7 @@ export default function AddActivityScreen() {
     const [isUnitModalVisible, setIsUnitModalVisible] = useState(false);
     const [tempProject, setTempProject] = useState<Project | null>(null);
     const [tempBlock, setTempBlock] = useState<string>("");
-    const [unitNumbers, setUnitNumbers] = useState<string[]>([]);
+    const [unitNumbers, setUnitNumbers] = useState<Array<{ unitNo: string; inventoryId?: string }>>([]);
     const [fetchingUnits, setFetchingUnits] = useState(false);
 
     const [showDatePicker, setShowDatePicker] = useState(false);
@@ -282,6 +287,48 @@ export default function AddActivityScreen() {
                     type: (params.actType || prev.type) as any,
                     subject: params.subject || prev.subject || `${params.actType || "Follow up"} with ${name}` 
                 }));
+            } else if (params.id && !params.type) {
+                const actRes = await safeApiCallSingle<any>(() => getActivityById(params.id!));
+                const existing = actRes.data?.data ?? actRes.data;
+                if (existing?._id) {
+                    setEditingActivityId(String(existing._id));
+                    const rel = existing.relatedTo?.[0];
+                    if (existing.entityId || rel?.id) {
+                        setSelectedEntity({
+                            id: String(existing.entityId || rel?.id),
+                            type: (existing.entityType || rel?.model || "Lead") as any,
+                            name: rel?.name || existing.subject || "Record",
+                            mobile: rel?.mobile || existing.contactPhone || "",
+                        });
+                    }
+                    const visited = Array.isArray(existing.details?.visitedProperties)
+                        ? existing.details.visitedProperties.map((p: any) => ({
+                            ...p,
+                            unitNo: p.unitNo || p.property || "",
+                            property: p.property || p.unitNo || "",
+                        }))
+                        : [];
+                    setSelectedProjects(visited);
+                    setFormData((prev) => ({
+                        ...prev,
+                        type: existing.type || prev.type,
+                        subject: existing.subject || prev.subject,
+                        dueDate: existing.dueDate ? new Date(existing.dueDate).toISOString().split("T")[0] : prev.dueDate,
+                        dueTime: existing.dueTime || prev.dueTime,
+                        priority: existing.priority || prev.priority,
+                        status: existing.status || prev.status,
+                        assignedTo: String(existing.assignedTo?._id || existing.assignedTo || prev.assignedTo || ""),
+                        description: existing.description || "",
+                        clientFeedback: existing.details?.clientFeedback || "",
+                        details: {
+                            ...prev.details,
+                            ...(existing.details || {}),
+                            visitConfirmation: existing.details?.visitConfirmation || "Confirmed",
+                            sendUnitLocation: existing.details?.sendUnitLocation !== false,
+                            visitedProperties: visited,
+                        },
+                    }));
+                }
             }
 
             // 3. Fetch Activity Master Fields
@@ -391,7 +438,80 @@ export default function AddActivityScreen() {
                 activeIdempotencyKeyRef.current = createIdempotencyKey('act');
             }
             const idempotencyKey = activeIdempotencyKeyRef.current;
-            const res = await safeApiCallSingle(() => addActivity(payload, { idempotencyKey }));
+
+            const normalizedVisitProps = selectedProjects.map((sp: any, idx: number) => ({
+                ...sp,
+                order: idx,
+                property: sp.property || sp.unitNo || "",
+                unitNo: sp.unitNo || sp.property || "",
+                inventoryId: sp.inventoryId || null,
+            }));
+            payload.details.visitedProperties = normalizedVisitProps;
+
+            const useCanonicalSiteVisitSchedule =
+                !editingActivityId &&
+                formData.type === "Site Visit" &&
+                formData.status !== "Completed" &&
+                selectedEntity.type === "Lead";
+
+            let res: any;
+            if (editingActivityId) {
+                res = await safeApiCallSingle(() => updateActivity(editingActivityId, payload));
+            } else if (useCanonicalSiteVisitSchedule) {
+                try {
+                    const svRes = await scheduleSiteVisit({
+                        leadId: selectedEntity.id,
+                        date: formData.dueDate,
+                        time: formData.dueTime,
+                        properties: normalizedVisitProps,
+                        assignedTo: formData.assignedTo || undefined,
+                        remarks: formData.description || undefined,
+                        source: "Mobile CRM",
+                        priority: formData.priority,
+                    });
+                    if (svRes?.alreadyScheduled && svRes?.data?._id) {
+                        activeIdempotencyKeyRef.current = null;
+                        setSaving(false);
+                        Alert.alert(
+                            "Site Visit Already Scheduled",
+                            svRes.message || "A pending site visit already exists for this lead on this date.",
+                            [
+                                { text: "OK", style: "cancel" },
+                                {
+                                    text: "View Visit",
+                                    onPress: () => router.replace({ pathname: "/activity/[id]", params: { id: svRes.data._id } } as any),
+                                },
+                            ]
+                        );
+                        return;
+                    }
+                    const createdAct = svRes?.data;
+                    if (createdAct?._id && (formData.details.purpose || formData.details.visitConfirmation || formData.details.sendUnitLocation === false)) {
+                        await updateActivity(createdAct._id, {
+                            subject: formData.subject,
+                            details: {
+                                ...(createdAct.details || {}),
+                                purpose: formData.details.purpose || createdAct.details?.purpose || "",
+                                visitConfirmation: formData.details.visitConfirmation || "Confirmed",
+                                sendUnitLocation: formData.details.sendUnitLocation !== false,
+                            },
+                        }).catch(() => {});
+                    }
+                    res = { data: svRes, error: null };
+                } catch (svErr: any) {
+                    if (!svErr?.response?.status) {
+                        res = { data: null, error: svErr?.message || "Network Error", httpStatus: 0 };
+                    } else {
+                        res = {
+                            data: null,
+                            error: svErr?.response?.data?.message || svErr?.response?.data?.error || svErr?.message,
+                            httpStatus: svErr.response.status,
+                        };
+                    }
+                }
+            } else {
+                res = await safeApiCallSingle(() => addActivity(payload, { idempotencyKey }));
+            }
 
             if (!res.error) {
                 activeIdempotencyKeyRef.current = null;
@@ -481,6 +601,61 @@ export default function AddActivityScreen() {
             ...p,
             details: { ...p.details, tasks: newTasks }
         }));
+    };
+
+    const loadUnitsForBlock = useCallback(async (projectName: string, blockName: string) => {
+        setFetchingUnits(true);
+        setIsUnitModalVisible(true);
+        try {
+            const [invRes, dealRes] = await Promise.all([
+                safeApiCall(() => getInventory({
+                    area: projectName,
+                    ...(blockName && blockName !== "General" ? { location: blockName } : {}),
+                    limit: "200",
+                })),
+                safeApiCall(() => getDeals({ projectName, block: blockName || "General", limit: 500 })),
+            ]);
+            const map = new Map<string, { unitNo: string; inventoryId?: string }>();
+            extractList(invRes.data).forEach((inv: any) => {
+                const u = String(inv.unitNumber || inv.unitNo || "").trim();
+                if (u && !map.has(u)) {
+                    map.set(u, { unitNo: u, inventoryId: inv._id ? String(inv._id) : undefined });
+                }
+            });
+            extractList(dealRes.data).forEach((d: any) => {
+                const u = String(d.unitNo || "").trim();
+                const invId = d.inventoryId?._id || d.inventoryId;
+                if (u && !map.has(u)) {
+                    map.set(u, { unitNo: u, inventoryId: invId ? String(invId) : undefined });
+                } else if (u && invId && !map.get(u)?.inventoryId) {
+                    map.set(u, { unitNo: u, inventoryId: String(invId) });
+                }
+            });
+            setUnitNumbers(Array.from(map.values()));
+        } finally {
+            setFetchingUnits(false);
+        }
+    }, []);
+
+    const handleOptimizeSiteVisitRoute = async () => {
+        if (selectedProjects.length < 2 || optimizingRoute) return;
+        setOptimizingRoute(true);
+        try {
+            const res = await optimizeSiteVisitRoute(selectedProjects);
+            if (Array.isArray(res?.ordered) && res.ordered.length > 0) {
+                setSelectedProjects(res.ordered);
+            }
+            Alert.alert(
+                res?.optimized ? "Route Optimized" : "Route Checked",
+                res?.optimized
+                    ? `Stop order optimized via ${res.optimizationSource || "Google Routes API"}.`
+                    : (res?.reason || "Using scheduled stop order.")
+            );
+        } catch (err: any) {
+            Alert.alert("Route Optimization", err?.response?.data?.message || err?.message || "Could not optimize route.");
+        } finally {
+            setOptimizingRoute(false);
+        }
     };
 
     const updatePropertyResult = (index: number, result: string) => {
@@ -941,13 +1116,36 @@ export default function AddActivityScreen() {
 
                 {formData.type === "Site Visit" && (
                     <Section title="Properties to Visit">
-                        <Text style={styles.label}>Project Selections</Text>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                            <Text style={[styles.label, { marginBottom: 0 }]}>Project Selections</Text>
+                            {selectedProjects.length >= 2 && (
+                                <TouchableOpacity
+                                    onPress={handleOptimizeSiteVisitRoute}
+                                    disabled={optimizingRoute}
+                                    style={{
+                                        flexDirection: "row",
+                                        alignItems: "center",
+                                        gap: 4,
+                                        backgroundColor: "#2563EB",
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        opacity: optimizingRoute ? 0.6 : 1,
+                                    }}
+                                >
+                                    <Ionicons name="navigate-outline" size={13} color="#FFFFFF" />
+                                    <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "700" }}>
+                                        {optimizingRoute ? "Optimizing..." : "Optimize Route"}
+                                    </Text>
+                                </TouchableOpacity>
+                            )}
+                        </View>
                         <View style={styles.projectGrid}>
                             {selectedProjects.map((sp, idx) => (
                                 <View key={idx} style={styles.selectedProjectBadge}>
                                     <View>
-                                        <Text style={styles.badgeLabel}>{sp.project}</Text>
-                                        <Text style={styles.badgeSubLabel}>{sp.block || "General"} - {sp.unitNo || "No Unit"}</Text>
+                                        <Text style={styles.badgeLabel}>Stop {idx + 1}: {sp.project}</Text>
+                                        <Text style={styles.badgeSubLabel}>{sp.block || "General"} - {sp.unitNo || sp.property || "No Unit"}</Text>
                                     </View>
                                     <TouchableOpacity onPress={() => setSelectedProjects(p => p.filter((_, i) => i !== idx))}>
                                         <Ionicons name="close-circle" size={18} color="#ef4444" />
@@ -959,6 +1157,45 @@ export default function AddActivityScreen() {
                                 <Text style={styles.addProjectText}>Add Property</Text>
                             </TouchableOpacity>
                         </View>
+
+                        <Text style={[styles.label, { marginTop: 16 }]}>Confirmation</Text>
+                        <View style={styles.toggleRow}>
+                            {["Confirmed", "Tentative"].map((c) => (
+                                <TouchableOpacity
+                                    key={c}
+                                    style={[styles.toggleBtn, (formData.details.visitConfirmation || "Confirmed") === c && styles.activeToggle]}
+                                    onPress={() => setFormData((p) => ({ ...p, details: { ...p.details, visitConfirmation: c } }))}
+                                >
+                                    <Text style={[styles.toggleText, (formData.details.visitConfirmation || "Confirmed") === c && styles.activeToggleText]}>
+                                        {c}
+                                    </Text>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+
+                        {selectedProjects.filter((p) => p.unitNo || p.property).length === 1 && (
+                            <View style={[styles.row, { marginTop: 16, justifyContent: "space-between", alignItems: "center", backgroundColor: "#ECFDF5", padding: 10, borderRadius: 10, borderWidth: 1, borderColor: "#A7F3D0" }]}>
+                                <View style={{ flex: 1, paddingRight: 8 }}>
+                                    <Text style={{ fontSize: 12, fontWeight: "700", color: "#047857" }}>Send Unit Location in WhatsApp?</Text>
+                                    <Text style={{ fontSize: 11, color: "#059669" }}>
+                                        {formData.details.sendUnitLocation !== false ? "Includes exact unit address" : "Uses Default Office Address"}
+                                    </Text>
+                                </View>
+                                <Switch
+                                    value={formData.details.sendUnitLocation !== false}
+                                    onValueChange={(val) => setFormData((p) => ({ ...p, details: { ...p.details, sendUnitLocation: val } }))}
+                                    trackColor={{ false: "#CBD5E1", true: "#A7F3D0" }}
+                                    thumbColor={formData.details.sendUnitLocation !== false ? "#10B981" : "#F4F4F5"}
+                                />
+                            </View>
+                        )}
+                        {selectedProjects.filter((p) => p.unitNo || p.property).length > 1 && (
+                            <View style={{ marginTop: 12, padding: 10, borderRadius: 10, backgroundColor: "#EFF6FF", borderWidth: 1, borderColor: "#BFDBFE" }}>
+                                <Text style={{ fontSize: 12, fontWeight: "700", color: "#1D4ED8" }}>
+                                    Multi-Stop Itinerary: Client journey includes Default Office & sequential stop links.
+                                </Text>
+                            </View>
+                        )}
 
                         {/* Complete Site Visit Toggle */}
                         <View style={[styles.row, { marginTop: 24, justifyContent: "space-between", alignItems: "center" }]}>
@@ -1296,16 +1533,7 @@ export default function AddActivityScreen() {
                                     onPress={async () => {
                                         setTempBlock(item.name);
                                         setIsBlockModalVisible(false);
-
-                                        // Fetch Units from Deals
-                                        setFetchingUnits(true);
-                                        setIsUnitModalVisible(true);
-                                        const dealRes = await safeApiCall(() => getDeals({ projectName: tempProject?.name || "", block: item.name, limit: 500 }));
-                                        const deals = extractList(dealRes.data);
-                                        // Filter units that actually exist in deals
-                                        const units = Array.from(new Set(deals.map((d: any) => d.unitNo).filter(Boolean))) as string[];
-                                        setUnitNumbers(units);
-                                        setFetchingUnits(false);
+                                        await loadUnitsForBlock(tempProject?.name || "", item.name);
                                     }}
                                 >
                                     <Text style={styles.pickerText}>{item.name}</Text>
@@ -1318,14 +1546,7 @@ export default function AddActivityScreen() {
                                     onPress={async () => {
                                         setTempBlock("General");
                                         setIsBlockModalVisible(false);
-
-                                        setFetchingUnits(true);
-                                        setIsUnitModalVisible(true);
-                                        const dealRes = await safeApiCall(() => getDeals({ projectName: tempProject?.name || "", block: "General", limit: 500 }));
-                                        const deals = extractList(dealRes.data);
-                                        const units = Array.from(new Set(deals.map((d: any) => d.unitNo).filter(Boolean))) as string[];
-                                        setUnitNumbers(units);
-                                        setFetchingUnits(false);
+                                        await loadUnitsForBlock(tempProject?.name || "", "General");
                                     }}
                                 >
                                     <Text style={styles.pickerText}>General / No Block</Text>
@@ -1353,16 +1574,25 @@ export default function AddActivityScreen() {
                         ) : (
                             <FlatList
                                 data={unitNumbers}
-                                keyExtractor={(i, index) => index.toString()}
+                                keyExtractor={(i, index) => `${i.unitNo}-${index}`}
                                 renderItem={({ item }) => (
                                     <TouchableOpacity
                                         style={styles.pickerRow}
                                         onPress={() => {
-                                            setSelectedProjects(p => [...p, { project: tempProject?.name, block: tempBlock, unitNo: item }]);
+                                            setSelectedProjects(p => [
+                                                ...p,
+                                                {
+                                                    project: tempProject?.name,
+                                                    block: tempBlock,
+                                                    unitNo: item.unitNo,
+                                                    property: item.unitNo,
+                                                    inventoryId: item.inventoryId || null,
+                                                },
+                                            ]);
                                             setIsUnitModalVisible(false);
                                         }}
                                     >
-                                        <Text style={styles.pickerText}>Unit {item}</Text>
+                                        <Text style={styles.pickerText}>Unit {item.unitNo}</Text>
                                         <Ionicons name="checkmark-circle" size={18} color="#10B981" />
                                     </TouchableOpacity>
                                 )}

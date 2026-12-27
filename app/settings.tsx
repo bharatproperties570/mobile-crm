@@ -422,6 +422,13 @@ export default function SettingsScreen() {
                         onPress={() => router.push("/connected-channels" as any)}
                     />
                     <SettingsItem
+                        icon="calendar-outline"
+                        label="Site Visit Schedulers"
+                        sublabel="Share public booking forms & WhatsApp smart links"
+                        color="#EC4899"
+                        onPress={() => router.push("/site-visit-schedulers" as any)}
+                    />
+                    <SettingsItem
                         icon="layers-outline"
                         label="Floating Caller-ID Overlay"
                         sublabel={

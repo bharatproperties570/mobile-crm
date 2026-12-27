@@ -11,10 +11,13 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Audio } from 'expo-av';
 import api from "@/services/api";
 import {
+    cancelSiteVisit,
     completeActivityWithForm,
+    completeSiteVisit,
     extractCommittedActivity,
     getActivityById,
     isActivityCommittedPartialError,
+    rescheduleSiteVisit,
 } from "@/services/activities.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
@@ -68,6 +71,8 @@ export default function OutcomeScreen() {
     const [callDirection, setCallDirection] = useState("Outgoing Call");
     const [result, setResult] = useState("");
     const [feedback, setFeedback] = useState("");
+    const [visitedProperties, setVisitedProperties] = useState<any[]>([]);
+    const [visitRating, setVisitRating] = useState<number>(5);
 
     // Date/Time Selection State
     const [completionDate, setCompletionDate] = useState(new Date());
@@ -164,6 +169,18 @@ export default function OutcomeScreen() {
                         if (Platform.OS === 'android') checkAndScanRecording();
                     } else if (["Meeting", "Site Visit"].includes(act.type)) {
                         setOutcomeStatus("Conducted");
+                    }
+                    if (Array.isArray(act.details?.visitedProperties)) {
+                        setVisitedProperties(
+                            act.details.visitedProperties.map((p: any) => ({
+                                ...p,
+                                interestLevel: p.interestLevel || "Warm",
+                                nextAction: p.nextAction || "None",
+                            }))
+                        );
+                    }
+                    if (act.details?.clientRating) {
+                        setVisitRating(Number(act.details.clientRating) || 5);
                     }
                 }
             }
@@ -436,7 +453,13 @@ export default function OutcomeScreen() {
                     clientFeedback: feedback,
                     completionDate: completionDate.toISOString().split('T')[0],
                     completionTime: completionTime.toTimeString().slice(0, 5),
-                    audioUrl: audioUrl
+                    audioUrl: audioUrl,
+                    ...(activity.type === "Site Visit"
+                        ? {
+                            visitedProperties,
+                            clientRating: visitRating,
+                        }
+                        : {}),
                 }
             };
 
@@ -452,27 +475,62 @@ export default function OutcomeScreen() {
                         headers: { 'X-Idempotency-Key': idempotencyKey },
                     });
                     savedActivity = res.data?.data || res.data;
+                } else if (activity.type === "Site Visit" && outcomeStatus === "Cancelled") {
+                    const cancelRes = await cancelSiteVisit(String(id), {
+                        reason: feedback.trim() || result.trim() || "Cancelled from Mobile CRM",
+                    });
+                    savedActivity = cancelRes?.data || activity;
+                } else if (activity.type === "Site Visit" && outcomeStatus === "Rescheduled") {
+                    const reschedRes = await rescheduleSiteVisit(String(id), {
+                        newDate: completionDate.toISOString().split('T')[0],
+                        newTime: completionTime.toTimeString().slice(0, 5),
+                        reason: feedback.trim() || result.trim() || "Rescheduled from Mobile CRM",
+                    });
+                    savedActivity = reschedRes?.data || activity;
                 } else {
-                    try {
-                        const completeRes = await completeActivityWithForm(String(id), {
-                            outcome: outcomeStatus || result || "Completed",
-                            outcomeReason: result || undefined,
-                            completionNotes: feedback || undefined,
-                            stageFormData: payload.details,
-                        });
-                        savedActivity = completeRes?.data || activity;
-                    } catch (completeErr: any) {
-                        const errData = completeErr?.response?.data;
-                        if (completeErr?.response?.status === 422 && errData?.requiresForm) {
-                            const missing = Array.isArray(errData.missingFields) ? errData.missingFields.join(', ') : 'required stage fields';
-                            Alert.alert("Additional Info Required", `Please fill ${missing} to complete stage transition.`);
-                            setSaving(false);
-                            return;
+                    let handledSiteVisit = false;
+                    if (activity.type === "Site Visit") {
+                        const firstPropResult = visitedProperties.find((p) => p?.result)?.result;
+                        const resolvedOutcome = result || firstPropResult || outcomeStatus || "Conducted";
+                        const linkedDealId = activity.relatedTo?.find((r: any) => String(r.model || "").toLowerCase() === "deal")?.id;
+                        try {
+                            const svCompleteRes = await completeSiteVisit(String(id), {
+                                outcome: resolvedOutcome,
+                                visitedProperties: visitedProperties.length > 0 ? visitedProperties : undefined,
+                                dealId: linkedDealId || undefined,
+                                completionNotes: feedback || undefined,
+                                clientRating: visitRating,
+                            });
+                            savedActivity = svCompleteRes?.data || activity;
+                            handledSiteVisit = true;
+                        } catch (svErr: any) {
+                            if (!svErr?.response?.status) throw svErr;
+                            // Non-pending or non-Lead visit falls back cleanly to unified activity completion
                         }
-                        const res = await api.put(`/activities/${id}`, payload, {
-                            headers: { 'X-Idempotency-Key': idempotencyKey },
-                        });
-                        savedActivity = res.data?.data || activity;
+                    }
+
+                    if (!handledSiteVisit) {
+                        try {
+                            const completeRes = await completeActivityWithForm(String(id), {
+                                outcome: outcomeStatus || result || "Completed",
+                                outcomeReason: result || undefined,
+                                completionNotes: feedback || undefined,
+                                stageFormData: payload.details,
+                            });
+                            savedActivity = completeRes?.data || activity;
+                        } catch (completeErr: any) {
+                            const errData = completeErr?.response?.data;
+                            if (completeErr?.response?.status === 422 && errData?.requiresForm) {
+                                const missing = Array.isArray(errData.missingFields) ? errData.missingFields.join(', ') : 'required stage fields';
+                                Alert.alert("Additional Info Required", `Please fill ${missing} to complete stage transition.`);
+                                setSaving(false);
+                                return;
+                            }
+                            const res = await api.put(`/activities/${id}`, payload, {
+                                headers: { 'X-Idempotency-Key': idempotencyKey },
+                            });
+                            savedActivity = res.data?.data || activity;
+                        }
                     }
                 }
                 activeIdempotencyKeyRef.current = null;
@@ -661,6 +719,133 @@ export default function OutcomeScreen() {
                                 );
                             })}
                         </View>
+                    </FormCard>
+                )}
+
+                {activity.type === "Site Visit" && outcomeStatus === "Conducted" && (
+                    <FormCard>
+                        <FormSectionHeader title="Client Rating & Property Outcomes" icon="home-outline" color="#10B981" />
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Overall Experience Rating</Text>
+                        <View style={{ flexDirection: "row", gap: 8, marginBottom: 14 }}>
+                            {[1, 2, 3, 4, 5].map((star) => (
+                                <TouchableOpacity
+                                    key={star}
+                                    onPress={() => setVisitRating(star)}
+                                    style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 6,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: star <= visitRating ? "#F59E0B" : ft.cardBorder,
+                                        backgroundColor: star <= visitRating ? "rgba(245, 158, 11, 0.14)" : ft.subBoxBg,
+                                        flexDirection: "row",
+                                        alignItems: "center",
+                                        gap: 4,
+                                    }}
+                                >
+                                    <Ionicons name={star <= visitRating ? "star" : "star-outline"} size={16} color="#F59E0B" />
+                                    <Text style={{ fontSize: 12, fontWeight: "700", color: ft.primaryText }}>{star}</Text>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+
+                        {visitedProperties.length > 0 && (
+                            <View style={{ gap: 12 }}>
+                                {visitedProperties.map((row: any, idx: number) => {
+                                    const updateRow = (patch: Record<string, any>) => {
+                                        setVisitedProperties((prev) =>
+                                            prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+                                        );
+                                    };
+                                    return (
+                                        <View
+                                            key={`${row.inventoryId || row.property || row.unitNo || "prop"}-${idx}`}
+                                            style={{
+                                                padding: 12,
+                                                borderRadius: 12,
+                                                backgroundColor: ft.subBoxBg,
+                                                borderWidth: 1,
+                                                borderColor: ft.cardBorder,
+                                            }}
+                                        >
+                                            <Text style={{ fontSize: 13, fontWeight: "800", color: ft.primaryText, marginBottom: 8 }}>
+                                                Stop {idx + 1}: {row.project || "Project"}{row.block ? ` · ${row.block}` : ""}{row.property || row.unitNo ? ` - Unit ${row.property || row.unitNo}` : ""}
+                                            </Text>
+
+                                            {outcomes.length > 0 && (
+                                                <>
+                                                    <Text style={{ fontSize: 11, fontWeight: "700", color: ft.mutedText, marginBottom: 6 }}>Property Result</Text>
+                                                    <View style={[styles.chipGrid, { marginBottom: 10 }]}>
+                                                        {outcomes.map((o: any) => {
+                                                            const active = row.result === o.label;
+                                                            return (
+                                                                <TouchableOpacity
+                                                                    key={o.label}
+                                                                    style={[
+                                                                        styles.chip,
+                                                                        { backgroundColor: ft.cardBg, borderColor: ft.cardBorder, paddingVertical: 6 },
+                                                                        active && { backgroundColor: "#10B981", borderColor: "#10B981" },
+                                                                    ]}
+                                                                    onPress={() => updateRow({ result: o.label })}
+                                                                >
+                                                                    <Text style={[styles.chipText, { color: ft.secondaryText, fontSize: 11 }, active && styles.chipTextActive]}>
+                                                                        {o.label}
+                                                                    </Text>
+                                                                </TouchableOpacity>
+                                                            );
+                                                        })}
+                                                    </View>
+                                                </>
+                                            )}
+
+                                            <Text style={{ fontSize: 11, fontWeight: "700", color: ft.mutedText, marginBottom: 6 }}>Interest Level</Text>
+                                            <View style={[styles.chipGrid, { marginBottom: 10 }]}>
+                                                {["Hot", "Warm", "Cold", "Not Interested"].map((lvl) => {
+                                                    const active = (row.interestLevel || "Warm") === lvl;
+                                                    return (
+                                                        <TouchableOpacity
+                                                            key={lvl}
+                                                            style={[
+                                                                styles.chip,
+                                                                { backgroundColor: ft.cardBg, borderColor: ft.cardBorder, paddingVertical: 6 },
+                                                                active && { backgroundColor: ft.accentBlueSolid, borderColor: ft.accentBlueSolid },
+                                                            ]}
+                                                            onPress={() => updateRow({ interestLevel: lvl })}
+                                                        >
+                                                            <Text style={[styles.chipText, { color: ft.secondaryText, fontSize: 11 }, active && styles.chipTextActive]}>
+                                                                {lvl}
+                                                            </Text>
+                                                        </TouchableOpacity>
+                                                    );
+                                                })}
+                                            </View>
+
+                                            <Text style={{ fontSize: 11, fontWeight: "700", color: ft.mutedText, marginBottom: 6 }}>Next Action</Text>
+                                            <View style={styles.chipGrid}>
+                                                {["None", "Shortlist for Offer", "Second Visit", "Negotiate Rent", "Proceed to Application", "Follow Up Call", "Drop Property"].map((act) => {
+                                                    const active = (row.nextAction || "None") === act;
+                                                    return (
+                                                        <TouchableOpacity
+                                                            key={act}
+                                                            style={[
+                                                                styles.chip,
+                                                                { backgroundColor: ft.cardBg, borderColor: ft.cardBorder, paddingVertical: 6 },
+                                                                active && { backgroundColor: "#7C3AED", borderColor: "#7C3AED" },
+                                                            ]}
+                                                            onPress={() => updateRow({ nextAction: act })}
+                                                        >
+                                                            <Text style={[styles.chipText, { color: ft.secondaryText, fontSize: 11 }, active && styles.chipTextActive]}>
+                                                                {act}
+                                                            </Text>
+                                                        </TouchableOpacity>
+                                                    );
+                                                })}
+                                            </View>
+                                        </View>
+                                    );
+                                })}
+                            </View>
+                        )}
                     </FormCard>
                 )}
 
