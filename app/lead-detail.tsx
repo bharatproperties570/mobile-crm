@@ -122,13 +122,16 @@ function InfoRow({
     iconColor,
 }: {
     label: string;
-    value: string;
+    value: any;
     accent?: boolean;
     icon?: any;
     iconColor?: string;
 }) {
     const { theme, isDarkMode } = useTheme();
-    if (!value || value === "—" || value === "") return null;
+    const displayVal = typeof value === "object" && value !== null
+        ? resolveDisplayValue(value, { fallback: "" })
+        : String(value ?? "").trim();
+    if (!displayVal || displayVal === "—") return null;
     const tint = iconColor || (accent ? "#2563EB" : "#64748B");
     return (
         <View
@@ -146,7 +149,7 @@ function InfoRow({
                 <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>{label}</Text>
             </View>
             <Text style={[styles.infoValue, { color: theme.text }, accent && { color: "#2563EB" }]}>
-                {value}
+                {displayVal}
             </Text>
         </View>
     );
@@ -1010,10 +1013,10 @@ export default function LeadDetailScreen() {
                                 icon="resize-outline"
                                 iconColor="#10B981"
                             />
-                            <InfoRow label="Purpose" value={lead.purpose} icon="bulb-outline" iconColor="#F59E0B" />
-                            <InfoRow label="Timeline" value={lead.timeline} icon="time-outline" iconColor="#3B82F6" />
-                            <InfoRow label="Furnishing" value={lead.furnishing} icon="bed-outline" iconColor="#8B5CF6" />
-                            <InfoRow label="Funding" value={lead.funding} icon="analytics-outline" iconColor="#059669" />
+                            <InfoRow label="Purpose" value={lv(lead.purpose, getLookupValue)} icon="bulb-outline" iconColor="#F59E0B" />
+                            <InfoRow label="Timeline" value={lv(lead.timeline, getLookupValue)} icon="time-outline" iconColor="#3B82F6" />
+                            <InfoRow label="Furnishing" value={lv(lead.furnishing, getLookupValue)} icon="bed-outline" iconColor="#8B5CF6" />
+                            <InfoRow label="Funding" value={lv(lead.funding, getLookupValue)} icon="analytics-outline" iconColor="#059669" />
                         </View>
                     </ScrollView>
                 </LazyDetailTab>
@@ -1105,15 +1108,29 @@ export default function LeadDetailScreen() {
                                                         </Text>
                                                     </View>
 
-                                                    {(inv.sizeLabel || inv.size) && (
-                                                        <View style={styles.inventoryMetaRow}>
-                                                            <Ionicons name="resize-outline" size={12} color="#10B981" />
-                                                            <Text style={[styles.inventoryMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
-                                                                {inv.sizeLabel || inv.size}{" "}
-                                                                {inv.sizeUnit ? `(${inv.sizeUnit})` : ""}
-                                                            </Text>
-                                                        </View>
-                                                    )}
+                                                    {(() => {
+                                                        const rawSize = inv.sizeLabel || inv.size;
+                                                        let sizeText = "";
+                                                        if (rawSize && typeof rawSize === "object") {
+                                                            const val = rawSize.value ?? rawSize.label ?? rawSize.name ?? rawSize.lookup_value;
+                                                            const unit = rawSize.unit || inv.sizeUnit || "";
+                                                            if (val !== undefined && val !== null && String(val).trim() !== "") {
+                                                                sizeText = `${val}${unit ? ` (${unit})` : ""}`;
+                                                            }
+                                                        } else if (rawSize) {
+                                                            const label = lv(rawSize, getLookupValue);
+                                                            if (label) sizeText = `${label}${inv.sizeUnit ? ` (${inv.sizeUnit})` : ""}`;
+                                                        }
+                                                        if (!sizeText) return null;
+                                                        return (
+                                                            <View style={styles.inventoryMetaRow}>
+                                                                <Ionicons name="resize-outline" size={12} color="#10B981" />
+                                                                <Text style={[styles.inventoryMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                                    {sizeText}
+                                                                </Text>
+                                                            </View>
+                                                        );
+                                                    })()}
                                                 </View>
 
                                                 <View style={styles.inventoryRightCol}>
