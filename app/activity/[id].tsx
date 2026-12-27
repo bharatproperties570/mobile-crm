@@ -71,6 +71,7 @@ export default function ActivityDetailScreen() {
     const { id } = useLocalSearchParams();
     const [activity, setActivity] = useState<Activity | null>(null);
     const [loading, setLoading] = useState(true);
+    const [notFoundError, setNotFoundError] = useState<string | null>(null);
     const [updating, setUpdating] = useState(false);
     const [journeyLoading, setJourneyLoading] = useState(false);
     const [journeyUrl, setJourneyUrl] = useState<string | null>(null);
@@ -231,22 +232,17 @@ export default function ActivityDetailScreen() {
 
     const fetchActivity = async () => {
         try {
+            setNotFoundError(null);
             const res = await getActivityById(id as string);
-            const data = res.data ?? res;
-            if (data) {
+            const data = res?.data ?? res;
+            if (data && data._id) {
                 setActivity(data);
             } else {
-                Alert.alert("Error", "Activity not found");
-                router.back();
+                setNotFoundError("Activity record not found or may have been removed.");
             }
-        } catch (e) {
-            console.error(e);
-            Alert.alert("Error", "Failed to fetch activity");
-            if (router.canGoBack()) {
-                router.back();
-            } else {
-                router.replace("/(tabs)/activities");
-            }
+        } catch (e: any) {
+            const msg = e?.response?.data?.error || e?.response?.data?.message || e?.message || "Activity not found or access denied.";
+            setNotFoundError(msg);
         } finally {
             setLoading(false);
         }
@@ -341,7 +337,34 @@ export default function ActivityDetailScreen() {
         return <View style={[styles.center, { backgroundColor: ft.pageBg }]}><ActivityIndicator size="large" color={ft.accentBlue} /></View>;
     }
 
-    if (!activity) return null;
+    if (!activity) {
+        return (
+            <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+                <FormHeroHeader
+                    title="Activity Unavailable"
+                    subtitle="Record not found or deleted"
+                    badgeLabel="404"
+                    badgeColor="#EF4444"
+                    onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/activities")}
+                />
+                <View style={[styles.center, { padding: 24 }]}>
+                    <Ionicons name="document-text-outline" size={44} color={ft.mutedText} />
+                    <Text style={{ fontSize: 17, fontWeight: "800", color: ft.primaryText, marginTop: 12, textAlign: "center" }}>
+                        Activity Not Found
+                    </Text>
+                    <Text style={{ fontSize: 13, color: ft.mutedText, marginTop: 6, textAlign: "center", lineHeight: 19 }}>
+                        {notFoundError || "This timeline entry is not an editable activity or may have been deleted."}
+                    </Text>
+                    <TouchableOpacity
+                        onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/activities")}
+                        style={{ marginTop: 18, backgroundColor: ft.accentBlueSolid, paddingHorizontal: 20, paddingVertical: 11, borderRadius: 10 }}
+                    >
+                        <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>Go Back</Text>
+                    </TouchableOpacity>
+                </View>
+            </View>
+        );
+    }
 
     const color = TYPE_COLORS[activity.type] || "#2563EB";
 

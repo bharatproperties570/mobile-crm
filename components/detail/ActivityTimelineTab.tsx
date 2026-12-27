@@ -220,9 +220,19 @@ export default function ActivityTimelineTab({
                     {filteredActivities.map((act, i) => {
                         const isLast = i === filteredActivities.length - 1;
                         const isAudit = act?.source === "audit" || String(act?.type || "").toLowerCase() === "system_log";
+                        const srcLower = String(act?.source || "").toLowerCase();
                         const typeLower = String(act?.type || "").toLowerCase();
                         const details = act?.metadata?.details || act?.details || {};
-                        const isNote = act?.source === "note" || typeLower.includes("note");
+                        const isNote = srcLower === "note" || typeLower.includes("note");
+                        const isRealActivity = (!srcLower || srcLower === "activity") && !isAudit && !isNote;
+                        const actId = String(act?._id || act?.id || "");
+                        const canOpenActivity = Boolean(
+                            isRealActivity &&
+                            actId &&
+                            !actId.startsWith("audit-") &&
+                            !actId.startsWith("note-") &&
+                            !actId.includes("_")
+                        );
                         const isTask = typeLower.includes("task") || (Array.isArray(details?.tasks) && details.tasks.length > 0);
 
                         let dotColor = primaryTint;
@@ -316,35 +326,24 @@ export default function ActivityTimelineTab({
 
                                 {/* Right Content */}
                                 <View style={styles.contentCol}>
-                                    {(() => {
-                                        const actId = String(act?._id || act?.id || "");
-                                        const canOpenActivity = Boolean(
-                                            !isAudit &&
-                                            actId &&
-                                            !actId.startsWith("audit-") &&
-                                            !actId.startsWith("note-")
-                                        );
-                                        const openActivity = () => {
+                                    <TouchableOpacity
+                                        disabled={!canOpenActivity}
+                                        onPress={() => {
                                             if (canOpenActivity && router?.push) {
                                                 router.push(`/activity/${encodeURIComponent(actId)}` as any);
                                             }
-                                        };
-                                        return (
-                                            <>
-                                                <TouchableOpacity
-                                                    disabled={!canOpenActivity}
-                                                    onPress={openActivity}
-                                                    activeOpacity={0.7}
-                                                >
-                                                    <Text style={[styles.itemHeadline, { color: theme.text }]}>
-                                                        {!!typeBadge && (
-                                                            <Text style={{ color: prefixColor, fontWeight: "700" }}>
-                                                                {typeBadge} :{" "}
-                                                            </Text>
-                                                        )}
-                                                        <Text style={{ fontWeight: "700" }}>{titleText}</Text>
-                                                    </Text>
-                                                </TouchableOpacity>
+                                        }}
+                                        activeOpacity={0.7}
+                                    >
+                                        <Text style={[styles.itemHeadline, { color: theme.text }]}>
+                                            {!!typeBadge && (
+                                                <Text style={{ color: prefixColor, fontWeight: "700" }}>
+                                                    {typeBadge} :{" "}
+                                                </Text>
+                                            )}
+                                            <Text style={{ fontWeight: "700" }}>{titleText}</Text>
+                                        </Text>
+                                    </TouchableOpacity>
 
                                     {!!secondaryText && (
                                         <Text style={[styles.itemSubtext, { color: theme.textSecondary }]}>
@@ -477,14 +476,7 @@ export default function ActivityTimelineTab({
 
                                     {/* Pending Activity Action & Open Details */}
                                     {(() => {
-                                        const actId = String(act?._id || act?.id || "");
-                                        const canOpenActivity = Boolean(
-                                            !isAudit &&
-                                            actId &&
-                                            !actId.startsWith("audit-") &&
-                                            !actId.startsWith("note-")
-                                        );
-                                        const showComplete = Boolean(!isAudit && act?.status !== "Completed");
+                                        const showComplete = Boolean(!isAudit && srcLower !== "conversation" && act?.status !== "Completed");
                                         if (!showComplete && !canOpenActivity) return null;
                                         return (
                                             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -522,9 +514,6 @@ export default function ActivityTimelineTab({
                                                     </TouchableOpacity>
                                                 )}
                                             </View>
-                                        );
-                                    })()}
-                                            </>
                                         );
                                     })()}
                                 </View>

@@ -277,14 +277,24 @@ describe("Site Visit Web CRM Parity Workflows", () => {
         );
     });
 
-    it("opens /activity/[id] from ActivityTimelineTab Open Activity action", () => {
-        const { getByText } = render(
+    it("opens /activity/[id] from ActivityTimelineTab Open Activity action and ignores conversation entries", () => {
+        const { getByText, queryAllByText } = render(
             <ActivityTimelineTab
-                activities={[sampleSiteVisit]}
+                activities={[
+                    sampleSiteVisit,
+                    {
+                        _id: "6b2f5cfe06739852a158fd7a",
+                        source: "conversation",
+                        type: "whatsapp",
+                        title: "AI Bot Response",
+                        status: "Completed",
+                    },
+                ]}
                 onCompleteActivity={jest.fn()}
             />
         );
 
+        expect(queryAllByText("Open Activity")).toHaveLength(1);
         fireEvent.press(getByText("Open Activity"));
         expect(mockPush).toHaveBeenCalledWith("/activity/sv-101");
     });
