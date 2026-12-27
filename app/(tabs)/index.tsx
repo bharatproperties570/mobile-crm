@@ -777,31 +777,6 @@ export default function MissionControlScreen() {
 
         return (
             <View>
-                {/* ONE-TAP SAAS QUICK ACTION BAR */}
-                <View style={styles.quickActionsRow}>
-                    <TouchableOpacity
-                        style={[styles.primaryQuickAction, { backgroundColor: accents.primary }]}
-                        onPress={() => router.push("/(modals)/add-lead" as any)}
-                    >
-                        <Ionicons name="person-add" size={17} color="#fff" />
-                        <Text style={styles.primaryQuickActionText}>New Lead</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                        style={[styles.secondaryQuickAction, { backgroundColor: cardBg, borderColor: cardBorder }]}
-                        onPress={() => router.push("/(tabs)/activities?filter=Today")}
-                    >
-                        <Ionicons name="call" size={17} color={accentBlue} />
-                        <Text style={[styles.secondaryQuickActionText, { color: primaryText }]}>Log Call</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                        style={[styles.secondaryQuickAction, { backgroundColor: cardBg, borderColor: cardBorder }]}
-                        onPress={() => router.push("/(tabs)/activities?filter=Today")}
-                    >
-                        <Ionicons name="calendar" size={17} color={accentBlue} />
-                        <Text style={[styles.secondaryQuickActionText, { color: primaryText }]}>Schedule</Text>
-                    </TouchableOpacity>
-                </View>
-
                 {/* CHAPTER 1: PIPELINES, REVENUE & MARKET (PRIORITIZED ABOVE DAILY EXECUTION) */}
                 <DashboardChapter
                     eyebrow="REVENUE & MARKET"
@@ -2118,32 +2093,6 @@ const styles = StyleSheet.create({
 
     content: { paddingHorizontal: SWEET_SPOT_PADDING, paddingTop: 8 },
     grid: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 16 },
-
-    quickActionsRow: { flexDirection: 'row', gap: 10, marginBottom: 20, marginTop: 4 },
-    primaryQuickAction: {
-        flex: 1,
-        backgroundColor: '#2563EB',
-        paddingVertical: 12,
-        paddingHorizontal: 10,
-        borderRadius: 12,
-        alignItems: 'center',
-        flexDirection: 'row',
-        justifyContent: 'center',
-        gap: 6,
-    },
-    primaryQuickActionText: { color: '#fff', fontWeight: '800', fontSize: 13 },
-    secondaryQuickAction: {
-        flex: 1,
-        paddingVertical: 12,
-        paddingHorizontal: 10,
-        borderRadius: 12,
-        alignItems: 'center',
-        flexDirection: 'row',
-        justifyContent: 'center',
-        gap: 6,
-        borderWidth: 1,
-    },
-    secondaryQuickActionText: { fontWeight: '700', fontSize: 13 },
 
     callNowPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
     hotLeadCard: {

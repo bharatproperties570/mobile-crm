@@ -258,7 +258,7 @@ describe('MissionControlScreen (Dashboard)', () => {
   });
 
   it('renders Sales Dashboard with Navy Hero Header and preserves every KPI, widget, and handler', async () => {
-    const { getByText, getAllByText, getByLabelText, queryByLabelText } = render(<MissionControlScreen />);
+    const { getByText, getAllByText, getByLabelText, queryByLabelText, queryByText } = render(<MissionControlScreen />);
 
     await waitFor(() => expect(getByText('Intelligence Pulse')).toBeTruthy());
 
@@ -272,10 +272,10 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('12%')).toBeTruthy();
     expect(getAllByText('50%').length).toBeGreaterThanOrEqual(1);
 
-    // Quick Actions & Consolidated SaaS Chapters (1 topic = 1 section)
-    expect(getByText('New Lead')).toBeTruthy();
-    expect(getByText('Log Call')).toBeTruthy();
-    expect(getByText('Schedule')).toBeTruthy();
+    // Consolidated SaaS Chapters (Quick Action row removed per request)
+    expect(queryByText('New Lead')).toBeNull();
+    expect(queryByText('Log Call')).toBeNull();
+    expect(queryByText('Schedule')).toBeNull();
     expect(getByText('Activities & Execution')).toBeTruthy();
     expect(getByText('Follow-up Risk & SLA')).toBeTruthy();
     expect(getByText('AI Hot Leads & Insights')).toBeTruthy();
@@ -312,9 +312,6 @@ describe('MissionControlScreen (Dashboard)', () => {
 
     fireEvent.press(getByLabelText('Search CRM'));
     expect(mockPush).toHaveBeenCalledWith('/search');
-
-    fireEvent.press(getByText('New Lead'));
-    expect(mockPush).toHaveBeenCalledWith('/(modals)/add-lead');
   });
 
   it('renders cleanly in Black/Dark theme (#121212)', async () => {
