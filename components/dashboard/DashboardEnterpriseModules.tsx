@@ -275,21 +275,38 @@ export function AcquisitionRevenuePanel({
     palette,
     onOpenDeals,
     showLeadIntake = true,
+    dealPipelineNode,
+    marketPulse,
 }: {
     dashboardData: DashboardStats | null;
     palette: PaletteProps;
     onOpenDeals: () => void;
     showLeadIntake?: boolean;
+    dealPipelineNode?: React.ReactNode;
+    marketPulse?: {
+        pulse: MarketPulseData | null;
+        priceTrendDeals?: any[];
+    };
 }) {
     const perf = dashboardData?.performance;
     const leadTrend = dashboardData?.leadTrend;
     const recentDeals = Array.isArray(dashboardData?.recentDeals) ? dashboardData.recentDeals : [];
 
+    const hasPulseData =
+        Boolean(marketPulse?.pulse) &&
+        ((marketPulse?.pulse?.hotMarkets?.length || 0) > 0 ||
+            (marketPulse?.pulse?.stableMarkets?.length || 0) > 0 ||
+            (marketPulse?.pulse?.downMarkets?.length || 0) > 0);
+    const hasPriceTrend = (marketPulse?.priceTrendDeals?.length || 0) > 0;
+
     const hasAnyTelemetry =
+        Boolean(dealPipelineNode) ||
         Boolean(perf?.pipelineValue) ||
         Boolean(perf?.pendingCommission) ||
         Boolean(perf?.avgResponseTime && perf.avgResponseTime !== "N/A") ||
         (showLeadIntake && (leadTrend?.categories?.length || 0) > 0) ||
+        hasPulseData ||
+        hasPriceTrend ||
         recentDeals.length > 0;
 
     if (!hasAnyTelemetry) return null;
@@ -311,6 +328,12 @@ export function AcquisitionRevenuePanel({
                     <Text style={[styles.linkAction, { color: accentBlue }]}>Deals</Text>
                 </TouchableOpacity>
             </View>
+
+            {dealPipelineNode ? (
+                <View style={[styles.embeddedTopBlock, { borderBottomColor: cardBorder }]}>
+                    {dealPipelineNode}
+                </View>
+            ) : null}
 
             <View style={styles.twoColGrid}>
                 <View style={[styles.statBox, { backgroundColor: subBoxBg, borderColor: cardBorder }]}>
@@ -341,8 +364,18 @@ export function AcquisitionRevenuePanel({
 
             {showLeadIntake ? <LeadIntakeTrendBlock leadTrend={leadTrend} palette={palette} /> : null}
 
+            {marketPulse && (hasPulseData || hasPriceTrend) ? (
+                <View style={[styles.embeddedSectionDivider, { borderTopColor: cardBorder }]}>
+                    <MarketPulseContent
+                        pulse={marketPulse.pulse}
+                        priceTrendDeals={marketPulse.priceTrendDeals}
+                        palette={palette}
+                    />
+                </View>
+            ) : null}
+
             {recentDeals.length > 0 && (
-                <View style={{ marginTop: 12 }}>
+                <View style={[styles.embeddedSectionDivider, { borderTopColor: cardBorder }]}>
                     <Text style={[styles.miniBlockTitle, { color: mutedText }]}>RECENT PIPELINE FLOW</Text>
                     {recentDeals.slice(0, 4).map((d, idx) => (
                         <View
@@ -443,10 +476,7 @@ export function AIIntelligenceROICard({
     );
 }
 
-/**
- * Live Market Pulse (/api/pricing/market-pulse) + fallback sector pricing from priceTrendDeals.
- */
-export function MarketPulseAndPriceCard({
+function MarketPulseContent({
     pulse,
     priceTrendDeals,
     palette,
@@ -456,7 +486,7 @@ export function MarketPulseAndPriceCard({
     palette: PaletteProps;
 }) {
     const [activeTab, setActiveTab] = useState<"hot" | "stable" | "down">("hot");
-    const { cardBg, cardBorder, subBoxBg, primaryText, mutedText, accentBlue, isDark } = palette;
+    const { cardBorder, subBoxBg, primaryText, mutedText, accentBlue, isDark } = palette;
 
     const sectorSummary = useMemo(() => {
         const list = Array.isArray(priceTrendDeals) ? priceTrendDeals : [];
@@ -495,7 +525,7 @@ export function MarketPulseAndPriceCard({
               : pulse?.downMarkets || [];
 
     return (
-        <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+        <View>
             <View style={styles.headerRow}>
                 <View>
                     <Text style={[styles.sectionTitle, { color: primaryText }]}>Market Pulse & Price Index</Text>
@@ -618,6 +648,34 @@ export function MarketPulseAndPriceCard({
                     </ScrollView>
                 </View>
             )}
+        </View>
+    );
+}
+
+/**
+ * Live Market Pulse (/api/pricing/market-pulse) + fallback sector pricing from priceTrendDeals.
+ */
+export function MarketPulseAndPriceCard({
+    pulse,
+    priceTrendDeals,
+    palette,
+}: {
+    pulse: MarketPulseData | null;
+    priceTrendDeals?: any[];
+    palette: PaletteProps;
+}) {
+    const hasPulse =
+        Boolean(pulse) &&
+        ((pulse?.hotMarkets?.length || 0) > 0 ||
+            (pulse?.stableMarkets?.length || 0) > 0 ||
+            (pulse?.downMarkets?.length || 0) > 0);
+    const hasPriceTrend = Array.isArray(priceTrendDeals) && priceTrendDeals.length > 0;
+    if (!hasPulse && !hasPriceTrend) return null;
+
+    const { cardBg, cardBorder } = palette;
+    return (
+        <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+            <MarketPulseContent pulse={pulse} priceTrendDeals={priceTrendDeals} palette={palette} />
         </View>
     );
 }
@@ -944,6 +1002,16 @@ const styles = StyleSheet.create({
         padding: 12,
         borderRadius: 12,
         borderWidth: 1,
+    },
+    embeddedTopBlock: {
+        paddingBottom: 14,
+        marginBottom: 14,
+        borderBottomWidth: 1,
+    },
+    embeddedSectionDivider: {
+        marginTop: 14,
+        paddingTop: 14,
+        borderTopWidth: 1,
     },
     miniBlockTitle: {
         fontSize: 10,

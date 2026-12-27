@@ -802,7 +802,107 @@ export default function MissionControlScreen() {
                     </TouchableOpacity>
                 </View>
 
-                {/* CHAPTER 1: ACTIVITIES, AGENDA & RECENT LOG (ALL EXECUTION IN ONE PLACE) */}
+                {/* CHAPTER 1: PIPELINES, REVENUE & MARKET (PRIORITIZED ABOVE DAILY EXECUTION) */}
+                <DashboardChapter
+                    eyebrow="REVENUE & MARKET"
+                    title="Pipelines, Revenue & Market"
+                    subtitle="Lead pipeline, deal funnel, telemetry & market pulse"
+                    icon="git-network-outline"
+                    badgeText={`${dealTotal} Deals`}
+                    palette={dashPalette}
+                >
+                    <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                        <View style={styles.pipeHeaderRow}>
+                            <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Lead Pipeline</Text>
+                            <View style={[styles.pipeBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
+                                <Text style={[styles.pipeBadgeText, { color: primaryText }]}>{stats.leads || 0}</Text>
+                            </View>
+                        </View>
+                        <View style={styles.segmentedPipeline}>
+                            {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
+                                const item = matchPipelineItem(dashboardData?.leads, cat, (l) => l.status) || { count: 0 };
+                                const colors = ["#2563EB", "#3B82F6", "#60A5FA", "#8B5CF6", "#10B981"];
+                                return (
+                                    <View key={idx} style={{ flex: Math.max(item.count, 0.5), minWidth: 20 }}>
+                                        <View style={styles.segHeader}>
+                                            <Text style={[styles.segCount, { color: primaryText }]}>{item.count}</Text>
+                                            <Text style={[styles.segLabel, { color: mutedText }]} numberOfLines={1}>{cat === 'WON' ? 'W' : cat[0]}</Text>
+                                        </View>
+                                        <View style={[styles.segBar, { backgroundColor: colors[idx % colors.length] }]} />
+                                    </View>
+                                );
+                            })}
+                        </View>
+                        <View style={styles.segLabelsRow}>
+                            {['Inc.', 'Pros.', 'Opp.', 'Neg.', 'Won'].map((s, i) => (
+                                <Text key={i} style={[styles.segLabelMuted, { color: mutedText }]}>{s}</Text>
+                            ))}
+                        </View>
+                        <LeadIntakeTrendBlock leadTrend={dashboardData?.leadTrend} palette={dashPalette} />
+                        {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
+                            <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: cardBorder }}>
+                                <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 10 }]}>Top Lead Sources</Text>
+                                <LeadSourceList data={dashboardData.leadSourceStats} theme={theme} isDarkMode={isDarkMode} />
+                            </View>
+                        )}
+                    </View>
+
+                    <AcquisitionRevenuePanel
+                        dashboardData={dashboardData}
+                        palette={dashPalette}
+                        onOpenDeals={() => router.push("/(tabs)/deals")}
+                        showLeadIntake={false}
+                        dealPipelineNode={
+                            <View>
+                                <View style={styles.pipeHeaderRow}>
+                                    <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Deal Pipeline</Text>
+                                    <TouchableOpacity onPress={() => router.push("/(tabs)/deals")}>
+                                        <Text style={[styles.pipeTotal, { color: accentBlue, fontWeight: '800' }]}>View All</Text>
+                                    </TouchableOpacity>
+                                </View>
+
+                                <View style={styles.dashboardChevronContainer}>
+                                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
+                                        const item = matchPipelineItem(dashboardData?.deals, cat, (d) => d.stage) || { count: 0 };
+                                        const total = dashboardData?.deals?.reduce((acc: number, d: any) => acc + d.count, 0) || 1;
+                                        const colors = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
+                                        return (
+                                            <ChevronSegment
+                                                key={idx}
+                                                label={cat}
+                                                count={item.count}
+                                                percentage={Math.round((item.count / total) * 100)}
+                                                color={colors[cat.toLowerCase()] || '#2563EB'}
+                                                isFirst={idx === 0}
+                                                isLast={idx === 4}
+                                            />
+                                        );
+                                    })}
+                                </View>
+
+                                <View style={[styles.funnelFooterRow, { borderTopColor: cardBorder }]}>
+                                    <View style={styles.funnelStatItem}>
+                                        <Text style={[styles.funnelStatVal, { color: primaryText }]}>
+                                            ₹{(((matchPipelineItem(dashboardData?.deals, 'WON', (d) => d.stage)?.value) || dashboardData?.performance?.achieved || 0) / 10000000).toFixed(1)}Cr
+                                        </Text>
+                                        <Text style={[styles.funnelStatLab, { color: mutedText }]}>Won Value</Text>
+                                    </View>
+                                    <View style={[styles.funnelStatDivider, { backgroundColor: cardBorder }]} />
+                                    <View style={styles.funnelStatItem}>
+                                        <Text style={[styles.funnelStatVal, { color: primaryText }]}>{dashboardData?.performance?.conversion || 0}%</Text>
+                                        <Text style={[styles.funnelStatLab, { color: mutedText }]}>Win Rate</Text>
+                                    </View>
+                                </View>
+                            </View>
+                        }
+                        marketPulse={{
+                            pulse: marketPulse,
+                            priceTrendDeals: dashboardData?.priceTrendDeals,
+                        }}
+                    />
+                </DashboardChapter>
+
+                {/* CHAPTER 2: ACTIVITIES, AGENDA & RECENT LOG (DAILY EXECUTION) */}
                 <DashboardChapter
                     eyebrow="DAILY EXECUTION"
                     title="Activities & Execution"
@@ -938,7 +1038,7 @@ export default function MissionControlScreen() {
                     )}
                 </DashboardChapter>
 
-                {/* CHAPTER 2: FOLLOW-UP RISK & SLA HEALTH (ALL NFA / OVERDUE / RECOVERY IN ONE PLACE) */}
+                {/* CHAPTER 3: FOLLOW-UP RISK & SLA HEALTH */}
                 <DashboardChapter
                     eyebrow="RISK & SLA"
                     title="Follow-up Risk & SLA"
@@ -999,7 +1099,7 @@ export default function MissionControlScreen() {
                     )}
                 </DashboardChapter>
 
-                {/* CHAPTER 3: AI INTELLIGENCE & RECOMMENDATIONS (ALL AI IN ONE PLACE) */}
+                {/* CHAPTER 4: AI INTELLIGENCE & RECOMMENDATIONS */}
                 <DashboardChapter
                     eyebrow="AI COPILOT"
                     title="AI Hot Leads & Insights"
@@ -1051,107 +1151,6 @@ export default function MissionControlScreen() {
                     />
 
                     <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} isDarkMode={isDarkMode} />
-                </DashboardChapter>
-
-                {/* CHAPTER 4: PIPELINES, REVENUE & MARKET (ALL FUNNEL, SOURCES & PRICING IN ONE PLACE) */}
-                <DashboardChapter
-                    eyebrow="REVENUE & MARKET"
-                    title="Pipelines, Revenue & Market"
-                    subtitle="Lead & deal funnels, telemetry, sources & pricing"
-                    icon="git-network-outline"
-                    badgeText={`${dealTotal} Deals`}
-                    palette={dashPalette}
-                >
-                    <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                        <View style={styles.pipeHeaderRow}>
-                            <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Lead Pipeline</Text>
-                            <View style={[styles.pipeBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
-                                <Text style={[styles.pipeBadgeText, { color: primaryText }]}>{stats.leads || 0}</Text>
-                            </View>
-                        </View>
-                        <View style={styles.segmentedPipeline}>
-                            {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
-                                const item = matchPipelineItem(dashboardData?.leads, cat, (l) => l.status) || { count: 0 };
-                                const colors = ["#2563EB", "#3B82F6", "#60A5FA", "#8B5CF6", "#10B981"];
-                                return (
-                                    <View key={idx} style={{ flex: Math.max(item.count, 0.5), minWidth: 20 }}>
-                                        <View style={styles.segHeader}>
-                                            <Text style={[styles.segCount, { color: primaryText }]}>{item.count}</Text>
-                                            <Text style={[styles.segLabel, { color: mutedText }]} numberOfLines={1}>{cat === 'WON' ? 'W' : cat[0]}</Text>
-                                        </View>
-                                        <View style={[styles.segBar, { backgroundColor: colors[idx % colors.length] }]} />
-                                    </View>
-                                );
-                            })}
-                        </View>
-                        <View style={styles.segLabelsRow}>
-                            {['Inc.', 'Pros.', 'Opp.', 'Neg.', 'Won'].map((s, i) => (
-                                <Text key={i} style={[styles.segLabelMuted, { color: mutedText }]}>{s}</Text>
-                            ))}
-                        </View>
-                        <LeadIntakeTrendBlock leadTrend={dashboardData?.leadTrend} palette={dashPalette} />
-                        {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
-                            <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: cardBorder }}>
-                                <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 10 }]}>Top Lead Sources</Text>
-                                <LeadSourceList data={dashboardData.leadSourceStats} theme={theme} isDarkMode={isDarkMode} />
-                            </View>
-                        )}
-                    </View>
-
-                    <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                        <View style={styles.pipeHeaderRow}>
-                            <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Deal Pipeline</Text>
-                            <TouchableOpacity onPress={() => router.push("/(tabs)/deals")}>
-                                <Text style={[styles.pipeTotal, { color: accentBlue, fontWeight: '800' }]}>View All</Text>
-                            </TouchableOpacity>
-                        </View>
-
-                        <View style={styles.dashboardChevronContainer}>
-                            {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
-                                const item = matchPipelineItem(dashboardData?.deals, cat, (d) => d.stage) || { count: 0 };
-                                const total = dashboardData?.deals?.reduce((acc: number, d: any) => acc + d.count, 0) || 1;
-                                const colors = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
-                                return (
-                                    <ChevronSegment
-                                        key={idx}
-                                        label={cat}
-                                        count={item.count}
-                                        percentage={Math.round((item.count / total) * 100)}
-                                        color={colors[cat.toLowerCase()] || '#2563EB'}
-                                        isFirst={idx === 0}
-                                        isLast={idx === 4}
-                                    />
-                                );
-                            })}
-                        </View>
-
-                        <View style={[styles.funnelFooterRow, { borderTopColor: cardBorder }]}>
-                            <View style={styles.funnelStatItem}>
-                                <Text style={[styles.funnelStatVal, { color: primaryText }]}>
-                                    ₹{(((matchPipelineItem(dashboardData?.deals, 'WON', (d) => d.stage)?.value) || dashboardData?.performance?.achieved || 0) / 10000000).toFixed(1)}Cr
-                                </Text>
-                                <Text style={[styles.funnelStatLab, { color: mutedText }]}>Won Value</Text>
-                            </View>
-                            <View style={[styles.funnelStatDivider, { backgroundColor: cardBorder }]} />
-                            <View style={styles.funnelStatItem}>
-                                <Text style={[styles.funnelStatVal, { color: primaryText }]}>{dashboardData?.performance?.conversion || 0}%</Text>
-                                <Text style={[styles.funnelStatLab, { color: mutedText }]}>Win Rate</Text>
-                            </View>
-                        </View>
-                    </View>
-
-                    <AcquisitionRevenuePanel
-                        dashboardData={dashboardData}
-                        palette={dashPalette}
-                        onOpenDeals={() => router.push("/(tabs)/deals")}
-                        showLeadIntake={false}
-                    />
-
-                    <MarketPulseAndPriceCard
-                        pulse={marketPulse}
-                        priceTrendDeals={dashboardData?.priceTrendDeals}
-                        palette={dashPalette}
-                    />
                 </DashboardChapter>
 
                 {/* CHAPTER 5: TEAM LEADERBOARD */}

@@ -490,9 +490,11 @@ describe('MissionControlScreen (Dashboard)', () => {
     const { getByText, getByLabelText, getAllByText, toJSON } = render(<MissionControlScreen />);
     await waitFor(() => expect(getByText('Acquisition & Revenue Telemetry')).toBeTruthy());
 
-    // Verify 6-Month Lead Intake and Top Lead Sources render inside Lead Pipeline before Deal Pipeline
+    // Verify exact order: Revenue & Market ABOVE Daily Execution, Deal Pipeline inside Acquisition, Market Pulse above RECENT PIPELINE FLOW
     expect(getAllByText('6-MONTH LEAD INTAKE').length).toBe(1);
     expect(getAllByText('Top Lead Sources').length).toBe(1);
+    expect(getAllByText('Deal Pipeline').length).toBe(1);
+    expect(getAllByText('Market Pulse & Price Index').length).toBe(1);
     const collectText = (node: any): string => {
       if (node == null || typeof node === 'boolean') return '';
       if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -503,9 +505,14 @@ describe('MissionControlScreen (Dashboard)', () => {
       return '';
     };
     const renderedStr = collectText(toJSON());
+    expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeLessThan(renderedStr.indexOf('Activities & Execution'));
     expect(renderedStr.indexOf('Lead Pipeline')).toBeLessThan(renderedStr.indexOf('6-MONTH LEAD INTAKE'));
     expect(renderedStr.indexOf('6-MONTH LEAD INTAKE')).toBeLessThan(renderedStr.indexOf('Top Lead Sources'));
-    expect(renderedStr.indexOf('Top Lead Sources')).toBeLessThan(renderedStr.indexOf('Deal Pipeline'));
+    expect(renderedStr.indexOf('Top Lead Sources')).toBeLessThan(renderedStr.indexOf('Acquisition & Revenue Telemetry'));
+    expect(renderedStr.indexOf('Acquisition & Revenue Telemetry')).toBeLessThan(renderedStr.indexOf('Deal Pipeline'));
+    expect(renderedStr.indexOf('Deal Pipeline')).toBeLessThan(renderedStr.indexOf('PIPELINE VALUE'));
+    expect(renderedStr.indexOf('PIPELINE VALUE')).toBeLessThan(renderedStr.indexOf('Market Pulse & Price Index'));
+    expect(renderedStr.indexOf('Market Pulse & Price Index')).toBeLessThan(renderedStr.indexOf('RECENT PIPELINE FLOW'));
 
     // Verify Revenue & Market section sits strictly ABOVE RENTAL & FIELD OPS
     expect(renderedStr.indexOf('Pipelines, Revenue & Market')).toBeGreaterThan(-1);
