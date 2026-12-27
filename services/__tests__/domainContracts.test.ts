@@ -75,7 +75,7 @@ describe('Aligned Domain & Backend Contract Services (M2/M6/M8)', () => {
     expect(visual.success).toBe(false);
   });
 
-  it('Sequences: queries /automations/sequences* and fails honestly when unenroll endpoint is absent', async () => {
+  it('Sequences: queries /automations/sequences* and calls real unenroll endpoint with honest error propagation', async () => {
     (api.get as jest.Mock)
       .mockResolvedValueOnce({ data: { success: true, data: [{ _id: 'seq-real-1', name: 'Nurture', active: true, module: 'leads', steps: [] }] } })
       .mockResolvedValueOnce({ data: { success: true, data: [{ _id: 'enr-1', sequenceId: 'seq-real-1', entityId: 'lead-1', status: 'active' }] } });
@@ -96,8 +96,16 @@ describe('Aligned Domain & Backend Contract Services (M2/M6/M8)', () => {
     });
     expect(enrolled.success).toBe(true);
 
+    (api.post as jest.Mock).mockResolvedValueOnce({ data: { success: true, message: 'Lead unenrolled' } });
     const stopRes = await unenrollLeadFromSequence('lead-1', 'seq-real-1');
-    expect(stopRes.success).toBe(false);
-    expect(stopRes.error).toContain('not supported');
+    expect(api.post).toHaveBeenCalledWith('/automations/sequences/seq-real-1/unenroll', {
+      entityId: 'lead-1',
+    });
+    expect(stopRes.success).toBe(true);
+
+    (api.post as jest.Mock).mockRejectedValueOnce({ response: { data: { error: 'Enrollment not found' } } });
+    const stopErr = await unenrollLeadFromSequence('lead-1', 'seq-real-1');
+    expect(stopErr.success).toBe(false);
+    expect(stopErr.error).toContain('Enrollment not found');
   });
 });

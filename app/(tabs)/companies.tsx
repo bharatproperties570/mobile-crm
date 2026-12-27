@@ -134,8 +134,11 @@ const CompanyCard = memo(({ company, onPress, onMenuPress, idx, groups = [], onS
     );
 
     const companyGroups = useMemo(() => {
-        const groupIds = (company as any).groups || [];
-        return groups.filter(g => groupIds.includes(g._id));
+        const rawGroups = (company as any).groups || [];
+        const groupIdSet = new Set(
+            rawGroups.map((g: any) => String(typeof g === 'object' && g !== null ? g._id || g.id : g))
+        );
+        return groups.filter(g => groupIdSet.has(String(g._id)));
     }, [company, groups]);
 
     return (
@@ -326,6 +329,8 @@ export default function CompaniesScreen() {
                 page: String(pg),
                 limit: String(lim),
                 view: 'compact',
+                includeStats: 'false',
+                includeFacets: 'false',
                 sortBy: f.sortBy,
                 sortOrder: String(f.sortOrder),
             };
@@ -847,6 +852,13 @@ export default function CompaniesScreen() {
                                         }
                                     }}
                                 />
+                                <ActionGridTile
+                                    icon="pricetags"
+                                    label="Groups"
+                                    color="#DB2777"
+                                    active={showGroupPicker}
+                                    onPress={() => setShowGroupPicker(!showGroupPicker)}
+                                />
                             </View>
 
                             {showGroupPicker && (
@@ -859,7 +871,11 @@ export default function CompaniesScreen() {
                                     </View>
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                         {groups.map((g) => {
-                                            const isSelected = (selectedCompany as any)?.groups?.includes(g._id);
+                                            const isSelected = Boolean(
+                                                (selectedCompany as any)?.groups?.some(
+                                                    (gid: any) => String(typeof gid === 'object' && gid !== null ? gid._id || gid.id : gid) === String(g._id)
+                                                )
+                                            );
                                             return (
                                                 <TouchableOpacity
                                                     key={g._id}
@@ -878,16 +894,12 @@ export default function CompaniesScreen() {
                                                         const action = isSelected ? 'remove' : 'add';
                                                         const res = await safeApiCall(() => bulkAssignCompanies([selectedCompany!._id], [g._id], action));
                                                         if (!res.error) {
-                                                            setCompanies(prev => prev.map(c => {
-                                                                if (c._id === selectedCompany!._id) {
-                                                                    const currentGroups = (c as any).groups || [];
-                                                                    const updatedGroups = isSelected 
-                                                                        ? currentGroups.filter((id: string) => id !== g._id)
-                                                                        : [...currentGroups, g._id];
-                                                                    return { ...c, groups: updatedGroups };
-                                                                }
-                                                                return c;
-                                                            }));
+                                                            const toggleGroups = (currentGroups: any[] = []) =>
+                                                                isSelected
+                                                                    ? currentGroups.filter((gid: any) => String(typeof gid === 'object' && gid !== null ? gid._id || gid.id : gid) !== String(g._id))
+                                                                    : [...currentGroups, g._id];
+                                                            setSelectedCompany(prev => prev ? ({ ...prev, groups: toggleGroups((prev as any).groups || []) } as Company) : prev);
+                                                            setCompanies(prev => prev.map(c => c._id === selectedCompany!._id ? { ...c, groups: toggleGroups((c as any).groups || []) } : c));
                                                             Vibration.vibrate(10);
                                                         }
                                                     }}

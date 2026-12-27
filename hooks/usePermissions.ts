@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuthOptional } from '../context/AuthContext';
 import {
   canAccessTab,
   CrmModule,
@@ -11,7 +11,7 @@ import {
 } from '../utils/permissions';
 
 export function usePermissions() {
-  const { user } = useAuth();
+  const user = useAuthOptional()?.user ?? null;
 
   const isAdmin = useMemo(() => isAdminUser(user), [user]);
 

@@ -72,12 +72,12 @@ export const getSuggestedOwners = async (id: string) => {
 };
 
 export const getAuthorityVerificationLinks = async (inventoryId: string) => {
-    const res = await api.get(`/authority-verification/links/${encodeURIComponent(inventoryId)}`);
+    const res = await api.get(`/authority/links/${encodeURIComponent(inventoryId)}`);
     return res.data;
 };
 
 export const getAuthorityVerificationHistory = async (inventoryId: string) => {
-    const res = await api.get(`/authority-verification/history/${encodeURIComponent(inventoryId)}`);
+    const res = await api.get(`/authority/history/${encodeURIComponent(inventoryId)}`);
     return res.data;
 };
 

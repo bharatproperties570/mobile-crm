@@ -180,16 +180,26 @@ export const enrollLeadInSequence = async (
 };
 
 /**
- * Stop/unenroll a lead from an active sequence.
- * Backend currently does not expose a dedicated mobile unenroll endpoint under /api/automations/sequences;
- * fail explicitly rather than fabricating success.
+ * Stop/unenroll a lead from an active sequence via POST /api/automations/sequences/:id/unenroll.
  */
 export const unenrollLeadFromSequence = async (
-    _leadId: string,
-    _sequenceId: string
-): Promise<{ success: boolean; error?: string }> => {
-    return {
-        success: false,
-        error: "Stopping an active sequence is not supported by the current backend API. Pause or exit from Web CRM.",
-    };
+    leadId: string,
+    sequenceId: string
+): Promise<{ success: boolean; message?: string; error?: string }> => {
+    try {
+        const { data } = await api.post(`/automations/sequences/${encodeURIComponent(sequenceId)}/unenroll`, {
+            entityId: leadId,
+        });
+        if (data?.success) {
+            return {
+                success: true,
+                message: data.message || "Lead unenrolled from sequence",
+            };
+        }
+        return { success: false, error: data?.error || data?.message || "Unenroll failed" };
+    } catch (err: any) {
+        const errMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message || "Network error";
+        console.error("[SequencesService] unenrollLeadFromSequence failed:", errMsg);
+        return { success: false, error: errMsg };
+    }
 };

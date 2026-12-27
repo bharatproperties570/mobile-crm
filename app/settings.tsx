@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator, Platform, Linking } from 'react-native';
+import Constants from 'expo-constants';
 import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
@@ -308,6 +309,33 @@ export default function SettingsScreen() {
     };
 
     const ft = useFormTheme();
+    const appVersion = Constants.expoConfig?.version || (Constants as any)?.manifest?.version || "3.0.5";
+    const displayName = user?.fullName || "Bharat Properties";
+    const userInitials =
+        displayName
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((part: string) => part[0]?.toUpperCase() || "")
+            .join("") || "BP";
+
+    const handleLogoutPress = () => {
+        const unsyncedCount = pendingCount + failedCount;
+        if (unsyncedCount > 0) {
+            const warningMsg = `You have ${unsyncedCount} unsynced offline change${unsyncedCount === 1 ? "" : "s"}. Logging out will discard local pending changes unless synced first. Continue?`;
+            if (Platform.OS === "web" && typeof window !== "undefined") {
+                if (window.confirm(warningMsg)) logout();
+                return;
+            }
+            Alert.alert("Unsynced Offline Changes", warningMsg, [
+                { text: "Cancel", style: "cancel" },
+                { text: "Log Out Anyway", style: "destructive", onPress: () => logout() },
+            ]);
+            return;
+        }
+        logout();
+    };
 
     return (
         <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
@@ -321,7 +349,7 @@ export default function SettingsScreen() {
             <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
                 <View style={[styles.profileSection, { backgroundColor: theme.card, borderColor: theme.border }]}>
                     <View style={[styles.avatar, { backgroundColor: theme.primary || '#2563EB' }]}>
-                        <Text style={styles.avatarText}>BP</Text>
+                        <Text style={styles.avatarText}>{userInitials}</Text>
                     </View>
                     <View style={styles.profileInfo}>
                         <Text style={[styles.profileName, { color: theme.text }]}>{user?.fullName || "Bharat Properties"}</Text>
@@ -515,15 +543,19 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="information-circle-outline"
                         label="About App"
-                        sublabel="Version 3.0.5 (Enterprise)"
+                        sublabel={`Version ${appVersion} (Enterprise)`}
                         color="#64748B"
-                        onPress={() => alert("Bharat Properties CRM v3.0.5\nStable Release")}
+                        onPress={() => {
+                            const msg = `Bharat Properties CRM v${appVersion}\nStable Release`;
+                            if (Platform.OS === "web") alert(msg);
+                            else Alert.alert("About App", msg);
+                        }}
                     />
                 </View>
 
                 <TouchableOpacity 
                     style={[styles.logoutBtn, { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.15)' : '#FEF2F2' }]}
-                    onPress={() => logout()}
+                    onPress={handleLogoutPress}
                 >
                     <Ionicons name="log-out-outline" size={20} color="#EF4444" />
                     <Text style={styles.logoutText}>Log Out</Text>

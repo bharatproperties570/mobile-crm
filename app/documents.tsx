@@ -32,11 +32,15 @@ export default function DocumentsScreen() {
         }
         setLoading(true);
         try {
-            const endpoint = targetType === "Deal" ? `/deals/${targetId}` : 
-                           targetType === "Lead" ? `/leads/${targetId}` :
-                           targetType === "Contact" ? `/contacts/${targetId}` :
-                           targetType === "Project" ? `/projects/${targetId}` :
-                           `/inventory/${targetId}`;
+            const endpointMap: Record<string, string> = {
+                Deal: `/deals/${targetId}`,
+                Lead: `/leads/${targetId}`,
+                Contact: `/contacts/${targetId}`,
+                Project: `/projects/${targetId}`,
+                Inventory: `/inventory/${targetId}`,
+                Company: `/companies/${targetId}`,
+            };
+            const endpoint = endpointMap[String(targetType)] || `/deals/${targetId}`;
             
             const res = await api.get(endpoint);
             const data = res.data?.data || res.data?.records?.[0] || res.data;
@@ -65,7 +69,7 @@ export default function DocumentsScreen() {
         useCallback(() => {
             if (hasFocusedDocsRef.current) {
                 fetchDocuments();
-                refreshDocuments();
+                refreshDocuments(true);
             } else {
                 hasFocusedDocsRef.current = true;
             }

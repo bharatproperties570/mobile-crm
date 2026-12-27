@@ -15,6 +15,8 @@ import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
+import { useAuthOptional } from "@/context/AuthContext";
+import { formatPrice } from "@/utils/format.utils";
 import {
     globalSearch,
     type GlobalSearchEntityType,
@@ -141,7 +143,7 @@ function mapGlobalResults(
             title: item.unitNo
                 ? `${item.unitNo}${item.projectName ? ` • ${item.projectName}` : ""}`
                 : item.title || item.dealId || "Deal",
-            subtitle: [item.block, item.stage, item.price ? `₹${item.price}` : null].filter(Boolean).join(" • ") || "Deal",
+            subtitle: [item.block, item.stage, item.price ? formatPrice(item.price) : null].filter(Boolean).join(" • ") || "Deal",
             type: "Deal",
             icon: "briefcase",
             color: "#10B981",
@@ -212,13 +214,16 @@ export default function SearchScreen() {
         company: 0,
     });
     const [recentSearches, setRecentSearches] = useState<string[]>([]);
+    const auth = useAuthOptional();
+    const recentSearchesKey = `@cache_global_recent_searches_${String(auth?.user?._id || auth?.user?.id || "anon")}_v1`;
     const [loading, setLoading] = useState(false);
 
     const requestIdRef = useRef<number>(0);
     const abortRef = useRef<AbortController | null>(null);
 
     useEffect(() => {
-        AsyncStorage.getItem(RECENT_SEARCHES_KEY)
+        setRecentSearches([]);
+        AsyncStorage.getItem(recentSearchesKey)
             .then((raw) => {
                 if (raw) {
                     const parsed = JSON.parse(raw);
@@ -226,22 +231,22 @@ export default function SearchScreen() {
                 }
             })
             .catch(() => {});
-    }, []);
+    }, [recentSearchesKey]);
 
     const saveRecentSearch = useCallback(async (term: string) => {
         const clean = term.trim();
         if (clean.length < 2) return;
         setRecentSearches((prev) => {
             const next = [clean, ...prev.filter((t) => t.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
-            AsyncStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next)).catch(() => {});
+            AsyncStorage.setItem(recentSearchesKey, JSON.stringify(next)).catch(() => {});
             return next;
         });
-    }, []);
+    }, [recentSearchesKey]);
 
     const clearRecentSearches = useCallback(() => {
         setRecentSearches([]);
-        AsyncStorage.removeItem(RECENT_SEARCHES_KEY).catch(() => {});
-    }, []);
+        AsyncStorage.removeItem(recentSearchesKey).catch(() => {});
+    }, [recentSearchesKey]);
 
     const performSearch = useCallback(
         async (text: string, entityType: GlobalSearchEntityType) => {

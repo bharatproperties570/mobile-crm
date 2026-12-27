@@ -44,7 +44,7 @@ import {
     getSeededDetailEntity,
     writeDetailSnapshot,
 } from "@/utils/detailCache";
-import { safeApiCall } from "@/services/api.helpers";
+import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import DealPriceJourneyCard from "./components/DealPriceJourneyCard";
 import { shareContent } from "@/utils/share";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
@@ -192,15 +192,18 @@ function getDealScore(deal: any, health: any, isDark = false) {
         return { val: health.score, color, bg: color + bgOpacity };
     }
 
-    let score = deal.dealProbability || 50;
-    const stage = lv(deal.stage).toLowerCase();
-    if (stage === "negotiation") score += 10;
-    if (stage === "booked") score += 30;
+    if (typeof deal.dealProbability === "number") {
+        let score = deal.dealProbability;
+        const stage = lv(deal.stage).toLowerCase();
+        if (stage === "negotiation") score += 10;
+        if (stage === "booked") score += 30;
+        score = Math.min(score, 100);
+        const color = score > 80 ? "#10B981" : score > 50 ? "#F59E0B" : "#EF4444";
+        const bgOpacity = isDark ? "20" : "15";
+        return { val: score, color, bg: color + bgOpacity };
+    }
 
-    score = Math.min(score, 100);
-    const color = score > 80 ? "#10B981" : score > 50 ? "#F59E0B" : "#EF4444";
-    const bgOpacity = isDark ? "20" : "15";
-    return { val: score, color, bg: color + bgOpacity };
+    return null;
 }
 
 function getDealInsight(deal: any, activities: any[], health: any) {
@@ -329,8 +332,11 @@ export default function DealDetailScreen() {
     const hasFocusedDocsRef = useRef<boolean>(false);
 
     const fetchAnalytics = async () => {
-        const res = await safeApiCall(() => getDealAnalytics(id as string));
-        if (!res.error) setAnalytics((res.data as any)?.data);
+        const res = await safeApiCallSingle(() => getDealAnalytics(id as string));
+        if (!res.error) {
+            const raw: any = res.raw || res.data;
+            setAnalytics(raw?.data || res.data);
+        }
     };
 
     useEffect(() => {
@@ -341,12 +347,13 @@ export default function DealDetailScreen() {
 
     const handleSanitize = async () => {
         setSanitizing(true);
-        const res = await safeApiCall(() => sanitizeDeal(id as string));
-        if (!res.error && (res.data as any)?.success) {
+        const res = await safeApiCallSingle(() => sanitizeDeal(id as string));
+        const raw: any = res.raw || res.data;
+        if (!res.error && raw?.success) {
             setDeal({
                 ...deal,
-                broadcastMetadata: (res.data as any).data,
-                shareableId: (res.data as any).shareableId,
+                broadcastMetadata: raw.data,
+                shareableId: raw.shareableId,
             } as Deal);
             Alert.alert("Success", "Deal has been sanitized and is ready for broadcast.");
         }
@@ -765,11 +772,11 @@ export default function DealDetailScreen() {
                         : `#${String(id).slice(-6).toUpperCase()}`
                 }
                 badgeLabel={
-                    dealHealth?.label || (resolvedIntent && resolvedIntent !== "—" ? resolvedIntent : "Conf.")
+                    dealHealth?.label || (resolvedIntent && resolvedIntent !== "—" ? resolvedIntent : "Deal")
                 }
-                badgeColor={score.color}
-                scoreValue={dealHealth?.score ?? score.val}
-                scoreColor={score.color}
+                badgeColor={score?.color || "#2563EB"}
+                scoreValue={dealHealth?.score ?? score?.val}
+                scoreColor={score?.color || "#64748B"}
                 isLive={Boolean(deal.isPublished)}
                 phonesText={
                     buyerPhone
@@ -907,11 +914,11 @@ export default function DealDetailScreen() {
                         {/* Navy Insight Card matching Lead Intelligence UI */}
                         <View style={styles.navyInsightBanner}>
                             <View style={styles.navyInsightTop}>
-                                <View style={[styles.insightIconBox, { backgroundColor: score.color + "25" }]}>
-                                    <Ionicons name="analytics" size={18} color={score.color} />
+                                <View style={[styles.insightIconBox, { backgroundColor: (score?.color || "#64748B") + "25" }]}>
+                                    <Ionicons name="analytics" size={18} color={score?.color || "#64748B"} />
                                 </View>
-                                <Text style={[styles.navyInsightScore, { color: score.color }]}>
-                                    {score.val}% Confidence Score
+                                <Text style={[styles.navyInsightScore, { color: score?.color || "#94A3B8" }]}>
+                                    {score ? `${score.val}% Confidence Score` : "Confidence Not Scored"}
                                 </Text>
                             </View>
                             <Text style={styles.navyInsightText}>{insight}</Text>
@@ -925,10 +932,10 @@ export default function DealDetailScreen() {
                             />
                             <DetailInfoRow
                                 label="Probability"
-                                value={`${deal.dealProbability || 50}%`}
+                                value={typeof deal.dealProbability === "number" ? `${deal.dealProbability}%` : "Not scored"}
                                 icon="trending-up-outline"
                                 iconColor="#10B981"
-                                accent
+                                accent={typeof deal.dealProbability === "number"}
                             />
                             <DetailInfoRow
                                 label="Stage Duration"
@@ -1071,7 +1078,7 @@ export default function DealDetailScreen() {
                                 count={deal.negotiationRounds?.length || 0}
                                 rightElement={
                                     <TouchableOpacity
-                                        onPress={() => router.push(`/add-offer?id=${id}`)}
+                                        onPress={() => router.push(`/add-offer?dealId=${id}`)}
                                         style={styles.headerAddPill}
                                     >
                                         <Text style={styles.headerAddPillText}>+ New Offer</Text>

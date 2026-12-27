@@ -865,9 +865,14 @@ export default function MarketingScreen() {
                                         key={camp.id}
                                         onPress={async () => {
                                             setSelectedCampaignDetail(camp);
-                                            if (typeof marketingService.getCampaignRunMetrics === 'function' && camp.id) {
+                                            const runId = String(camp?.id || "");
+                                            if (
+                                                !debouncedCampaignSearch &&
+                                                typeof marketingService.getCampaignRunMetrics === 'function' &&
+                                                /^[a-f\d]{24}$/i.test(runId)
+                                            ) {
                                                 try {
-                                                    const mRes = await marketingService.getCampaignRunMetrics(String(camp.id));
+                                                    const mRes = await marketingService.getCampaignRunMetrics(runId);
                                                     if (mRes?.data || mRes?.metrics) {
                                                         setSelectedCampaignDetail({ ...camp, metrics: mRes.data || mRes.metrics });
                                                     }

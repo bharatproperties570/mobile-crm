@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
     ActivityIndicator, Alert, Linking, Platform
 } from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import {
     getActivityById,
@@ -98,26 +98,47 @@ export default function ActivityDetailScreen() {
         fetchActivity();
     }, [id]);
 
-    const handleCall = () => {
-        if (!activity) return;
+    useFocusEffect(
+        useCallback(() => {
+            fetchActivity();
+        }, [id])
+    );
+
+    const resolveActivityPhone = () => {
+        if (!activity) return "";
         const related = (activity as any).relatedTo?.[0];
-        const mobile = related?.mobile || (activity as any).mobile;
+        const participant = (activity as any).participants?.[0];
+        return (
+            (activity as any).contactPhone ||
+            participant?.mobile ||
+            participant?.phone ||
+            related?.mobile ||
+            related?.phone ||
+            (activity as any).mobile ||
+            ""
+        );
+    };
+
+    const handleCall = () => {
+        const mobile = resolveActivityPhone();
         if (!mobile) return Alert.alert("Error", "No mobile number available");
         Linking.openURL(`tel:${mobile}`);
     };
 
     const handleWhatsApp = () => {
-        if (!activity) return;
-        const related = (activity as any).relatedTo?.[0];
-        const mobile = related?.mobile || (activity as any).mobile;
+        const mobile = resolveActivityPhone();
         if (!mobile) return Alert.alert("Error", "No mobile number available");
-        const cleanMobile = mobile.replace(/\D/g, "");
+        const cleanMobile = String(mobile).replace(/\D/g, "");
         const url = `whatsapp://send?phone=${cleanMobile.startsWith("+") ? cleanMobile : "+" + (cleanMobile.length === 10 ? "91" + cleanMobile : cleanMobile)}`;
         Linking.openURL(url).catch(() => Alert.alert("Error", "WhatsApp is not installed"));
     };
 
     const handleToggleStatus = async () => {
         if (!activity) return;
+        if (activity.status !== "Completed" && activity._id) {
+            router.push({ pathname: "/outcome", params: { id: activity._id } });
+            return;
+        }
         setUpdating(true);
         try {
             const newStatus = activity.status === "Completed" ? "Pending" : "Completed";
@@ -130,21 +151,29 @@ export default function ActivityDetailScreen() {
         }
     };
 
+    const executeDelete = async () => {
+        try {
+            await deleteActivity(id as string);
+            router.back();
+        } catch (e) {
+            Alert.alert("Error", "Failed to delete activity");
+        }
+    };
+
     const handleDelete = async () => {
+        if (Platform.OS === "web" && typeof window !== "undefined") {
+            if (window.confirm("Are you sure you want to delete this activity?")) {
+                await executeDelete();
+            }
+            return;
+        }
         Alert.alert("Delete", "Are you sure you want to delete this activity?", [
             { text: "Cancel", style: "cancel" },
             {
                 text: "Delete",
                 style: "destructive",
-                onPress: async () => {
-                    try {
-                        await deleteActivity(id as string);
-                        router.back();
-                    } catch (e) {
-                        Alert.alert("Error", "Failed to delete activity");
-                    }
-                }
-            }
+                onPress: executeDelete,
+            },
         ]);
     };
 
@@ -253,7 +282,7 @@ export default function ActivityDetailScreen() {
                             )}
                         </View>
 
-                        {(activity as any).relatedTo?.[0]?.mobile && (
+                        {Boolean(resolveActivityPhone()) && (
                             <View style={styles.relateActions}>
                                 <TouchableOpacity style={[styles.miniActionBtn, { backgroundColor: ft.accentSoft }]} onPress={handleCall}>
                                     <Ionicons name="call" size={18} color={ft.accentBlue} />
@@ -266,9 +295,22 @@ export default function ActivityDetailScreen() {
 
                         <TouchableOpacity
                             onPress={() => {
-                                const type = activity.entityType.toLowerCase();
-                                const route = `/${type}-detail` as any;
-                                router.push({ pathname: route, params: { id: activity.entityId } });
+                                const rawType = String(activity.entityType || "").toLowerCase();
+                                const routeMap: Record<string, string> = {
+                                    lead: "/lead-detail",
+                                    deal: "/deal-detail",
+                                    contact: "/contact-detail",
+                                    inventory: "/inventory-detail",
+                                    project: "/project-detail",
+                                    company: "/company-detail",
+                                    developer: "/company-detail",
+                                };
+                                const route = routeMap[rawType];
+                                if (!route || !activity.entityId) {
+                                    Alert.alert("Unavailable", "No linked detail view for this activity.");
+                                    return;
+                                }
+                                router.push({ pathname: route as any, params: { id: activity.entityId } });
                             }}
                             style={{ marginLeft: 10 }}
                         >

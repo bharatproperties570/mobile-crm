@@ -39,7 +39,9 @@ import {
     getDetailMemoryCache,
     getSeededDetailEntity,
     writeDetailSnapshot,
+    deleteDetailSnapshot,
 } from "@/utils/detailCache";
+import { emitSyncEvent, SyncEvents } from "@/utils/sync-events";
 import { useLeadIntelligence } from "@/hooks/useLeadIntelligence";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
@@ -304,6 +306,9 @@ export default function LeadDetailScreen() {
                         try {
                             const res = await api.delete(`/leads/${id}`);
                             if (res.status === 200 || res.status === 204) {
+                                await AsyncStorage.removeItem(`${CACHE_KEY_PREFIX}${id}`).catch(() => {});
+                                deleteDetailSnapshot?.("lead", String(id)).catch?.(() => {});
+                                emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: String(id), deleted: true });
                                 Alert.alert("Success", "Lead deleted successfully.");
                                 router.replace("/(tabs)/leads");
                             } else {

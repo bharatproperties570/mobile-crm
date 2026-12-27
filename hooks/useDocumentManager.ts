@@ -162,11 +162,15 @@ export function useDocumentManager({ entityType, entityId, legacyDocuments = [],
         }
     };
 
+    const refreshDocuments = useCallback((force = true) => {
+        return fetchPhase11Documents(force);
+    }, [fetchPhase11Documents]);
+
     return {
         documents,
         loading,
         error,
-        refreshDocuments: fetchPhase11Documents,
+        refreshDocuments,
         getDocumentDownloadUrl,
         handlePreview,
         FEATURE_FLAG_NEW_DOCUMENTS

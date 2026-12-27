@@ -628,6 +628,7 @@ export default function DealsScreen() {
     const [showTagEditor, setShowTagEditor] = useState(false);
     // const [users, setUsers] = useState<any[]>([]);
     const [newTag, setNewTag] = useState("");
+    const [transferNote, setTransferNote] = useState("");
     const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
 
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -701,7 +702,16 @@ export default function DealsScreen() {
                 if (!meta.isSearch) lastFetchTime.current = Date.now();
                 if (typeof res?.totalCount === 'number') setServerTotalCount(res.totalCount);
                 else if (typeof res?.total === 'number') setServerTotalCount(res.total);
-                getDealScores().then(scores => setDealScores(scores)).catch(() => {});
+            }
+            const visibleIds = extractList(res)
+                .map((d: any) => String(d?._id || ""))
+                .filter(Boolean);
+            if (visibleIds.length > 0) {
+                getDealScores(visibleIds)
+                    .then((scores) => setDealScores((prev) => (meta.page === 1 ? scores : { ...prev, ...scores })))
+                    .catch(() => {});
+            } else if (meta.page === 1) {
+                setDealScores({});
             }
         },
         onError: (err) => {
@@ -930,6 +940,7 @@ export default function DealsScreen() {
         setShowReassign(false);
         setShowStagePicker(false);
         setShowTagEditor(false);
+        setTransferNote("");
         Animated.spring(slideAnim, {
             toValue: 0,
             useNativeDriver: true,
@@ -956,7 +967,7 @@ export default function DealsScreen() {
         setFetchingMatches(true);
         setMatchingLeads([]);
 
-        const res = await safeApiCall(() => getMatchingLeads(deal._id));
+        const res = await safeApiCallSingle(() => getMatchingLeads(deal._id));
         if (!res.error && res.data) {
             const data = (res.data as any).matchingLeads || (Array.isArray((res.data as any)?.data) ? (res.data as any).data : (Array.isArray(res.data) ? res.data : []));
             setMatchingLeads(data);
@@ -1136,7 +1147,7 @@ export default function DealsScreen() {
         setSelectedDeal(updatedDeal);
         closeHub();
 
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { assignedTo: userId }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { assignedTo: userId }));
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
@@ -1159,7 +1170,7 @@ export default function DealsScreen() {
         setSelectedDeal(updatedDeal);
         closeHub();
 
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { stage }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { stage }));
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
@@ -1182,7 +1193,7 @@ export default function DealsScreen() {
         setSelectedDeal(updatedDeal);
         closeHub();
 
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { status: "Dormant" }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { status: "Dormant" }));
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
@@ -1241,7 +1252,7 @@ export default function DealsScreen() {
                 shareLocation
             }
         };
-        const res = await safeApiCall(() => updateDeal(dealToPublish._id, payload));
+        const res = await safeApiCallSingle(() => updateDeal(dealToPublish._id, payload));
         if (!res.error) {
             setDeals(prev => prev.map(d => d._id === dealToPublish._id ? { ...d, ...payload } : d));
             Alert.alert("Success", isPublished ? "Listing published to Website!" : "Listing removed from Website");
@@ -1313,7 +1324,7 @@ export default function DealsScreen() {
     const handleRemoveTag = async (tag: string) => {
         if (!selectedDeal) return;
         const tags = (selectedDeal.tags || []).filter((t: string) => t !== tag);
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { tags }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { tags }));
         if (!res.error) {
             const updated = { ...selectedDeal, tags };
             setSelectedDeal(updated);
@@ -1324,7 +1335,7 @@ export default function DealsScreen() {
     const handleAddTag = async () => {
         if (!selectedDeal || !newTag.trim()) return;
         const tags = [...(selectedDeal.tags || []), newTag.trim()];
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { tags }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { tags }));
         if (!res.error) {
             const updated = { ...selectedDeal, tags };
             setSelectedDeal(updated);
@@ -1689,8 +1700,8 @@ export default function DealsScreen() {
                                         placeholder="Add transfer notes..."
                                         placeholderTextColor={theme.textMuted}
                                         multiline
-                                        value={newTag} // Re-using state for note or add dedicated
-                                        onChangeText={setNewTag}
+                                        value={transferNote}
+                                        onChangeText={setTransferNote}
                                     />
 
                                     <View style={styles.chipList}>
@@ -1707,13 +1718,13 @@ export default function DealsScreen() {
                                                         }
                                                     ]}
                                                     onPress={async () => {
-                                                        const res = await safeApiCall(() => updateDeal(selectedDeal!._id, { 
+                                                        const res = await safeApiCallSingle(() => updateDeal(selectedDeal!._id, { 
                                                             assignedTo: u._id, 
                                                             owner: u._id,
-                                                            assignmentNote: newTag.trim() || 'Direct transfer' 
+                                                            assignmentNote: transferNote.trim() || 'Direct transfer' 
                                                         } as any));
                                                         if (!res.error) {
-                                                            setNewTag("");
+                                                            setTransferNote("");
                                                             fetchDeals();
                                                             closeHub();
                                                             Vibration.vibrate(20);

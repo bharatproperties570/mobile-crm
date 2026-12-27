@@ -185,9 +185,15 @@ export const getLeadScores = async (): Promise<Record<string, { score: number; c
  * Bulk deal scores — optimised for list views.
  * Returns { [dealId]: { score, color, label } }
  */
-export const getDealScores = async (): Promise<Record<string, { score: number; color: string; label: string }>> => {
+export const getDealScores = async (
+    ids?: string[]
+): Promise<Record<string, { score: number; color: string; label: string }>> => {
     try {
-        const res = await api.get("/stage-engine/deals/scores");
+        const cleanIds = Array.isArray(ids)
+            ? ids.map((id) => String(id || "").trim()).filter(Boolean).slice(0, 100)
+            : [];
+        const params = cleanIds.length > 0 ? { ids: cleanIds.join(",") } : undefined;
+        const res = await api.get("/stage-engine/deals/scores", params ? { params } : undefined);
         return res.data?.scores || {};
     } catch (e: any) {
         console.warn("[StageEngine] getDealScores failed:", e?.message);

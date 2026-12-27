@@ -1,4 +1,4 @@
-import { useCallback, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import {
     View,
     Text,
@@ -10,6 +10,7 @@ import {
     Alert,
     Animated,
     Dimensions,
+    DeviceEventEmitter,
 } from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
@@ -37,6 +38,7 @@ import { ContactLeadDetailsTab, formatFullAddress } from "@/components/detail/Co
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import { useAppWidth } from "@/utils/responsive";
 import { usePermissions } from "@/hooks/usePermissions";
+import { SyncEvents } from "@/utils/sync-events";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_contact_detail_";
@@ -264,6 +266,26 @@ export default function ContactDetailScreen() {
             fetchData();
         }, [fetchData])
     );
+
+    useEffect(() => {
+        const handleSync = (detail?: any) => {
+            const targetId = detail?.entityId || detail?.id;
+            if (!targetId || String(targetId) === String(id)) {
+                lastFetchRef.current = 0;
+                fetchData(true);
+            }
+        };
+        const sub1 = DeviceEventEmitter.addListener(SyncEvents.ACTIVITY_COMPLETED, handleSync);
+        const sub2 = DeviceEventEmitter.addListener(SyncEvents.CONTACT_UPDATED, handleSync);
+        const sub3 = DeviceEventEmitter.addListener(SyncEvents.DEAL_UPDATED, handleSync);
+        const sub4 = DeviceEventEmitter.addListener(SyncEvents.NOTE_ADDED, handleSync);
+        return () => {
+            sub1.remove();
+            sub2.remove();
+            sub3.remove();
+            sub4.remove();
+        };
+    }, [id, fetchData]);
 
     useFocusEffect(
         useCallback(() => {
@@ -599,7 +621,9 @@ export default function ContactDetailScreen() {
                                 Array.isArray(historyInventory) &&
                                 historyInventory.map((inv, i) => {
                                     const histEntry = inv.ownerHistory?.find(
-                                        (h: any) => h.contactId === id || h.contactMobile === phone
+                                        (h: any) =>
+                                            String(h.contactId?._id || h.contactId || "") === String(id) ||
+                                            Boolean(phone && h.contactMobile === phone)
                                     );
                                     return (
                                         <TouchableOpacity

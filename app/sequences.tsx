@@ -40,7 +40,8 @@ const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }>
     active:    { bg: "#DCFCE7", text: "#166534", label: "Active" },
     paused:    { bg: "#FEF3C7", text: "#92400E", label: "Paused" },
     completed: { bg: "#E0F2FE", text: "#0369A1", label: "Completed" },
-    stopped:   { bg: "#FEE2E2", text: "#991B1B",  label: "Stopped" },
+    stopped:   { bg: "#FEE2E2", text: "#991B1B", label: "Stopped" },
+    exited:    { bg: "#FEE2E2", text: "#991B1B", label: "Stopped" },
 };
 
 export default function SequencesScreen() {
@@ -126,18 +127,7 @@ export default function SequencesScreen() {
                         setEnrolling(null);
 
                         if (result.success) {
-                            // Optimistically update local enrollment state
-                            const optimisticEnrollment: SequenceEnrollment = {
-                                id: `mobile_${Date.now()}`,
-                                entityId: id!,
-                                sequenceId: seq.id,
-                                sequenceName: seq.name,
-                                status: "active",
-                                enrolledBy: "mobile_agent",
-                                enrolledAt: new Date().toISOString(),
-                                currentStep: 0,
-                            };
-                            setEnrollments(prev => [...prev, optimisticEnrollment]);
+                            await loadData(true);
 
                             Alert.alert(
                                 "✅ Enrolled",
@@ -169,13 +159,9 @@ export default function SequencesScreen() {
                         setEnrolling(null);
 
                         if (result.success) {
-                            setEnrollments(prev =>
-                                prev.map(e =>
-                                    e.id === enrollment.id ? { ...e, status: "stopped" } : e
-                                )
-                            );
+                            await loadData(true);
                         } else {
-                            Alert.alert("Action Unsupported", result.error || "Unable to stop sequence on the server.", [{ text: "OK" }]);
+                            Alert.alert("Stop Failed", result.error || "Unable to stop sequence on the server.", [{ text: "OK" }]);
                         }
                     },
                 },

@@ -19,7 +19,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
-import { getProjectById, deleteProject, getProjectAnalytics, getProjectLeads, type Project } from "@/services/projects.service";
+import { getProjectById, deleteProject, getProjectAnalytics, getProjectLeads, getProjectActivities, type Project } from "@/services/projects.service";
 import { lookupVal, safeApiCall } from "@/services/api.helpers";
 import { getActivities } from "@/services/activities.service";
 import {
@@ -46,6 +46,7 @@ import {
 } from "@/components/detail/DetailPrimitives";
 import LiveBroadcastBoard from "@/components/marketing/LiveBroadcastBoard";
 import { useAppWidth } from "@/utils/responsive";
+import { formatPrice } from "@/utils/format.utils";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const TABS = ["Activities", "Overview", "Resources", "Prospects", "Analytics", "Marketing"];
@@ -142,7 +143,12 @@ export default function ProjectDetailScreen() {
             }
         }
         try {
-            const actPromise = getActivities({ entityId: id as string, limit: 100 }).catch(() => null);
+            const actPromise =
+                typeof getProjectActivities === "function"
+                    ? getProjectActivities(id as string).catch(() =>
+                          getActivities({ entityId: id as string, limit: 100 }).catch(() => null)
+                      )
+                    : getActivities({ entityId: id as string, limit: 100 }).catch(() => null);
             const leadsPromise =
                 typeof getProjectLeads === "function" ? getProjectLeads(id as string).catch(() => null) : Promise.resolve(null);
             const analyticsPromise =
@@ -736,11 +742,20 @@ export default function ProjectDetailScreen() {
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
                         <DetailCard>
                             <DetailSectionHeader title="Project Absorption & Funnel" icon="bar-chart-outline" color="#8B5CF6" />
-                            <DetailInfoRow label="Total Units" value={String(projectAnalytics?.totalUnits ?? project?.totalUnits ?? "—")} icon="grid-outline" />
-                            <DetailInfoRow label="Available Units" value={String(projectAnalytics?.availableUnits ?? "—")} icon="checkmark-circle-outline" iconColor="#10B981" />
-                            <DetailInfoRow label="Active Deals" value={String(projectAnalytics?.totalDeals ?? projectAnalytics?.activeDeals ?? "—")} icon="briefcase-outline" iconColor="#2563EB" />
+                            <DetailInfoRow label="Total Units" value={String(projectAnalytics?.inventory?.total ?? projectAnalytics?.totalUnits ?? project?.totalUnits ?? "—")} icon="grid-outline" />
+                            <DetailInfoRow label="Available Units" value={String(projectAnalytics?.inventory?.available ?? projectAnalytics?.availableUnits ?? "—")} icon="checkmark-circle-outline" iconColor="#10B981" />
+                            <DetailInfoRow label="Active Deals" value={String(projectAnalytics?.deals?.active ?? projectAnalytics?.deals?.total ?? projectAnalytics?.totalDeals ?? projectAnalytics?.activeDeals ?? "—")} icon="briefcase-outline" iconColor="#2563EB" />
                             <DetailInfoRow label="Total Prospects" value={String(projectAnalytics?.totalLeads ?? projectLeads.length)} icon="people-outline" iconColor="#8B5CF6" />
-                            <DetailInfoRow label="Bookings" value={String(projectAnalytics?.totalBookings ?? "—")} icon="ribbon-outline" iconColor="#F59E0B" />
+                            <DetailInfoRow label="Bookings" value={String(projectAnalytics?.bookings?.total ?? projectAnalytics?.totalBookings ?? "—")} icon="ribbon-outline" iconColor="#F59E0B" />
+                            {projectAnalytics?.inventory?.absorptionRate !== undefined && (
+                                <DetailInfoRow label="Absorption Rate" value={`${projectAnalytics.inventory.absorptionRate}%`} icon="analytics-outline" iconColor="#059669" />
+                            )}
+                            {projectAnalytics?.deals?.totalPipelineValue !== undefined && (
+                                <DetailInfoRow label="Pipeline Value" value={formatPrice(projectAnalytics.deals.totalPipelineValue)} icon="cash-outline" iconColor="#0284C7" />
+                            )}
+                            {projectAnalytics?.bookings?.realizedRevenue !== undefined && (
+                                <DetailInfoRow label="Realized Revenue" value={formatPrice(projectAnalytics.bookings.realizedRevenue)} icon="wallet-outline" iconColor="#10B981" />
+                            )}
                         </DetailCard>
                     </ScrollView>
                 </View>

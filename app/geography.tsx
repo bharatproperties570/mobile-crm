@@ -12,12 +12,14 @@ export default function GeographyScreen() {
     const { dealId } = useLocalSearchParams<{ dealId: string }>();
     const router = useRouter();
     const { theme } = useTheme();
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(Boolean(dealId));
     const [deal, setDeal] = useState<any>(null);
 
     useEffect(() => {
         if (dealId) {
             fetchDeal();
+        } else {
+            setLoading(false);
         }
     }, [dealId]);
 
@@ -40,8 +42,13 @@ export default function GeographyScreen() {
     const openInMaps = () => {
         if (!deal) return;
 
-        const projectName = deal.projectName || "Property Location";
-        const locationObj = deal.location;
+        const projectName = deal.projectName || deal.inventoryId?.projectName || "Property Location";
+        const locationObj =
+            deal.location?.coordinates?.length === 2
+                ? deal.location
+                : deal.inventoryId?.geoPoint?.coordinates?.length === 2
+                ? deal.inventoryId.geoPoint
+                : deal.inventoryId?.location;
         
         // Handle coordinates if available
         if (locationObj?.coordinates && Array.isArray(locationObj.coordinates) && locationObj.coordinates.length === 2) {

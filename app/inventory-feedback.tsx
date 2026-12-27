@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    TextInput, ActivityIndicator, Alert, SafeAreaView, Switch, Platform, KeyboardAvoidingView
+    TextInput, ActivityIndicator, Alert, SafeAreaView, Switch, Platform, KeyboardAvoidingView, Linking
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -15,6 +15,7 @@ import {
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { addActivity } from "@/services/activities.service";
+import { sendEmail } from "@/services/communication.service";
 import { createIdempotencyKey } from "@/services/offlineQueue.service";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
@@ -203,23 +204,23 @@ export default function InventoryFeedbackScreen() {
     }, [formData.result, formData.reason, formData.selectedOwner, formData.nextActionDate, formData.nextActionTime, inventory, masterFields]);
 
     const ownersList: any[] = [];
-    const addUniqueEntry = (name: string, role: string, mobile?: string) => {
+    const addUniqueEntry = (name: string, role: string, mobile?: string, email?: string) => {
         if (!name || name === 'undefined' || name === 'null') return;
         if (!ownersList.some(o => o.name === name)) {
-            ownersList.push({ name, role, label: `${name} (${role})`, mobile });
+            ownersList.push({ name, role, label: `${name} (${role})`, mobile, email });
         }
     };
 
     if (inventory) {
         if (inventory.owners && Array.isArray(inventory.owners)) {
-            inventory.owners.forEach((o: any) => addUniqueEntry(o.name || o.fullName, o.role || 'Owner', o.phones?.[0]?.number || o.phone || o.mobile));
+            inventory.owners.forEach((o: any) => addUniqueEntry(o.name || o.fullName, o.role || 'Owner', o.phones?.[0]?.number || o.phone || o.mobile, o.emails?.[0]?.address || o.email));
         }
-        addUniqueEntry(inventory.ownerName, 'Owner', inventory.ownerPhone);
+        addUniqueEntry(inventory.ownerName, 'Owner', inventory.ownerPhone, inventory.ownerEmail);
         
         if (inventory.associates && Array.isArray(inventory.associates)) {
-            inventory.associates.forEach((a: any) => addUniqueEntry(a.name || a.contact?.name || a.fullName, a.relationship || a.role || 'Associate', a.mobile || a.phone || a.contact?.mobile));
+            inventory.associates.forEach((a: any) => addUniqueEntry(a.name || a.contact?.name || a.fullName, a.relationship || a.role || 'Associate', a.mobile || a.phone || a.contact?.mobile, a.email || a.contact?.email));
         }
-        addUniqueEntry(inventory.associatedContact, 'Associate', inventory.associatedPhone);
+        addUniqueEntry(inventory.associatedContact, 'Associate', inventory.associatedPhone, inventory.associatedEmail);
     }
 
     const handleSave = async () => {
@@ -317,7 +318,7 @@ export default function InventoryFeedbackScreen() {
                     let dispatchSuccess = false;
                     let errorMsg = '';
 
-                    // Attempt actual physical dispatch for WA and SMS
+                    // Attempt actual physical dispatch for WA, SMS, and Email
                     if ((channel === 'whatsapp' || channel === 'sms') && recipientPhone) {
                         try {
                             const { sendReply } = await import('@/services/activities.service');
@@ -334,7 +335,30 @@ export default function InventoryFeedbackScreen() {
                             errorMsg = e.message || 'Dispatch Failed';
                         }
                     } else if (channel === 'email') {
-                        dispatchSuccess = true; 
+                        const recipientEmail =
+                            matchedOwner?.email ||
+                            inventory?.ownerEmail ||
+                            inventory?.associatedEmail ||
+                            '';
+                        if (recipientEmail) {
+                            try {
+                                await sendEmail({
+                                    to: recipientEmail,
+                                    subject: `Update regarding Unit ${inventory?.unitNo || inventory?.unitNumber || id}`,
+                                    body: messageContent,
+                                    entityId: id as string,
+                                    entityType: 'Inventory',
+                                });
+                                dispatchSuccess = true;
+                            } catch (e: any) {
+                                console.warn('Physical email dispatch failed:', e);
+                                errorMsg = e?.response?.data?.message || e.message || 'Email dispatch failed';
+                            }
+                        } else {
+                            errorMsg = 'No recipient email address on record';
+                        }
+                    } else {
+                        errorMsg = `No ${channel} recipient contact details available`;
                     }
 
                     const channelKeySlot = `ch_${channel}`;
@@ -435,7 +459,18 @@ export default function InventoryFeedbackScreen() {
                 onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/inventory")}
                 bottomContent={
                     <View style={styles.heroQuickRow}>
-                        <TouchableOpacity onPress={() => Alert.alert('Call', `Initiating call to ${formData.selectedOwner}`)} style={styles.heroQuickBtn}>
+                        <TouchableOpacity
+                            onPress={() => {
+                                const selected = ownersList.find(o => o.name === formData.selectedOwner);
+                                const telNumber = selected?.mobile || inventory?.ownerPhone || inventory?.associatedPhone || "";
+                                if (!telNumber) {
+                                    Alert.alert("Unavailable", `No phone number available for ${formData.selectedOwner || "owner"}.`);
+                                    return;
+                                }
+                                Linking.openURL(`tel:${String(telNumber).replace(/[^\d+]/g, "")}`);
+                            }}
+                            style={styles.heroQuickBtn}
+                        >
                             <Ionicons name="call" size={16} color="#10B981" />
                             <Text style={styles.heroQuickText}>Call Owner</Text>
                         </TouchableOpacity>
@@ -457,13 +492,19 @@ export default function InventoryFeedbackScreen() {
                     {(showDealButton || showLeadButton) && (
                         <View style={{ flexDirection: 'row', gap: 12, marginBottom: 16 }}>
                             {showDealButton && (
-                                <TouchableOpacity onPress={() => Alert.alert("Create Deal", "Navigating to Deal form with context...")} style={[styles.actionBadge, { backgroundColor: '#4F46E5' }]}>
+                                <TouchableOpacity
+                                    onPress={() => router.push({ pathname: "/add-deal", params: { inventoryId: String(id || ""), projectName: String(inventory?.projectName || ""), unitNo: String(inventory?.unitNo || inventory?.unitNumber || "") } })}
+                                    style={[styles.actionBadge, { backgroundColor: '#4F46E5' }]}
+                                >
                                     <Ionicons name="hand-right" size={16} color="#fff" />
                                     <Text style={styles.actionBadgeText}>Create Deal</Text>
                                 </TouchableOpacity>
                             )}
                             {showLeadButton && (
-                                <TouchableOpacity onPress={() => Alert.alert("Create Lead", "Navigating to Lead form with context...")} style={[styles.actionBadge, { backgroundColor: '#059669' }]}>
+                                <TouchableOpacity
+                                    onPress={() => router.push({ pathname: "/add-lead", params: { inventoryId: String(id || ""), projectName: String(inventory?.projectName || "") } })}
+                                    style={[styles.actionBadge, { backgroundColor: '#059669' }]}
+                                >
                                     <Ionicons name="person-add" size={16} color="#fff" />
                                     <Text style={styles.actionBadgeText}>Create Lead</Text>
                                 </TouchableOpacity>

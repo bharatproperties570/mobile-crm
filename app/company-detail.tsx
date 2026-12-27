@@ -75,6 +75,12 @@ function formatOfficeAddress(
     getLookupValue?: (type: string, val: any) => string
 ): string {
     if (!office) return "";
+    if (Array.isArray(office)) {
+        return office
+            .map((entry) => formatOfficeAddress(entry, getLookupValue))
+            .filter(Boolean)
+            .join("\n\n");
+    }
     const streetLine = [office.hNo, office.street, office.area].filter(Boolean).join(", ");
     const cityVal = lv(office.city, "City", getLookupValue);
     const stateVal = lv(office.state, "State", getLookupValue);
@@ -208,8 +214,11 @@ export default function CompanyDetailScreen() {
             setActivities(nextActs);
 
             const rev = fetchedDeals
-                .filter((d: any) => d.stage === "Closed")
-                .reduce((acc: number, curr: any) => acc + (curr.price || curr.amount || 0), 0);
+                .filter((d: any) => {
+                    const s = lv(d.stage, "Stage", getLookupValue).toLowerCase();
+                    return s === "closed" || s === "closed won" || s === "won" || (s.includes("closed") && !s.includes("lost"));
+                })
+                .reduce((acc: number, curr: any) => acc + (Number(curr.price) || Number(curr.amount) || 0), 0);
             const nextStats = {
                 projects: projs.length,
                 inventory: allInv.length,

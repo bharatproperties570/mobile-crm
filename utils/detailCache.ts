@@ -105,6 +105,19 @@ export async function writeDetailSnapshot<T>(kind: DetailEntityKind, id: string 
     }
 }
 
+export async function deleteDetailSnapshot(kind: DetailEntityKind, id: string | undefined | null): Promise<void> {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return;
+    const key = makeKey(kind, cleanId);
+    detailMemoryStore.delete(key);
+    seedEntityStore.delete(key);
+    try {
+        await AsyncStorage.removeItem(makeDetailStorageKey(kind, cleanId));
+    } catch {
+        // Ignore AsyncStorage delete failures
+    }
+}
+
 export function clearDetailCacheForTests(): void {
     detailMemoryStore.clear();
     seedEntityStore.clear();

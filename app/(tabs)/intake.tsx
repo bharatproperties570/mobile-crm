@@ -109,22 +109,40 @@ export default function IntakeScreen() {
                     : (raw && typeof raw === 'string' ? parseDealContent(raw, parserConfig) : null);
 
                 if (!parsed && (doc?._id || doc?.title || doc?.status)) {
+                    const entities = doc?.extracted_entities || {};
                     const fallbackContacts = Array.isArray(doc?.contact_numbers)
                         ? doc.contact_numbers.map((num: any) => ({ name: 'Contact', mobile: String(num) }))
-                        : [];
+                        : (entities.phone ? [{ name: entities.contactName || 'Contact', mobile: String(entities.phone) }] : []);
+                    const priceVal = doc?.price ?? entities.price ?? entities.budget ?? '';
+                    const sizeVal = doc?.size ?? entities.size ?? '';
+                    const unitVal = doc?.unitNo ?? entities.unitNumber ?? '';
                     parsed = {
-                        intent: (doc?.seller_intent as any) || 'SELL',
-                        category: 'Residential',
-                        type: doc?.source_type || 'Property',
+                        intent: (doc?.seller_intent as any) || entities.intent || 'SELL',
+                        category: doc?.category || entities.category || 'Residential',
+                        type: doc?.source_type || entities.propertyType || 'Property',
                         title: doc?.title || `${doc?.source_type || 'Intake'} (${doc?.status || 'Queued'})`,
-                        location: doc?.location || '',
-                        city: doc?.city || '',
-                        price: doc?.price ? String(doc.price) : '',
-                        size: doc?.size ? String(doc.size) : '',
+                        location: doc?.location || entities.location || '',
+                        city: doc?.city || entities.city || '',
+                        specs: {
+                            price: priceVal ? String(priceVal) : '',
+                            size: sizeVal ? String(sizeVal) : '',
+                        },
+                        address: {
+                            unitNumber: unitVal ? String(unitVal) : '',
+                        },
                         contacts: fallbackContacts,
+                        tags: Array.isArray(doc?.tags) ? doc.tags : [],
                         confidenceScore: doc?.status === 'Queued' ? 50 : 60,
                         rawText: raw || doc?.source_url || doc?.title || '',
                     } as unknown as ParsedDeal;
+                } else if (parsed) {
+                    parsed = {
+                        ...parsed,
+                        specs: parsed.specs || { price: (parsed as any).price || '', size: (parsed as any).size || '' },
+                        address: parsed.address || { unitNumber: '' },
+                        contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
+                        tags: Array.isArray((parsed as any).tags) ? (parsed as any).tags : [],
+                    } as ParsedDeal;
                 }
 
                 if (parsed) {
@@ -567,23 +585,16 @@ export default function IntakeScreen() {
 
     const processIntake = (item: ParsedDeal, idx?: number) => {
         const meta = idx !== undefined ? itemMetas[idx] : undefined;
-        if (meta?._id) {
-            if (typeof parsingService.claimIntake === 'function') {
-                parsingService.claimIntake(meta._id).catch(() => {});
-            }
-            if (typeof parsingService.updateIntakeStatus === 'function') {
-                parsingService.updateIntakeStatus(meta._id, 'Processed').catch(() => {});
-            }
-        }
 
         const params = new URLSearchParams();
         params.append('prefill', 'true');
-        if (item.location !== 'Unspecified') params.append('location', item.location);
-        if (item.specs.price) params.append('price', item.specs.price);
-        if (item.specs.size) params.append('size', item.specs.size);
-        if (item.type !== 'Unknown') params.append('type', item.type);
-        if (item.address.unitNumber) params.append('unitNo', item.address.unitNumber);
-        if (item.contacts.length > 0) {
+        if (meta?._id) params.append('intakeId', String(meta._id));
+        if (item.location && item.location !== 'Unspecified') params.append('location', item.location);
+        if (item.specs?.price) params.append('price', item.specs.price);
+        if (item.specs?.size) params.append('size', item.specs.size);
+        if (item.type && item.type !== 'Unknown') params.append('type', item.type);
+        if (item.address?.unitNumber) params.append('unitNo', item.address.unitNumber);
+        if (Array.isArray(item.contacts) && item.contacts.length > 0) {
             params.append('mobile', item.contacts[0].mobile);
             params.append('name', item.contacts[0].name);
         }

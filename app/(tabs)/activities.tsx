@@ -513,42 +513,13 @@ export default function ActivitiesScreen() {
 
     const filteredActivities = useMemo(() => {
         const seen = new Set<string>();
-        const hasDrawerOriginOrOmni =
-            advFilters.origin.length > 0 ||
-            advFilters.activityType.some((t) => DRAWER_OMNICHANNEL_TYPES.includes(t));
-        const hasDrawerStatus = advFilters.status.length > 0;
-
         return activities.filter(a => {
             const id = a._id || (a as any).id;
             if (id && seen.has(id)) return false;
             if (id) seen.add(id);
-
-            if (!hasDrawerOriginOrOmni && typeFilter === "All") {
-                const isExcludedType = ["SMS", "WhatsApp", "Conversation", "Messaging", "RCS", "Chat", "Marketing", "Campaign", "Bulk"].includes(a.type);
-                if (isExcludedType) return false;
-                const isManual = !a.details?.sid && !a.details?.callSid && !a.details?.isAutomated;
-                if ((a.type === "Call" || a.type === "Email") && !isManual) return false;
-            }
-
-            if (typeFilter !== "All" && normalizeActivityTypeKey(a.type) !== normalizeActivityTypeKey(typeFilter)) {
-                return false;
-            }
-
-            if (!hasDrawerStatus) {
-                if (statusFilter === "Pending") return ["Pending", "In Progress", "Overdue"].includes(a.status);
-                if (statusFilter === "Completed") return a.status === "Completed";
-                if (statusFilter === "Today") {
-                    if (!a.dueDate) return false;
-                    return new Date(a.dueDate).toDateString() === new Date().toDateString();
-                }
-                if (statusFilter === "Overdue") {
-                    if (!a.dueDate || a.status === "Completed") return false;
-                    return new Date(a.dueDate) < new Date();
-                }
-            }
             return true;
         });
-    }, [activities, statusFilter, typeFilter, advFilters.origin, advFilters.activityType, advFilters.status]);
+    }, [activities]);
 
     const handlePlayAudio = async (id: string, url: string) => {
         if (!url) {

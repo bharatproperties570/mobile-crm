@@ -142,10 +142,11 @@ export default function InventoryDetailScreen() {
         const uNo = lv(inv?.unitNumber || inv?.unitNo || _unitNo, getLookupValue);
         const pName = lv(inv?.projectName || inv?.area || _projectName || "Unknown Project", getLookupValue);
         const uType = lv(inv?.unitType, getLookupValue);
-        const sType = lv(inv?.subType, getLookupValue);
+        const sType = lv(inv?.subCategory || inv?.subType, getLookupValue);
         const dir = lv(inv?.direction, getLookupValue);
         const fac = lv(inv?.facing, getLookupValue);
-        const price = inv?.expectedPrice ? formatPrice(inv.expectedPrice) : "Price on Request";
+        const rawPrice = inv?.price?.value ?? inv?.expectedPrice ?? inv?.price;
+        const price = rawPrice ? formatPrice(rawPrice) : "Price on Request";
 
         let text = `*Property Available*\n\n`;
         text += `*Project:* ${pName}\n`;
@@ -155,9 +156,10 @@ export default function InventoryDetailScreen() {
         if (fac && fac !== "—") text += `*Facing:* ${fac}\n`;
         text += `*Price:* ${price}\n\n`;
 
-        const sizeArea = lv(inv?.sizeArea || inv?.size, getLookupValue);
+        const rawSizeArea = inv?.sizeLabel || inv?.sizeConfig || inv?.sizeArea || inv?.size;
+        const sizeArea = lv(rawSizeArea, getLookupValue);
         if (sizeArea !== "—") {
-            text += `*Size/Area:* ${formatSize(inv?.sizeArea || inv?.size, "Sq.Ft.", getLookupValue)}\n`;
+            text += `*Size/Area:* ${formatSize(rawSizeArea, "Sq.Ft.", getLookupValue)}\n`;
         }
 
         text += `\nPlease contact me for more details!`;
@@ -521,7 +523,7 @@ export default function InventoryDetailScreen() {
                             />
                             <DetailInfoRow
                                 label="Assigned To"
-                                value={lv(inv?.assignedTo)}
+                                value={lv(inv?.assignedTo, getLookupValue, findUser, findTeam)}
                                 icon="person-circle-outline"
                                 iconColor="#2563EB"
                             />

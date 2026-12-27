@@ -97,7 +97,8 @@ describe('SearchScreen (Unified Global Search)', () => {
     fireEvent.press(getByText('E-31 • Green Homes'));
     expect(mockPush).toHaveBeenCalledWith('/deal-detail?id=deal-1');
 
-    const stored = await AsyncStorage.getItem('@crm_global_recent_searches_v1');
+    const stored = await AsyncStorage.getItem('@cache_global_recent_searches_anon_v1');
     expect(stored).toContain('Sector 29');
+    expect(await AsyncStorage.getItem('@crm_global_recent_searches_v1')).toBeNull();
   });
 });

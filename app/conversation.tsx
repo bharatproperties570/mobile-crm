@@ -22,7 +22,7 @@ import {
 } from '@/services/communication.service';
 import api from '@/services/api';
 import * as DocumentPicker from 'expo-document-picker';
-import { safeApiCall } from '@/services/api.helpers';
+import { safeApiCall, safeApiCallSingle } from '@/services/api.helpers';
 import { validateUploadAsset } from '@/utils/uploadPolicy';
 import {
     isValidPhase11Entity,
@@ -131,12 +131,14 @@ export default function ConversationScreen() {
 
             const identifier = String(phone || participant || id || '');
             if (identifier) {
-                const threadRes = await safeApiCall(() => getThreadHistory(identifier, { via: viaStr || undefined }));
-                const tData: any = threadRes.data;
-                const rawThread = Array.isArray(tData) ? tData : (tData?.messages || tData?.thread || []);
-                if (tData?.matchedLead?._id) setLinkedEntity({ entityType: 'Lead', entityId: String(tData.matchedLead._id) });
-                else if (tData?.matchedContact?._id) setLinkedEntity({ entityType: 'Contact', entityId: String(tData.matchedContact._id) });
-                if (tData?.conversationId) markAiConversationRead(String(tData.conversationId)).catch(() => {});
+                const threadRes = await safeApiCallSingle(() => getThreadHistory(identifier, { via: viaStr || undefined }));
+                const tPayload: any = threadRes.raw || threadRes.data;
+                const rawThread = Array.isArray(tPayload?.data)
+                    ? tPayload.data
+                    : (Array.isArray(tPayload) ? tPayload : (tPayload?.messages || tPayload?.thread || []));
+                if (tPayload?.matchedLead?._id) setLinkedEntity({ entityType: 'Lead', entityId: String(tPayload.matchedLead._id) });
+                else if (tPayload?.matchedContact?._id) setLinkedEntity({ entityType: 'Contact', entityId: String(tPayload.matchedContact._id) });
+                if (tPayload?.conversationId) markAiConversationRead(String(tPayload.conversationId)).catch(() => {});
 
                 if (Array.isArray(rawThread) && rawThread.length > 0) {
                     const mapped = rawThread.map((m: any, idx: number) => ({
@@ -460,7 +462,7 @@ export default function ConversationScreen() {
             // Never send client-supplied URLs or signed URLs — backend resolves documentId strictly server-side
             const res = await sendReply({
                 phoneNumber: phone as string,
-                channel: (via as string).toLowerCase(),
+                channel: (outboundChannel || (via ? String(via).toLowerCase() : 'whatsapp')),
                 entityType: resolvedEntity.entityType,
                 entityId: resolvedEntity.entityId,
                 idempotencyKey,
