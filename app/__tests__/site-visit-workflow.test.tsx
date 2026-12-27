@@ -68,7 +68,8 @@ jest.mock("@/components/form/FormPrimitives", () => {
     const { View, Text, TouchableOpacity } = require("react-native");
     return {
         FormCard: ({ children }: any) => ReactLib.createElement(View, null, children),
-        FormSectionHeader: ({ title }: any) => ReactLib.createElement(Text, null, title),
+        FormSectionHeader: ({ title, rightElement }: any) =>
+            ReactLib.createElement(View, null, ReactLib.createElement(Text, null, title), rightElement || null),
         FormStickyFooter: ({ primaryLabel, onPrimaryPress }: any) =>
             ReactLib.createElement(TouchableOpacity, { onPress: onPrimaryPress }, ReactLib.createElement(Text, null, primaryLabel)),
         useFormTheme: () => ({

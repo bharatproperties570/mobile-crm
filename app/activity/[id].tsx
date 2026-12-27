@@ -368,7 +368,7 @@ export default function ActivityDetailScreen() {
                         <Ionicons name="time-outline" size={18} color={ft.mutedText} />
                         <Text style={[styles.infoText, { color: ft.primaryText }]}>{activity.dueTime}</Text>
                     </View>
-                    {activity.details?.meetingLocation && (
+                    {Boolean(activity.details?.meetingLocation) && (
                         <View style={styles.infoRow}>
                             <Ionicons name="location-outline" size={18} color={ft.mutedText} />
                             <Text style={[styles.infoText, { color: ft.primaryText }]}>{activity.details.meetingLocation}</Text>
@@ -385,13 +385,17 @@ export default function ActivityDetailScreen() {
 
                     return (
                         <FormCard>
-                            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
-                                <FormSectionHeader title="Client Journey Tracker" icon="navigate-circle-outline" color="#10B981" />
-                                <View style={{ flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: lifecycle.bg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
-                                    <Ionicons name={lifecycle.icon} size={13} color={lifecycle.color} />
-                                    <Text style={{ fontSize: 11, fontWeight: "800", color: lifecycle.color }}>{lifecycle.label}</Text>
-                                </View>
-                            </View>
+                            <FormSectionHeader
+                                title="Client Journey Tracker"
+                                icon="navigate-circle-outline"
+                                color="#10B981"
+                                rightElement={
+                                    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: lifecycle.bg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
+                                        <Ionicons name={lifecycle.icon} size={13} color={lifecycle.color} />
+                                        <Text style={{ fontSize: 11, fontWeight: "800", color: lifecycle.color }}>{lifecycle.label}</Text>
+                                    </View>
+                                }
+                            />
 
                             {activity.details?.lastRescheduledReason ? (
                                 <Text style={{ fontSize: 12, color: "#D97706", fontWeight: "600", marginBottom: 8 }}>
@@ -536,7 +540,7 @@ export default function ActivityDetailScreen() {
                     );
                 })()}
 
-                {activity.description && (
+                {Boolean(activity.description && String(activity.description).trim()) && (
                     <FormCard>
                         <FormSectionHeader title="Notes" icon="create-outline" color="#F59E0B" />
                         <Text style={[styles.descriptionText, { color: ft.secondaryText }]}>{activity.description}</Text>
