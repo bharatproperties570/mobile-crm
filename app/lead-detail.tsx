@@ -688,6 +688,13 @@ export default function LeadDetailScreen() {
                     : Alert.alert("No Phone", "Contact number not available"),
         },
         {
+            key: "sequence",
+            label: "Sequence",
+            icon: "repeat-outline",
+            color: "#8B5CF6",
+            onPress: () => router.push(`/sequences?id=${id}&module=leads`),
+        },
+        {
             key: "share",
             label: "Share",
             icon: "share-social-outline",

@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { getLeadById, type Lead, leadName } from "@/services/leads.service";
+import { getContactById, contactFullName } from "@/services/contacts.service";
 import {
     getLeadSequences, getLeadEnrollments, checkEnrollmentStatus,
     enrollLeadInSequence, unenrollLeadFromSequence,
@@ -46,10 +47,12 @@ const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }>
 
 export default function SequencesScreen() {
     const router = useRouter();
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const { id, module: paramModule } = useLocalSearchParams<{ id: string; module?: string }>();
+    const targetModule: "leads" | "contacts" = String(paramModule || "").toLowerCase().startsWith("contact") ? "contacts" : "leads";
     const ft = useFormTheme();
 
     const [lead, setLead] = useState<Lead | null>(null);
+    const [entityLabel, setEntityLabel] = useState<string>("");
     const [sequences, setSequences] = useState<Sequence[]>([]);
     const [enrollments, setEnrollments] = useState<SequenceEnrollment[]>([]);
     const [loading, setLoading] = useState(true);
@@ -64,13 +67,16 @@ export default function SequencesScreen() {
         if (!id) return;
         if (!isRefresh) setLoading(true);
 
-        const [leadRes, seqData, enrollData] = await Promise.all([
-            safeApiCallSingle<Lead>(() => getLeadById(id!)),
-            getLeadSequences(),
+        const [entityRes, seqData, enrollData] = await Promise.all([
+            safeApiCallSingle<any>(() => (targetModule === "contacts" ? getContactById(id!) : getLeadById(id!))),
+            getLeadSequences(targetModule),
             getLeadEnrollments(id!),
         ]);
 
-        if (leadRes.data) setLead(leadRes.data);
+        if (entityRes.data) {
+            setLead(entityRes.data);
+            setEntityLabel(targetModule === "contacts" ? contactFullName(entityRes.data) : leadName(entityRes.data));
+        }
         setSequences(seqData);
         setEnrollments(enrollData);
 
@@ -78,7 +84,7 @@ export default function SequencesScreen() {
             setLoading(false);
             Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
         }
-    }, [id]);
+    }, [id, targetModule]);
 
     useEffect(() => { loadData(); }, [loadData]);
 
@@ -105,10 +111,10 @@ export default function SequencesScreen() {
             const statusLabel = STATUS_STYLES[existing.status]?.label ?? existing.status;
             Alert.alert(
                 "Already Enrolled",
-                `${lead ? leadName(lead) : "Lead"} is already ${statusLabel} in "${seq.name}".\n\n` +
+                `${entityLabel || "Record"} is already ${statusLabel} in "${seq.name}".\n\n` +
                 (existing.status === "paused"
-                    ? "The sequence is paused (lead responded). Resume it from Web CRM."
-                    : "Lead is actively progressing. Re-enrollment is not allowed."),
+                    ? "The sequence is paused (contact responded). Resume it from Web CRM."
+                    : "Record is actively progressing. Re-enrollment is not allowed."),
                 [{ text: "OK" }]
             );
             return;
@@ -116,14 +122,14 @@ export default function SequencesScreen() {
 
         Alert.alert(
             "Confirm Enrollment",
-            `Enroll ${lead ? leadName(lead) : "this lead"} in\n"${seq.name}"?\n\n${seq.steps.length} steps will be scheduled starting today.`,
+            `Enroll ${entityLabel || "this record"} in\n"${seq.name}"?\n\n${seq.steps.length} steps will be scheduled starting today.`,
             [
                 { text: "Cancel", style: "cancel" },
                 {
                     text: "Enroll",
                     onPress: async () => {
                         setEnrolling(seq.id);
-                        const result = await enrollLeadInSequence(id!, seq.id);
+                        const result = await enrollLeadInSequence(id!, seq.id, targetModule);
                         setEnrolling(null);
 
                         if (result.success) {
@@ -131,7 +137,7 @@ export default function SequencesScreen() {
 
                             Alert.alert(
                                 "✅ Enrolled",
-                                `${seq.name} sequence has been activated for ${lead ? leadName(lead) : "this lead"}.\n\nStep 1 will be scheduled at ${seq.steps[0]?.time ?? "09:00"} today.`,
+                                `${seq.name} sequence has been activated for ${entityLabel || "this record"}.\n\nStep 1 will be scheduled at ${seq.steps[0]?.time ?? "09:00"} today.`,
                                 [{ text: "Done" }]
                             );
                         } else {
@@ -147,7 +153,7 @@ export default function SequencesScreen() {
     const handleStop = async (seq: Sequence, enrollment: SequenceEnrollment) => {
         Alert.alert(
             "Stop Sequence",
-            `Stop "${seq.name}" for ${lead ? leadName(lead) : "this lead"}?\n\nRemaining steps will be cancelled.`,
+            `Stop "${seq.name}" for ${entityLabel || "this record"}?\n\nRemaining steps will be cancelled.`,
             [
                 { text: "Cancel", style: "cancel" },
                 {

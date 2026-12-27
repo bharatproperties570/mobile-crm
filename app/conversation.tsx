@@ -16,7 +16,9 @@ import {
     getEmailContent,
     sendEmail,
     convertEmailToLead,
+    getWhatsAppAccounts,
     getWhatsAppTemplates,
+    sendWhatsAppTemplateMessage,
     getSmsTemplates,
     sendSmsMessage,
 } from '@/services/communication.service';
@@ -82,6 +84,8 @@ export default function ConversationScreen() {
     const [templateModalVisible, setTemplateModalVisible] = useState(false);
     const [templates, setTemplates] = useState<any[]>([]);
     const [loadingTemplates, setLoadingTemplates] = useState(false);
+    const [waAccounts, setWaAccounts] = useState<any[]>([]);
+    const [selectedAccountId, setSelectedAccountId] = useState<string>('');
     const [linkedEntity, setLinkedEntity] = useState<{ entityType: Phase11EntityType; entityId: string } | null>(() => {
         if (isValidPhase11Entity(paramEntityType, paramEntityId)) {
             return { entityType: paramEntityType as Phase11EntityType, entityId: String(paramEntityId) };
@@ -216,6 +220,33 @@ export default function ConversationScreen() {
     }, [id, participant, phone, via]);
 
     useEffect(() => {
+        getWhatsAppAccounts()
+            .then((res) => {
+                const accs = Array.isArray(res?.accounts) ? res.accounts : (Array.isArray(res?.data) ? res.data : []);
+                setWaAccounts(accs);
+                if (accs.length > 0 && !selectedAccountId) {
+                    const preferred = accs.find((a: any) =>
+                        outboundChannel === 'whatsapp_web'
+                            ? String(a.provider || '').toUpperCase() === 'BAILEYS'
+                            : String(a.provider || '').toUpperCase() !== 'BAILEYS'
+                    ) || accs[0];
+                    if (preferred?._id) setSelectedAccountId(String(preferred._id));
+                }
+            })
+            .catch(() => {});
+    }, []);
+
+    useEffect(() => {
+        if (waAccounts.length === 0) return;
+        const matching = waAccounts.find((a: any) =>
+            outboundChannel === 'whatsapp_web'
+                ? String(a.provider || '').toUpperCase() === 'BAILEYS'
+                : String(a.provider || '').toUpperCase() !== 'BAILEYS'
+        );
+        if (matching?._id) setSelectedAccountId(String(matching._id));
+    }, [outboundChannel, waAccounts]);
+
+    useEffect(() => {
         fetchMessages();
         let currentAppState = AppState.currentState;
         const appSub = AppState.addEventListener('change', (nextState) => {
@@ -276,6 +307,7 @@ export default function ConversationScreen() {
                 phoneNumber: phone as string,
                 message: text,
                 channel: outboundChannel,
+                ...(selectedAccountId ? { integrationId: selectedAccountId } : {}),
                 entityId: linkedEntity?.entityId,
                 entityType: linkedEntity?.entityType,
             });
@@ -651,35 +683,69 @@ export default function ConversationScreen() {
                 keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
             >
                 {String(via) !== 'Email' && (
-                    <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingTop: 8, backgroundColor: cardBg, borderTopWidth: 1, borderTopColor: cardBorder }}>
-                        {[
-                            { id: 'whatsapp_api', label: 'WA API', color: '#22C55E' },
-                            { id: 'whatsapp_web', label: 'WA Web', color: '#10B981' },
-                            { id: 'sms', label: 'SMS', color: '#F59E0B' },
-                        ].map((ch) => {
-                            const active = outboundChannel === ch.id;
-                            return (
-                                <TouchableOpacity
-                                    key={ch.id}
-                                    onPress={() => setOutboundChannel(ch.id)}
-                                    style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 4,
-                                        borderRadius: 8,
-                                        backgroundColor: active ? ch.color : (isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9'),
-                                    }}
-                                >
-                                    <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#FFFFFF' : mutedText }}>{ch.label}</Text>
-                                </TouchableOpacity>
-                            );
-                        })}
-                        <TouchableOpacity
-                            onPress={handleOpenTemplates}
-                            style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, backgroundColor: isDark ? 'rgba(37,99,235,0.18)' : '#EFF6FF' }}
-                        >
-                            <Ionicons name="flash-outline" size={12} color={accentBlue} />
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: accentBlue }}>Templates</Text>
-                        </TouchableOpacity>
+                    <View style={{ backgroundColor: cardBg, borderTopWidth: 1, borderTopColor: cardBorder, paddingTop: 8 }}>
+                        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12 }}>
+                            {[
+                                { id: 'whatsapp_api', label: 'WA API', color: '#22C55E' },
+                                { id: 'whatsapp_web', label: 'WA Web', color: '#10B981' },
+                                { id: 'sms', label: 'SMS', color: '#F59E0B' },
+                                ...(email ? [{ id: 'email', label: 'Email', color: '#0EA5E9' }] : []),
+                            ].map((ch) => {
+                                const active = outboundChannel === ch.id;
+                                return (
+                                    <TouchableOpacity
+                                        key={ch.id}
+                                        onPress={() => setOutboundChannel(ch.id)}
+                                        style={{
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 4,
+                                            borderRadius: 8,
+                                            backgroundColor: active ? ch.color : (isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9'),
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#FFFFFF' : mutedText }}>{ch.label}</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                            <TouchableOpacity
+                                onPress={handleOpenTemplates}
+                                style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, backgroundColor: isDark ? 'rgba(37,99,235,0.18)' : '#EFF6FF' }}
+                            >
+                                <Ionicons name="flash-outline" size={12} color={accentBlue} />
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: accentBlue }}>Templates</Text>
+                            </TouchableOpacity>
+                        </View>
+                        {(outboundChannel === 'whatsapp_api' || outboundChannel === 'whatsapp_web') && waAccounts.length > 0 && (
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, paddingTop: 6, gap: 6 }}>
+                                {waAccounts
+                                    .filter((a: any) =>
+                                        outboundChannel === 'whatsapp_web'
+                                            ? String(a.provider || '').toUpperCase() === 'BAILEYS'
+                                            : String(a.provider || '').toUpperCase() !== 'BAILEYS'
+                                    )
+                                    .map((acc: any) => {
+                                        const isSel = String(acc._id) === selectedAccountId;
+                                        return (
+                                            <TouchableOpacity
+                                                key={acc._id}
+                                                onPress={() => setSelectedAccountId(String(acc._id))}
+                                                style={{
+                                                    paddingHorizontal: 8,
+                                                    paddingVertical: 3,
+                                                    borderRadius: 6,
+                                                    borderWidth: 1,
+                                                    borderColor: isSel ? accentBlue : cardBorder,
+                                                    backgroundColor: isSel ? (isDark ? 'rgba(37,99,235,0.16)' : '#EFF6FF') : 'transparent',
+                                                }}
+                                            >
+                                                <Text style={{ fontSize: 10, fontWeight: '700', color: isSel ? accentBlue : mutedText }}>
+                                                    From: {acc.accountLabel || acc.displayPhoneNumber || acc.provider}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                            </ScrollView>
+                        )}
                     </View>
                 )}
                 <View style={[styles.inputContainer, { backgroundColor: cardBg, borderTopColor: String(via) === 'Email' ? cardBorder : 'transparent', paddingBottom: Math.max(insets.bottom, 15) }]}>
@@ -729,21 +795,66 @@ export default function ConversationScreen() {
                             ) : (
                                 templates.map((tpl: any, idx: number) => {
                                     const bodyText = tpl.body || tpl.content || tpl.text || tpl.components?.find((c: any) => c.type === 'BODY')?.text || '';
+                                    const metaTemplateId = tpl.name || tpl._id || tpl.id;
+                                    const isMetaApproved = outboundChannel === 'whatsapp_api' && String(tpl.status || '').toUpperCase() === 'APPROVED' && tpl.name;
+                                    const interpolated = String(bodyText)
+                                        .replace(/\{\{name\}\}/gi, String(participant || 'Client'))
+                                        .replace(/\{\{1\}\}/g, String(participant || 'Client'));
                                     return (
-                                        <TouchableOpacity
+                                        <View
                                             key={tpl._id || tpl.id || idx}
-                                            onPress={() => {
-                                                const interpolated = String(bodyText)
-                                                    .replace(/\{\{name\}\}/gi, String(participant || 'Client'))
-                                                    .replace(/\{\{1\}\}/g, String(participant || 'Client'));
-                                                setInputText(interpolated);
-                                                setTemplateModalVisible(false);
-                                            }}
-                                            style={{ padding: 14, borderRadius: 14, borderWidth: 1, borderColor: cardBorder, marginBottom: 10 }}
+                                            style={{ padding: 14, borderRadius: 14, borderWidth: 1, borderColor: cardBorder, marginBottom: 10, gap: 8 }}
                                         >
-                                            <Text style={{ fontSize: 14, fontWeight: '800', color: primaryText }}>{tpl.name || tpl.title || 'Template'}</Text>
-                                            <Text style={{ fontSize: 12, color: mutedText, marginTop: 4 }} numberOfLines={3}>{bodyText}</Text>
-                                        </TouchableOpacity>
+                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                                <Text style={{ fontSize: 14, fontWeight: '800', color: primaryText, flex: 1 }}>{tpl.name || tpl.title || 'Template'}</Text>
+                                                {tpl.status ? (
+                                                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#059669' }}>{String(tpl.status).toUpperCase()}</Text>
+                                                ) : null}
+                                            </View>
+                                            <Text style={{ fontSize: 12, color: mutedText }} numberOfLines={3}>{bodyText}</Text>
+                                            <View style={{ flexDirection: 'row', gap: 8 }}>
+                                                <TouchableOpacity
+                                                    onPress={() => {
+                                                        setInputText(interpolated);
+                                                        setTemplateModalVisible(false);
+                                                    }}
+                                                    style={{ flex: 1, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: cardBorder, alignItems: 'center' }}
+                                                >
+                                                    <Text style={{ fontSize: 12, fontWeight: '700', color: primaryText }}>Insert Text</Text>
+                                                </TouchableOpacity>
+                                                {isMetaApproved && phone ? (
+                                                    <TouchableOpacity
+                                                        onPress={async () => {
+                                                            setTemplateModalVisible(false);
+                                                            setSending(true);
+                                                            try {
+                                                                const res = await sendWhatsAppTemplateMessage({
+                                                                    mobile: String(phone),
+                                                                    type: 'template',
+                                                                    templateId: String(metaTemplateId),
+                                                                    message: interpolated,
+                                                                    language: tpl.language || 'en',
+                                                                    channel: outboundChannel,
+                                                                    ...(selectedAccountId ? { integrationId: selectedAccountId } : {}),
+                                                                });
+                                                                if (res?.success) {
+                                                                    fetchMessages();
+                                                                } else {
+                                                                    Alert.alert("Template Send Failed", res?.error || res?.message || "Could not send template.");
+                                                                }
+                                                            } catch (err: any) {
+                                                                Alert.alert("Template Error", err?.response?.data?.error || err?.message || "Failed to send WhatsApp template.");
+                                                            } finally {
+                                                                setSending(false);
+                                                            }
+                                                        }}
+                                                        style={{ flex: 1, paddingVertical: 8, borderRadius: 8, backgroundColor: '#16A34A', alignItems: 'center' }}
+                                                    >
+                                                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#FFFFFF' }}>Send Template</Text>
+                                                    </TouchableOpacity>
+                                                ) : null}
+                                            </View>
+                                        </View>
                                     );
                                 })
                             )}

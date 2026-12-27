@@ -415,6 +415,13 @@ export default function SettingsScreen() {
                         onPress={() => Alert.alert("Language", "Workspace language is currently set to English (IN/US).")}
                     />
                     <SettingsItem
+                        icon="git-network-outline"
+                        label="Connected Channels & Integrations"
+                        sublabel="WhatsApp Cloud & Web QR, Gmail, SMS, RCS, Social & Portals"
+                        color="#0F766E"
+                        onPress={() => router.push("/connected-channels" as any)}
+                    />
+                    <SettingsItem
                         icon="layers-outline"
                         label="Floating Caller-ID Overlay"
                         sublabel={

@@ -936,7 +936,7 @@ export default function ContactsScreen() {
                                         },
                                     ]}
                                     onPress={() => {
-                                        router.push(`/sequences?id=${selectedContact?._id}`);
+                                        router.push(`/sequences?id=${selectedContact?._id}&module=contacts`);
                                         closeHub();
                                     }}
                                 >

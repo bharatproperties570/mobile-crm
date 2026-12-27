@@ -101,13 +101,14 @@ function normalizeEnrollment(raw: any): SequenceEnrollment {
 /**
  * Fetch active sequences for leads module from /api/automations/sequences.
  */
-export const getLeadSequences = async (): Promise<Sequence[]> => {
+export const getLeadSequences = async (moduleName = "leads"): Promise<Sequence[]> => {
     try {
         const { data } = await api.get("/automations/sequences");
         const list = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
+        const target = moduleName.toLowerCase();
         return list
             .map(normalizeSequence)
-            .filter((s: Sequence) => s.active && (!s.module || s.module.toLowerCase().includes("lead")));
+            .filter((s: Sequence) => s.active && (!s.module || s.module.toLowerCase().includes(target) || (target.startsWith("contact") && s.module.toLowerCase().includes("lead"))));
     } catch (error: any) {
         console.warn("[SequencesService] Failed to fetch sequences:", error?.message);
         return [];
@@ -156,12 +157,13 @@ export const checkEnrollmentStatus = async (
  */
 export const enrollLeadInSequence = async (
     leadId: string,
-    sequenceId: string
+    sequenceId: string,
+    moduleName: "leads" | "contacts" = "leads"
 ): Promise<{ success: boolean; jobId?: string; message?: string; error?: string; alreadyEnrolled?: boolean }> => {
     try {
         const { data } = await api.post(`/automations/sequences/${encodeURIComponent(sequenceId)}/enroll`, {
             entityId: leadId,
-            module: "leads",
+            module: moduleName,
         });
 
         if (data?.success) {

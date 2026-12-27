@@ -275,8 +275,13 @@ export default function CommunicationHub() {
                 if (reqId !== requestIdRef.current) return;
 
                 if (emailRes.error) {
-                    setEmailError('oauth');
+                    const errStr = `${emailRes.error || ''} ${emailRes.backendMessage || ''}`;
+                    const isAuthExpired =
+                        /\b(401|403)\b/.test(errStr) ||
+                        /oauth|token|expired|invalid_grant|not connected|google.*connect/i.test(errStr);
+                    setEmailError(isAuthExpired ? 'oauth' : 'network');
                 } else {
+                    setEmailError(null);
                     const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : (emailRes.data?.emails || []);
                     if (Array.isArray(rawEmails)) {
                         const mappedEmails = rawEmails.map((e: any) => ({
@@ -620,34 +625,59 @@ export default function CommunicationHub() {
                 <ListSkeleton count={6} variant="compact" />
             ) : (
                 <>
-                    {channel === 'Email' && emailError === 'oauth' && (
+                    {channel === 'Email' && emailError && (
                         <View
                             style={[
                                 styles.oauthCard,
                                 {
-                                    backgroundColor: isDark ? 'rgba(14, 165, 233, 0.12)' : '#F0F9FF',
-                                    borderColor: isDark ? 'rgba(56, 189, 248, 0.35)' : '#BAE6FD',
+                                    backgroundColor: emailError === 'oauth'
+                                        ? (isDark ? 'rgba(14, 165, 233, 0.12)' : '#F0F9FF')
+                                        : (isDark ? 'rgba(239, 68, 68, 0.12)' : '#FEF2F2'),
+                                    borderColor: emailError === 'oauth'
+                                        ? (isDark ? 'rgba(56, 189, 248, 0.35)' : '#BAE6FD')
+                                        : (isDark ? 'rgba(248, 113, 113, 0.35)' : '#FECACA'),
                                 },
                             ]}
                         >
-                            <Ionicons name="mail-open-outline" size={30} color="#0ea5e9" style={{ marginBottom: 8 }} />
-                            <Text style={[styles.cardTitle, { color: primaryText, fontSize: 16 }]}>Email Session Expired</Text>
-                            <Text style={{ color: secondaryText, fontSize: 13, marginBottom: 14, marginTop: 4 }}>
-                                Please reconnect your Google account to sync your latest enterprise emails.
+                            <Ionicons
+                                name={emailError === 'oauth' ? "mail-open-outline" : "cloud-offline-outline"}
+                                size={30}
+                                color={emailError === 'oauth' ? "#0ea5e9" : "#EF4444"}
+                                style={{ marginBottom: 8 }}
+                            />
+                            <Text style={[styles.cardTitle, { color: primaryText, fontSize: 16 }]}>
+                                {emailError === 'oauth' ? "Email Session Expired" : "Unable to Sync Emails"}
                             </Text>
-                            <TouchableOpacity
-                                onPress={async () => {
-                                    const res = await safeApiCallSingle<string>(() => getOAuthUrl());
-                                    if (typeof res.data === 'string' && res.data) {
-                                        Linking.openURL(res.data);
-                                    } else if (res.error) {
-                                        Alert.alert('Email Connection Error', res.error);
-                                    }
-                                }}
-                                style={{ backgroundColor: '#0ea5e9', padding: 12, borderRadius: 12, alignItems: 'center' }}
-                            >
-                                <Text style={{ color: '#fff', fontWeight: '800' }}>Reconnect Google</Text>
-                            </TouchableOpacity>
+                            <Text style={{ color: secondaryText, fontSize: 13, marginBottom: 14, marginTop: 4 }}>
+                                {emailError === 'oauth'
+                                    ? "Please reconnect your Google account to sync your latest enterprise emails."
+                                    : "Temporary server/network error while reaching Gmail inbox."}
+                            </Text>
+                            <View style={{ flexDirection: 'row', gap: 10 }}>
+                                {emailError !== 'oauth' && (
+                                    <TouchableOpacity
+                                        onPress={() => fetchAll(true, 1, false)}
+                                        style={{ flex: 1, backgroundColor: '#EF4444', padding: 12, borderRadius: 12, alignItems: 'center' }}
+                                    >
+                                        <Text style={{ color: '#fff', fontWeight: '800' }}>Retry Inbox</Text>
+                                    </TouchableOpacity>
+                                )}
+                                <TouchableOpacity
+                                    onPress={async () => {
+                                        const res = await safeApiCallSingle<string>(() => getOAuthUrl());
+                                        if (typeof res.data === 'string' && res.data) {
+                                            Linking.openURL(res.data);
+                                        } else if (res.error) {
+                                            Alert.alert('Email Connection Error', res.error);
+                                        }
+                                    }}
+                                    style={{ flex: 1, backgroundColor: '#0ea5e9', padding: 12, borderRadius: 12, alignItems: 'center' }}
+                                >
+                                    <Text style={{ color: '#fff', fontWeight: '800' }}>
+                                        {emailError === 'oauth' ? "Reconnect Google" : "Check Google Auth"}
+                                    </Text>
+                                </TouchableOpacity>
+                            </View>
                         </View>
                     )}
 

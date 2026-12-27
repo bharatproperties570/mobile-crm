@@ -406,9 +406,18 @@ export default function PromoteStudioScreen() {
                         : `Successfully published to ${currentPlatformDef.label}.`,
                     [{ text: "Done", onPress: () => (router.canGoBack() ? router.back() : router.replace("/(tabs)")) }]
                 );
+            } else if (res?.reconnectRequired) {
+                Alert.alert(
+                    "Reconnect Account",
+                    res?.error || "Platform account requires reconnection.",
+                    [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Open Channels", onPress: () => router.push("/connected-channels" as any) },
+                    ]
+                );
             } else {
                 Alert.alert(
-                    res?.reconnectRequired ? "Reconnect Account" : "Publish Failed",
+                    "Publish Failed",
                     res?.error || "Could not publish to selected social platform."
                 );
             }
