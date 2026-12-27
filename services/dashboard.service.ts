@@ -160,9 +160,9 @@ export async function getDashboardStats(params?: { userId?: string; teamId?: str
     return safeApiCallSingle<DashboardStats>(() => api.get("/dashboard/stats", { params }));
 }
 
-export async function getAIIntelligenceStats(): Promise<AIIntelligenceStats | null> {
+export async function getAIIntelligenceStats(params?: { userId?: string; teamId?: string }): Promise<AIIntelligenceStats | null> {
     try {
-        const res = await api.get("/dashboard/ai-intelligence");
+        const res = await api.get("/dashboard/ai-intelligence", { params });
         if (res.data?.success && res.data?.data) {
             return res.data.data as AIIntelligenceStats;
         }
@@ -194,9 +194,12 @@ export interface TeamLeaderboardEntry {
     score: number;
 }
 
-export async function getTeamLeaderboard(limit = 5): Promise<TeamLeaderboardEntry[]> {
+export async function getTeamLeaderboard(
+    limit = 5,
+    params?: { userId?: string; teamId?: string }
+): Promise<TeamLeaderboardEntry[]> {
     try {
-        const res = await api.get("/dashboard/leaderboard", { params: { limit } });
+        const res = await api.get("/dashboard/leaderboard", { params: { limit, ...(params || {}) } });
         if (res.data?.success && Array.isArray(res.data?.data)) {
             return res.data.data as TeamLeaderboardEntry[];
         }

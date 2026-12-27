@@ -517,4 +517,31 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('78.8%')).toBeTruthy();
     expect(getByText('Green Homes #G-12')).toBeTruthy();
   });
+
+  it('filters dashboard immediately across all endpoints when Visibility Center scope changes', async () => {
+    const { getByText, getByLabelText } = render(<MissionControlScreen />);
+    await waitFor(() => expect(getByText('Enterprise Analytics')).toBeTruthy());
+
+    // Open Visibility Center and select Team within 60s (no cooldown block)
+    fireEvent.press(getByLabelText('Open Visibility Center'));
+    expect(getByLabelText('Search teams and operators')).toBeTruthy();
+    fireEvent.press(getByLabelText('Scope Team Mohali Team'));
+
+    await waitFor(() => expect(getByText('Team: Mohali Team')).toBeTruthy());
+    expect(getDashboardStats).toHaveBeenLastCalledWith({ teamId: 't1' });
+    expect(getAIIntelligenceStats).toHaveBeenLastCalledWith({ teamId: 't1' });
+    expect(getTeamLeaderboard).toHaveBeenLastCalledWith(5, { teamId: 't1' });
+    expect(getActivities).toHaveBeenLastCalledWith({ status: 'Pending', limit: 5, teamId: 't1' });
+
+    // Switch immediately to Operator via search input
+    fireEvent.press(getByLabelText('Open Visibility Center'));
+    fireEvent.changeText(getByLabelText('Search teams and operators'), 'Sneha');
+    fireEvent.press(getByLabelText('Scope Operator Sneha Koli'));
+
+    await waitFor(() => expect(getByText('Me: Sneha Koli')).toBeTruthy());
+    expect(getDashboardStats).toHaveBeenLastCalledWith({ userId: 'u1' });
+    expect(getAIIntelligenceStats).toHaveBeenLastCalledWith({ userId: 'u1' });
+    expect(getTeamLeaderboard).toHaveBeenLastCalledWith(5, { userId: 'u1' });
+    expect(getActivities).toHaveBeenLastCalledWith({ status: 'Pending', limit: 5, assignedTo: 'u1' });
+  });
 });

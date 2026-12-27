@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
 import {
-    View, Text, ScrollView, StyleSheet, TouchableOpacity,
+    View, Text, ScrollView, StyleSheet, TouchableOpacity, TextInput,
     RefreshControl, ActivityIndicator, Dimensions, Animated, Image, Alert,
     Modal, StatusBar
 } from "react-native";
@@ -553,13 +553,17 @@ export default function MissionControlScreen() {
     const { notifications, unreadCount: nc, markAsRead: mr, markAllAsRead: mar } = useNotifications();
     const { users, teams } = useUsers();
     const [selectedFilter, setSelectedFilter] = useState('all');
+    const [scopeSearch, setScopeSearch] = useState('');
     const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
     const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
     const rotateAnim = useRef(new Animated.Value(0)).current;
     const lastFetchAtRef = useRef<number>(0);
+    const lastFetchedScopeRef = useRef<string | null>(null);
     const syncDirtyRef = useRef<boolean>(false);
+    const teamsRef = useRef(teams);
+    teamsRef.current = teams;
 
     const fetchData = useCallback(async () => {
         if (!isAuthenticated) {
@@ -567,8 +571,9 @@ export default function MissionControlScreen() {
             return;
         }
         try {
-            // 1. Try Cache First for Instant Load
-            const cached = await AsyncStorage.getItem(CACHE_KEY_DASHBOARD);
+            const scopeCacheKey = `${CACHE_KEY_DASHBOARD}_${selectedFilter}`;
+            // 1. Try Scope-Isolated Cache First (never cross-contaminate scopes)
+            const cached = await AsyncStorage.getItem(scopeCacheKey);
             if (cached) {
                 const parsed = JSON.parse(cached);
                 setDashboardData(parsed);
@@ -584,12 +589,16 @@ export default function MissionControlScreen() {
                 Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
             }
 
-            const params: any = {};
+            const params: { userId?: string; teamId?: string } = {};
             if (selectedFilter !== 'all') {
-                const isTeam = teams?.some(t => t.id === selectedFilter || t._id === selectedFilter);
+                const isTeam = teamsRef.current?.some(t => t.id === selectedFilter || t._id === selectedFilter);
                 if (isTeam) params.teamId = selectedFilter;
                 else params.userId = selectedFilter;
             }
+
+            const activityParams: Record<string, any> = { status: 'Pending', limit: 5 };
+            if (params.userId) activityParams.assignedTo = params.userId;
+            if (params.teamId) activityParams.teamId = params.teamId;
 
             const wantClassic = (
                 canView('leads') ||
@@ -601,20 +610,20 @@ export default function MissionControlScreen() {
             const wantBookings = canView('bookings') || canView('deals');
             const wantField = hasRentalCapability('view');
 
-            // 2. Parallel Fetching for Fresh Data
+            // 2. Parallel Fetching for Fresh Scoped Data
             const [actvRes, dsRes, rfRes, bStatsRes, aiRes, pulseRes, lbRes] = await Promise.all([
-                wantClassic ? getActivities({ status: 'Pending', limit: 5 }).catch(() => null) : Promise.resolve(null),
+                wantClassic ? getActivities(activityParams).catch(() => null) : Promise.resolve(null),
                 wantClassic ? getDashboardStats(params).catch(() => null) : Promise.resolve(null),
                 wantField ? getFieldCommandSummary().catch(() => null) : Promise.resolve(null),
-                wantBookings ? api.get("/bookings/dashboard/stats").catch(() => null) : Promise.resolve(null),
-                wantClassic && typeof getAIIntelligenceStats === 'function' ? getAIIntelligenceStats().catch(() => null) : Promise.resolve(null),
+                wantBookings ? api.get("/bookings/dashboard/stats", { params }).catch(() => null) : Promise.resolve(null),
+                wantClassic && typeof getAIIntelligenceStats === 'function' ? getAIIntelligenceStats(params).catch(() => null) : Promise.resolve(null),
                 wantClassic && typeof getMarketPulse === 'function' ? getMarketPulse(5).catch(() => null) : Promise.resolve(null),
-                wantClassic && typeof getTeamLeaderboard === 'function' ? getTeamLeaderboard(5).catch(() => []) : Promise.resolve([]),
+                wantClassic && typeof getTeamLeaderboard === 'function' ? getTeamLeaderboard(5, params).catch(() => []) : Promise.resolve([]),
             ]);
 
-            if (aiRes) setAiIntelligence(aiRes);
+            if (aiRes !== undefined) setAiIntelligence(aiRes);
             if (pulseRes) setMarketPulse(pulseRes);
-            if (Array.isArray(lbRes) && lbRes.length > 0) setLeaderboard(lbRes);
+            if (Array.isArray(lbRes)) setLeaderboard(lbRes);
 
             if (wantField && rfRes) {
                 setFieldSummary(rfRes);
@@ -634,8 +643,8 @@ export default function MissionControlScreen() {
                 const data = dsRes.data;
                 setDashboardData(data);
 
-                // Update Cache
-                AsyncStorage.setItem(CACHE_KEY_DASHBOARD, JSON.stringify(data)).catch(() => { });
+                // Update Scope-Isolated Cache
+                AsyncStorage.setItem(scopeCacheKey, JSON.stringify(data)).catch(() => { });
 
                 const mtdBookingsCount = (data as any)?.mtdBookings
                     ? (data as any).mtdBookings.reduce((s: number, b: any) => s + (b.count || 0), 0)
@@ -661,6 +670,7 @@ export default function MissionControlScreen() {
             }
 
             lastFetchAtRef.current = Date.now();
+            lastFetchedScopeRef.current = selectedFilter;
             syncDirtyRef.current = false;
             Animated.timing(fadeAnim, {
                 toValue: 1,
@@ -680,12 +690,13 @@ export default function MissionControlScreen() {
             const now = Date.now();
             if (
                 lastFetchAtRef.current === 0 ||
+                lastFetchedScopeRef.current !== selectedFilter ||
                 syncDirtyRef.current ||
                 now - lastFetchAtRef.current > 60000
             ) {
                 fetchData();
             }
-        }, [fetchData])
+        }, [fetchData, selectedFilter])
     );
 
     // Global Sync Listener
@@ -1495,8 +1506,20 @@ export default function MissionControlScreen() {
                                                 <Text style={[styles.versionText, { color: accents.heroBadgeText }]}>v3.1 ENTERPRISE</Text>
                                             </View>
                                             <TouchableOpacity
-                                                style={styles.filterSelector}
-                                                onPress={() => setIsFilterModalOpen(true)}
+                                                style={[
+                                                    styles.filterSelector,
+                                                    selectedFilter !== 'all' && {
+                                                        borderColor: accents.primary,
+                                                        borderWidth: 1,
+                                                        backgroundColor: 'rgba(37, 99, 235, 0.25)',
+                                                    },
+                                                ]}
+                                                onPress={() => {
+                                                    setScopeSearch('');
+                                                    setIsFilterModalOpen(true);
+                                                }}
+                                                accessibilityRole="button"
+                                                accessibilityLabel="Open Visibility Center"
                                             >
                                                 <Ionicons name="filter" size={10} color={accents.primary} />
                                                 <Text style={styles.filterLabelText}>{getFilterLabel()}</Text>
@@ -1790,49 +1813,98 @@ export default function MissionControlScreen() {
                                     accessibilityLabel="Close visibility filter"
                                 />
 
-                                <ScrollView style={{ maxHeight: appWidth * 1.1, padding: 18 }}>
+                                <ScrollView style={{ maxHeight: appWidth * 1.15, padding: 18 }} keyboardShouldPersistTaps="handled">
+                                    <View style={[styles.scopeSearchWrap, { backgroundColor: subBoxBg, borderColor: cardBorder }]}>
+                                        <Ionicons name="search-outline" size={16} color={mutedText} />
+                                        <TextInput
+                                            value={scopeSearch}
+                                            onChangeText={setScopeSearch}
+                                            placeholder="Search team or operator..."
+                                            placeholderTextColor={mutedText}
+                                            style={[styles.scopeSearchInput, { color: primaryText }]}
+                                            accessibilityLabel="Search teams and operators"
+                                        />
+                                        {scopeSearch.length > 0 && (
+                                            <TouchableOpacity onPress={() => setScopeSearch('')}>
+                                                <Ionicons name="close-circle" size={16} color={mutedText} />
+                                            </TouchableOpacity>
+                                        )}
+                                    </View>
+
                                     <TouchableOpacity
                                         style={[styles.filterOption, { backgroundColor: selectedFilter === 'all' ? accents.primaryTint : subBoxBg, borderColor: selectedFilter === 'all' ? accentBlue : cardBorder }]}
                                         onPress={() => { setSelectedFilter('all'); setIsFilterModalOpen(false); }}
+                                        accessibilityRole="button"
+                                        accessibilityLabel="Scope Enterprise All"
                                     >
                                         <Ionicons name="globe-outline" size={20} color={selectedFilter === 'all' ? accentBlue : mutedText} />
-                                        <Text style={[styles.filterOptionText, { color: selectedFilter === 'all' ? accentBlue : primaryText }]}>Enterprise (All)</Text>
+                                        <Text style={[styles.filterOptionText, { color: selectedFilter === 'all' ? accentBlue : primaryText, flex: 1 }]}>Enterprise (All)</Text>
+                                        {selectedFilter === 'all' && <Ionicons name="checkmark-circle" size={18} color={accentBlue} />}
                                     </TouchableOpacity>
 
-                                    {teams.length > 0 && (
-                                        <>
-                                            <Text style={[styles.modalSectionLabel, { color: mutedText }]}>TEAMS</Text>
-                                            {teams.map(t => (
-                                                <TouchableOpacity
-                                                    key={t._id}
-                                                    style={[styles.filterOption, { backgroundColor: selectedFilter === t._id ? accents.primaryTint : subBoxBg, borderColor: selectedFilter === t._id ? accentBlue : cardBorder }]}
-                                                    onPress={() => { setSelectedFilter(t._id); setIsFilterModalOpen(false); }}
-                                                >
-                                                    <Ionicons name="people-outline" size={20} color={selectedFilter === t._id ? accentBlue : mutedText} />
-                                                    <Text style={[styles.filterOptionText, { color: selectedFilter === t._id ? accentBlue : primaryText }]}>{t.name}</Text>
-                                                </TouchableOpacity>
-                                            ))}
-                                        </>
-                                    )}
+                                    {(() => {
+                                        const q = scopeSearch.trim().toLowerCase();
+                                        const filteredTeams = (teams || []).filter((t: any) => !q || String(t?.name || '').toLowerCase().includes(q));
+                                        const filteredUsers = (users || []).filter((u: any) => {
+                                            if (!q) return true;
+                                            const label = `${u?.fullName || u?.name || ''} ${u?.email || ''}`.toLowerCase();
+                                            return label.includes(q);
+                                        });
 
-                                    {users.length > 0 && (
-                                        <>
-                                            <Text style={[styles.modalSectionLabel, { color: mutedText }]}>OPERATORS</Text>
-                                            {users.slice(0, 10).map(u => {
-                                                const uid = u._id || u.id;
-                                                return (
-                                                    <TouchableOpacity
-                                                        key={uid}
-                                                        style={[styles.filterOption, { backgroundColor: selectedFilter === uid ? accents.primaryTint : subBoxBg, borderColor: selectedFilter === uid ? accentBlue : cardBorder }]}
-                                                        onPress={() => { setSelectedFilter(uid); setIsFilterModalOpen(false); }}
-                                                    >
-                                                        <Ionicons name="person-outline" size={20} color={selectedFilter === uid ? accentBlue : mutedText} />
-                                                        <Text style={[styles.filterOptionText, { color: selectedFilter === uid ? accentBlue : primaryText }]}>{u.fullName}</Text>
-                                                    </TouchableOpacity>
-                                                );
-                                            })}
-                                        </>
-                                    )}
+                                        return (
+                                            <>
+                                                {filteredTeams.length > 0 && (
+                                                    <>
+                                                        <Text style={[styles.modalSectionLabel, { color: mutedText }]}>TEAMS ({filteredTeams.length})</Text>
+                                                        {filteredTeams.map((t: any) => {
+                                                            const tid = t._id || t.id;
+                                                            const isSelected = selectedFilter === tid;
+                                                            return (
+                                                                <TouchableOpacity
+                                                                    key={tid}
+                                                                    style={[styles.filterOption, { backgroundColor: isSelected ? accents.primaryTint : subBoxBg, borderColor: isSelected ? accentBlue : cardBorder }]}
+                                                                    onPress={() => { setSelectedFilter(tid); setIsFilterModalOpen(false); }}
+                                                                    accessibilityRole="button"
+                                                                    accessibilityLabel={`Scope Team ${t.name}`}
+                                                                >
+                                                                    <Ionicons name="people-outline" size={20} color={isSelected ? accentBlue : mutedText} />
+                                                                    <Text style={[styles.filterOptionText, { color: isSelected ? accentBlue : primaryText, flex: 1 }]}>{t.name}</Text>
+                                                                    {isSelected && <Ionicons name="checkmark-circle" size={18} color={accentBlue} />}
+                                                                </TouchableOpacity>
+                                                            );
+                                                        })}
+                                                    </>
+                                                )}
+
+                                                {filteredUsers.length > 0 && (
+                                                    <>
+                                                        <Text style={[styles.modalSectionLabel, { color: mutedText }]}>OPERATORS ({filteredUsers.length})</Text>
+                                                        {filteredUsers.map((u: any) => {
+                                                            const uid = u._id || u.id;
+                                                            const isSelected = selectedFilter === uid;
+                                                            return (
+                                                                <TouchableOpacity
+                                                                    key={uid}
+                                                                    style={[styles.filterOption, { backgroundColor: isSelected ? accents.primaryTint : subBoxBg, borderColor: isSelected ? accentBlue : cardBorder }]}
+                                                                    onPress={() => { setSelectedFilter(uid); setIsFilterModalOpen(false); }}
+                                                                    accessibilityRole="button"
+                                                                    accessibilityLabel={`Scope Operator ${u.fullName || u.name}`}
+                                                                >
+                                                                    <Ionicons name="person-outline" size={20} color={isSelected ? accentBlue : mutedText} />
+                                                                    <Text style={[styles.filterOptionText, { color: isSelected ? accentBlue : primaryText, flex: 1 }]}>{u.fullName || u.name}</Text>
+                                                                    {isSelected && <Ionicons name="checkmark-circle" size={18} color={accentBlue} />}
+                                                                </TouchableOpacity>
+                                                            );
+                                                        })}
+                                                    </>
+                                                )}
+
+                                                {filteredTeams.length === 0 && filteredUsers.length === 0 && q.length > 0 && (
+                                                    <Text style={[styles.emptyText, { color: mutedText }]}>No matching team or operator found.</Text>
+                                                )}
+                                            </>
+                                        );
+                                    })()}
                                 </ScrollView>
                             </View>
                         </TouchableOpacity>
@@ -2277,6 +2349,17 @@ const styles = StyleSheet.create({
     modalTitle: { fontSize: 18, fontWeight: '800', color: '#FFFFFF' },
     modalSubtitle: { fontSize: 12, fontWeight: '600', color: '#94A3B8', marginTop: 2 },
     modalSectionLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1, marginTop: 14, marginBottom: 10 },
+    scopeSearchWrap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 9,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 12,
+    },
+    scopeSearchInput: { flex: 1, fontSize: 13.5, fontWeight: '600', paddingVertical: 0 },
     filterOption: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 14, borderWidth: 1, marginBottom: 8 },
     filterOptionText: { fontSize: 14, fontWeight: '700' },
 
