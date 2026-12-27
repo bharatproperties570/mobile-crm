@@ -20,6 +20,99 @@ interface PaletteProps {
     accentBlue: string;
 }
 
+/**
+ * Collapsible SaaS chapter header that groups related dashboard cards under
+ * a clean visual hierarchy with optional count/status badge.
+ */
+export function DashboardChapter({
+    eyebrow,
+    title,
+    subtitle,
+    icon,
+    badgeText,
+    palette,
+    defaultExpanded = true,
+    children,
+}: {
+    eyebrow: string;
+    title: string;
+    subtitle?: string;
+    icon: string;
+    badgeText?: string;
+    palette: PaletteProps;
+    defaultExpanded?: boolean;
+    children: React.ReactNode;
+}) {
+    const [expanded, setExpanded] = useState(defaultExpanded);
+    const { cardBg, cardBorder, primaryText, mutedText, accentBlue, isDark } = palette;
+
+    return (
+        <View style={styles.chapterWrap}>
+            <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => setExpanded((prev) => !prev)}
+                style={styles.chapterHeader}
+                accessibilityRole="button"
+                accessibilityLabel={`${expanded ? "Collapse" : "Expand"} ${title}`}
+            >
+                <View style={styles.chapterLeft}>
+                    <View
+                        style={[
+                            styles.chapterIconBadge,
+                            {
+                                backgroundColor: isDark ? "rgba(59,130,246,0.16)" : "#EFF6FF",
+                                borderColor: isDark ? "rgba(96,165,250,0.28)" : "#DBEAFE",
+                            },
+                        ]}
+                    >
+                        <Ionicons name={icon as any} size={15} color={accentBlue} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                        <Text style={[styles.chapterEyebrow, { color: mutedText }]}>{eyebrow}</Text>
+                        <Text style={[styles.chapterTitle, { color: primaryText }]} numberOfLines={1}>
+                            {title}
+                        </Text>
+                        {subtitle ? (
+                            <Text style={[styles.chapterSub, { color: mutedText }]} numberOfLines={1}>
+                                {subtitle}
+                            </Text>
+                        ) : null}
+                    </View>
+                </View>
+
+                <View style={styles.chapterRight}>
+                    {badgeText ? (
+                        <View
+                            style={[
+                                styles.chapterBadge,
+                                { backgroundColor: cardBg, borderColor: cardBorder },
+                            ]}
+                        >
+                            <Text style={[styles.chapterBadgeText, { color: primaryText }]}>
+                                {badgeText}
+                            </Text>
+                        </View>
+                    ) : null}
+                    <View
+                        style={[
+                            styles.chapterToggleBtn,
+                            { backgroundColor: cardBg, borderColor: cardBorder },
+                        ]}
+                    >
+                        <Ionicons
+                            name={expanded ? "chevron-up" : "chevron-down"}
+                            size={14}
+                            color={mutedText}
+                        />
+                    </View>
+                </View>
+            </TouchableOpacity>
+
+            {expanded ? <View style={styles.chapterBody}>{children}</View> : null}
+        </View>
+    );
+}
+
 function fmtCompactMoney(raw: any): string {
     const v = Number(raw || 0);
     if (!Number.isFinite(v) || v <= 0) return "₹0";
@@ -709,11 +802,81 @@ export function TeamLeaderboardCard({
 }
 
 const styles = StyleSheet.create({
+    chapterWrap: {
+        marginBottom: 20,
+    },
+    chapterHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        marginBottom: 12,
+        paddingHorizontal: 2,
+    },
+    chapterLeft: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        flex: 1,
+        paddingRight: 8,
+    },
+    chapterIconBadge: {
+        width: 32,
+        height: 32,
+        borderRadius: 10,
+        borderWidth: 1,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    chapterEyebrow: {
+        fontSize: 9.5,
+        fontWeight: "800",
+        letterSpacing: 0.7,
+        textTransform: "uppercase",
+    },
+    chapterTitle: {
+        fontSize: 15,
+        fontWeight: "800",
+        letterSpacing: -0.2,
+    },
+    chapterSub: {
+        fontSize: 11,
+        fontWeight: "500",
+        marginTop: 1,
+    },
+    chapterRight: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+    },
+    chapterBadge: {
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 999,
+        borderWidth: 1,
+    },
+    chapterBadgeText: {
+        fontSize: 10.5,
+        fontWeight: "800",
+    },
+    chapterToggleBtn: {
+        width: 26,
+        height: 26,
+        borderRadius: 8,
+        borderWidth: 1,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    chapterBody: {},
     card: {
-        borderRadius: 18,
+        borderRadius: 16,
         borderWidth: 1,
         padding: 16,
-        marginBottom: 16,
+        marginBottom: 14,
+        shadowColor: "#0B1E3D",
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.04,
+        shadowRadius: 8,
+        elevation: 2,
     },
     headerRow: {
         flexDirection: "row",

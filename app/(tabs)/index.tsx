@@ -23,6 +23,7 @@ import {
 import {
     AcquisitionRevenuePanel,
     AIIntelligenceROICard,
+    DashboardChapter,
     MarketPulseAndPriceCard,
     RentalCommandDashboard,
     SLAComplianceCard,
@@ -748,358 +749,378 @@ export default function MissionControlScreen() {
         return "Custom Scope";
     };
 
-    const renderSalesDashboard = () => (
-        <View>
-            {/* 0. Intelligence Pulse (AI Insights) */}
-            <IntelligencePulse
-                revived={dashboardData?.reengagedCount || 0}
-                nfa={dashboardData?.nfaCount || 0}
-                onNfaPress={() => {
-                    Alert.alert("No Future Actions", `There are ${dashboardData?.nfaCount || 0} leads requiring attention. View them now?`, [
-                        { text: "Later", style: "cancel" },
-                        { text: "View Leads", onPress: () => router.push({ pathname: "/(tabs)/leads", params: { filter: 'NFA' } }) }
-                    ]);
-                }}
-            />
+    const renderSalesDashboard = () => {
+        const dueTodayCount =
+            Number(dashboardData?.activities?.overdue || 0) +
+            Number(dashboardData?.activities?.today || 0);
+        const dealTotal = Number(stats.deals || 0);
+        const nfaAlertCount = Number(dashboardData?.nfaCount || 0);
 
-            {/* ONE-TAP QUICK ACTIONS */}
-            <View style={styles.quickActionsRow}>
-                <TouchableOpacity
-                    style={[styles.primaryQuickAction, { backgroundColor: accents.primary }]}
-                    onPress={() => router.push("/(modals)/add-lead" as any)}
-                >
-                    <Ionicons name="person-add" size={17} color="#fff" />
-                    <Text style={styles.primaryQuickActionText}>New Lead</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                    style={[styles.secondaryQuickAction, { backgroundColor: cardBg, borderColor: cardBorder }]}
-                    onPress={() => router.push("/(tabs)/activities?filter=Today")}
-                >
-                    <Ionicons name="call" size={17} color={accentBlue} />
-                    <Text style={[styles.secondaryQuickActionText, { color: primaryText }]}>Log Call</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                    style={[styles.secondaryQuickAction, { backgroundColor: cardBg, borderColor: cardBorder }]}
-                    onPress={() => router.push("/(tabs)/activities?filter=Today")}
-                >
-                    <Ionicons name="calendar" size={17} color={accentBlue} />
-                    <Text style={[styles.secondaryQuickActionText, { color: primaryText }]}>Schedule</Text>
-                </TouchableOpacity>
-            </View>
-
-            {/* AI HOT LEADS PRIORITY */}
-            {dashboardData?.aiAlertHub?.hotLeads && dashboardData.aiAlertHub.hotLeads.length > 0 && (
-                <View style={{ marginBottom: 20 }}>
-                    <View style={styles.sectionHeaderRow}>
-                        <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>AI Hot Leads</Text>
-                        <View style={[styles.callNowPill, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2' }]}>
-                            <Text style={{ color: isDark ? '#F87171' : '#EF4444', fontSize: 10, fontWeight: '800' }}>CALL NOW</Text>
-                        </View>
-                    </View>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
-                        {dashboardData.aiAlertHub.hotLeads.map((lead: any, idx: number) => (
-                            <TouchableOpacity
-                                key={idx}
-                                style={[
-                                    styles.hotLeadCard,
-                                    {
-                                        backgroundColor: cardBg,
-                                        borderColor: isDark ? 'rgba(248, 113, 113, 0.32)' : '#FECACA',
-                                    },
-                                ]}
-                                onPress={() =>
-                                    lead?.entityId
-                                        ? router.push({ pathname: "/lead-detail", params: { id: lead.entityId } })
-                                        : router.push({ pathname: "/(tabs)/leads", params: { filter: "hot" } })
-                                }
-                            >
-                                <Text style={{ color: primaryText, fontWeight: '800', fontSize: 14, marginBottom: 4 }} numberOfLines={1}>{lead.title || 'Hot Prospect'}</Text>
-                                <Text style={{ color: secondaryText, fontSize: 12, marginBottom: 12 }} numberOfLines={2}>{lead.message}</Text>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                    <Ionicons name="call" size={14} color={isDark ? '#34D399' : '#10B981'} />
-                                    <Text style={{ color: isDark ? '#34D399' : '#10B981', fontSize: 12, fontWeight: '800' }}>Engage Immediately</Text>
-                                </View>
-                            </TouchableOpacity>
-                        ))}
-                    </ScrollView>
-                </View>
-            )}
-
-            {/* 3. Activity Monitor (Urgency Based) */}
-            <View style={styles.monitorContainer}>
-                <View style={styles.sectionHeaderRow}>
-                    <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Activity Monitor</Text>
-                    <View style={[styles.liveIndicator, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.16)' : '#FEF2F2' }]}>
-                        <View style={[styles.dot, { backgroundColor: '#EF4444' }]} />
-                        <Text style={[styles.liveText, { color: '#EF4444' }]}>LIVE</Text>
-                    </View>
-                </View>
-                <View style={styles.monitorGrid}>
-                    <PulseTile count={dashboardData?.activities?.overdue || 0} label="Overdue" color="#EF4444" filter="Overdue" router={router} />
-                    <PulseTile count={dashboardData?.activities?.today || 0} label="Today" color="#F59E0B" filter="Today" router={router} />
-                    <PulseTile count={dashboardData?.activities?.upcoming || 0} label="Upcoming" color={accentBlue} filter="Upcoming" router={router} />
-                </View>
-
-                {/* ACTION FOCUS: TODAY'S AGENDA */}
-                {activities && activities.length > 0 ? (
-                    <View style={{ marginTop: 14, gap: 8 }}>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: mutedText, marginBottom: 2, textTransform: 'uppercase', letterSpacing: 0.6 }}>Your Next Actions</Text>
-                        {activities.slice(0, 3).map((act, i) => {
-                            const normalized = normalizeDashboardActivityDisplay(act);
-                            return (
-                                <TouchableOpacity
-                                    key={act._id || i}
-                                    style={[styles.nextActionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
-                                    onPress={() => {
-                                        if (act.entityId && act.entityType) {
-                                            router.push({ pathname: `/${act.entityType.toLowerCase()}-detail` as any, params: { id: act.entityId } });
-                                        } else {
-                                            router.push("/(tabs)/activities?filter=Today");
-                                        }
-                                    }}
-                                >
-                                    <View style={[styles.nextActionIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF' }]}>
-                                        <Ionicons name={act.type === 'Call' ? 'call' : act.type === 'Meeting' ? 'people' : 'calendar'} size={17} color={accentBlue} />
-                                    </View>
-                                    <View style={{ flex: 1 }}>
-                                        <Text style={{ color: primaryText, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>{normalized.title}</Text>
-                                        <Text style={{ color: secondaryText, fontSize: 11, marginTop: 2 }} numberOfLines={1}>{normalized.schedule} • {normalized.target}</Text>
-                                    </View>
-                                    <Ionicons name="chevron-forward" size={16} color={mutedText} />
-                                </TouchableOpacity>
-                            );
-                        })}
-                        {activities.length > 3 && (
-                            <TouchableOpacity onPress={() => router.push("/(tabs)/activities?filter=Today")}>
-                                <Text style={{ color: accentBlue, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 6 }}>View {activities.length - 3} more actions</Text>
-                            </TouchableOpacity>
-                        )}
-                    </View>
-                ) : (
-                    <View style={[styles.emptyAgendaCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                        <Text style={{ color: mutedText, fontSize: 12, fontWeight: '600' }}>Inbox Zero! No pending actions for today.</Text>
-                    </View>
-                )}
-            </View>
-
-            {/* AI Alert Hub Section */}
-            {dashboardData?.aiAlertHub && (
-                <View style={styles.alertHubContainer}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
-                        {dashboardData.aiAlertHub?.followupFailure && dashboardData.aiAlertHub.followupFailure.length > 0 && dashboardData.aiAlertHub.followupFailure.map((alert: any) => (
-                            <TouchableOpacity
-                                key={alert.id}
-                                style={[
-                                    styles.alertCard,
-                                    {
-                                        width: appWidth - 44,
-                                        borderColor: isDark ? 'rgba(248, 113, 113, 0.4)' : '#FCA5A5',
-                                        borderLeftColor: '#EF4444',
-                                        backgroundColor: isDark ? 'rgba(239, 68, 68, 0.10)' : '#FEF2F2',
-                                    },
-                                ]}
-                                onPress={() => router.push({ pathname: "/(tabs)/leads", params: { filter: 'NFA' } })}
-                                activeOpacity={0.75}
-                            >
-                                <View style={[styles.alertIcon, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.22)' : '#FEE2E2' }]}>
-                                    <Ionicons name="warning" size={18} color="#EF4444" />
-                                </View>
-                                <View style={{ flex: 1, paddingRight: 4 }}>
-                                    <Text style={[styles.alertTitle, { color: primaryText }]} numberOfLines={1}>{alert.title}</Text>
-                                    <Text style={[styles.alertMsg, { color: secondaryText }]} numberOfLines={3}>{alert.message}</Text>
-                                </View>
-                                <Ionicons name="chevron-forward" size={14} color={mutedText} />
-                            </TouchableOpacity>
-                        ))}
-                        {dashboardData.aiAlertHub?.hotLeads && dashboardData.aiAlertHub.hotLeads.length > 0 && dashboardData.aiAlertHub.hotLeads.map((alert: any) => (
-                            <TouchableOpacity
-                                key={alert.id}
-                                style={[
-                                    styles.alertCard,
-                                    {
-                                        width: appWidth - 44,
-                                        borderColor: isDark ? 'rgba(251, 191, 36, 0.4)' : '#FCD34D',
-                                        borderLeftColor: '#F59E0B',
-                                        backgroundColor: isDark ? 'rgba(245, 158, 11, 0.10)' : '#FFFBEB',
-                                    },
-                                ]}
-                                onPress={() => router.push({ pathname: "/(tabs)/leads", params: { filter: 'hot' } })}
-                                activeOpacity={0.75}
-                            >
-                                <View style={[styles.alertIcon, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.22)' : '#FEF3C7' }]}>
-                                    <Ionicons name="flame" size={18} color="#F59E0B" />
-                                </View>
-                                <View style={{ flex: 1, paddingRight: 4 }}>
-                                    <Text style={[styles.alertTitle, { color: primaryText }]} numberOfLines={1}>{alert.title}</Text>
-                                    <Text style={[styles.alertMsg, { color: secondaryText }]} numberOfLines={3}>{alert.message}</Text>
-                                </View>
-                                <Ionicons name="chevron-forward" size={14} color={mutedText} />
-                            </TouchableOpacity>
-                        ))}
-                    </ScrollView>
-                </View>
-            )}
-
-            {/* Activity Type Breakdown */}
-            {dashboardData?.activityTypeBreakdown && dashboardData.activityTypeBreakdown.length > 0 && (
-                <View style={styles.sectionContainer}>
-                    <Text style={[styles.sectionHeader, { color: mutedText }]}>Weekly Activity Mix</Text>
-                    <ActivityTypeGrid data={dashboardData.activityTypeBreakdown} theme={theme} isDarkMode={isDarkMode} />
-                </View>
-            )}
-
-            {/* Lead Source Breakdown */}
-            {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
-                <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                    <Text style={[styles.sectionHeader, { color: mutedText }]}>Top Lead Sources</Text>
-                    <LeadSourceList data={dashboardData.leadSourceStats} theme={theme} isDarkMode={isDarkMode} />
-                </View>
-            )}
-
-            {/* 4. Lead Pipeline Section */}
-            <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                <View style={styles.pipeHeaderRow}>
-                    <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Lead Pipeline</Text>
-                    <View style={[styles.pipeBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
-                        <Text style={[styles.pipeBadgeText, { color: primaryText }]}>{stats.leads || 0}</Text>
-                    </View>
-                </View>
-                <View style={styles.segmentedPipeline}>
-                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
-                        const item = matchPipelineItem(dashboardData?.leads, cat, (l) => l.status) || { count: 0 };
-                        const colors = ["#2563EB", "#3B82F6", "#60A5FA", "#8B5CF6", "#10B981"];
-                        return (
-                            <View key={idx} style={{ flex: Math.max(item.count, 0.5), minWidth: 20 }}>
-                                <View style={styles.segHeader}>
-                                    <Text style={[styles.segCount, { color: primaryText }]}>{item.count}</Text>
-                                    <Text style={[styles.segLabel, { color: mutedText }]} numberOfLines={1}>{cat === 'WON' ? 'W' : cat[0]}</Text>
-                                </View>
-                                <View style={[styles.segBar, { backgroundColor: colors[idx % colors.length] }]} />
-                            </View>
-                        );
-                    })}
-                </View>
-                <View style={styles.segLabelsRow}>
-                    {['Inc.', 'Pros.', 'Opp.', 'Neg.', 'Won'].map((s, i) => (
-                        <Text key={i} style={[styles.segLabelMuted, { color: mutedText }]}>{s}</Text>
-                    ))}
-                </View>
-            </View>
-
-            {/* 5. Deal Pipeline Section (Arrow Redesign) */}
-            <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                <View style={styles.pipeHeaderRow}>
-                    <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Deal Pipeline</Text>
-                    <TouchableOpacity onPress={() => router.push("/(tabs)/deals")}>
-                        <Text style={[styles.pipeTotal, { color: accentBlue, fontWeight: '800' }]}>View All</Text>
+        return (
+            <View>
+                {/* ONE-TAP SAAS QUICK ACTION BAR */}
+                <View style={styles.quickActionsRow}>
+                    <TouchableOpacity
+                        style={[styles.primaryQuickAction, { backgroundColor: accents.primary }]}
+                        onPress={() => router.push("/(modals)/add-lead" as any)}
+                    >
+                        <Ionicons name="person-add" size={17} color="#fff" />
+                        <Text style={styles.primaryQuickActionText}>New Lead</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        style={[styles.secondaryQuickAction, { backgroundColor: cardBg, borderColor: cardBorder }]}
+                        onPress={() => router.push("/(tabs)/activities?filter=Today")}
+                    >
+                        <Ionicons name="call" size={17} color={accentBlue} />
+                        <Text style={[styles.secondaryQuickActionText, { color: primaryText }]}>Log Call</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        style={[styles.secondaryQuickAction, { backgroundColor: cardBg, borderColor: cardBorder }]}
+                        onPress={() => router.push("/(tabs)/activities?filter=Today")}
+                    >
+                        <Ionicons name="calendar" size={17} color={accentBlue} />
+                        <Text style={[styles.secondaryQuickActionText, { color: primaryText }]}>Schedule</Text>
                     </TouchableOpacity>
                 </View>
 
-                <View style={styles.dashboardChevronContainer}>
-                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
-                        const item = matchPipelineItem(dashboardData?.deals, cat, (d) => d.stage) || { count: 0 };
-                        const total = dashboardData?.deals?.reduce((acc: number, d: any) => acc + d.count, 0) || 1;
-                        const colors = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
-                        return (
-                            <ChevronSegment
-                                key={idx}
-                                label={cat}
-                                count={item.count}
-                                percentage={Math.round((item.count / total) * 100)}
-                                color={colors[cat.toLowerCase()] || '#2563EB'}
-                                isFirst={idx === 0}
-                                isLast={idx === 4}
-                            />
-                        );
-                    })}
-                </View>
+                {/* CHAPTER 1: DAILY EXECUTION */}
+                <DashboardChapter
+                    eyebrow="DAILY EXECUTION"
+                    title="Today's Action Desk"
+                    subtitle="Urgent follow-ups, hot leads & agenda"
+                    icon="flash-outline"
+                    badgeText={dueTodayCount > 0 ? `${dueTodayCount} Due` : "On Track"}
+                    palette={dashPalette}
+                >
+                    {/* Activity Monitor (Urgency Based) */}
+                    <View style={styles.monitorContainer}>
+                        <View style={styles.sectionHeaderRow}>
+                            <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Activity Monitor</Text>
+                            <View style={[styles.liveIndicator, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.16)' : '#FEF2F2' }]}>
+                                <View style={[styles.dot, { backgroundColor: '#EF4444' }]} />
+                                <Text style={[styles.liveText, { color: '#EF4444' }]}>LIVE</Text>
+                            </View>
+                        </View>
+                        <View style={styles.monitorGrid}>
+                            <PulseTile count={dashboardData?.activities?.overdue || 0} label="Overdue" color="#EF4444" filter="Overdue" router={router} />
+                            <PulseTile count={dashboardData?.activities?.today || 0} label="Today" color="#F59E0B" filter="Today" router={router} />
+                            <PulseTile count={dashboardData?.activities?.upcoming || 0} label="Upcoming" color={accentBlue} filter="Upcoming" router={router} />
+                        </View>
 
-                <View style={[styles.funnelFooterRow, { borderTopColor: cardBorder }]}>
-                    <View style={styles.funnelStatItem}>
-                        <Text style={[styles.funnelStatVal, { color: primaryText }]}>
-                            ₹{(((matchPipelineItem(dashboardData?.deals, 'WON', (d) => d.stage)?.value) || dashboardData?.performance?.achieved || 0) / 10000000).toFixed(1)}Cr
-                        </Text>
-                        <Text style={[styles.funnelStatLab, { color: mutedText }]}>Won Value</Text>
+                        {/* ACTION FOCUS: TODAY'S AGENDA */}
+                        {activities && activities.length > 0 ? (
+                            <View style={{ marginTop: 14, gap: 8 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: mutedText, marginBottom: 2, textTransform: 'uppercase', letterSpacing: 0.6 }}>Your Next Actions</Text>
+                                {activities.slice(0, 3).map((act, i) => {
+                                    const normalized = normalizeDashboardActivityDisplay(act);
+                                    return (
+                                        <TouchableOpacity
+                                            key={act._id || i}
+                                            style={[styles.nextActionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
+                                            onPress={() => {
+                                                if (act.entityId && act.entityType) {
+                                                    router.push({ pathname: `/${act.entityType.toLowerCase()}-detail` as any, params: { id: act.entityId } });
+                                                } else {
+                                                    router.push("/(tabs)/activities?filter=Today");
+                                                }
+                                            }}
+                                        >
+                                            <View style={[styles.nextActionIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF' }]}>
+                                                <Ionicons name={act.type === 'Call' ? 'call' : act.type === 'Meeting' ? 'people' : 'calendar'} size={17} color={accentBlue} />
+                                            </View>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={{ color: primaryText, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>{normalized.title}</Text>
+                                                <Text style={{ color: secondaryText, fontSize: 11, marginTop: 2 }} numberOfLines={1}>{normalized.schedule} • {normalized.target}</Text>
+                                            </View>
+                                            <Ionicons name="chevron-forward" size={16} color={mutedText} />
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                                {activities.length > 3 && (
+                                    <TouchableOpacity onPress={() => router.push("/(tabs)/activities?filter=Today")}>
+                                        <Text style={{ color: accentBlue, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 6 }}>View {activities.length - 3} more actions</Text>
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        ) : (
+                            <View style={[styles.emptyAgendaCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                <Text style={{ color: mutedText, fontSize: 12, fontWeight: '600' }}>Inbox Zero! No pending actions for today.</Text>
+                            </View>
+                        )}
                     </View>
-                    <View style={[styles.funnelStatDivider, { backgroundColor: cardBorder }]} />
-                    <View style={styles.funnelStatItem}>
-                        <Text style={[styles.funnelStatVal, { color: primaryText }]}>{dashboardData?.performance?.conversion || 0}%</Text>
-                        <Text style={[styles.funnelStatLab, { color: mutedText }]}>Win Rate</Text>
+
+                    {/* AI HOT LEADS PRIORITY (Deduplicated single surface) */}
+                    {dashboardData?.aiAlertHub?.hotLeads && dashboardData.aiAlertHub.hotLeads.length > 0 && (
+                        <View style={{ marginBottom: 16 }}>
+                            <View style={styles.sectionHeaderRow}>
+                                <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>AI Hot Leads</Text>
+                                <View style={[styles.callNowPill, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2' }]}>
+                                    <Text style={{ color: isDark ? '#F87171' : '#EF4444', fontSize: 10, fontWeight: '800' }}>CALL NOW</Text>
+                                </View>
+                            </View>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
+                                {dashboardData.aiAlertHub.hotLeads.map((lead: any, idx: number) => (
+                                    <TouchableOpacity
+                                        key={lead.id || idx}
+                                        style={[
+                                            styles.hotLeadCard,
+                                            {
+                                                backgroundColor: cardBg,
+                                                borderColor: isDark ? 'rgba(248, 113, 113, 0.32)' : '#FECACA',
+                                            },
+                                        ]}
+                                        onPress={() =>
+                                            lead?.entityId
+                                                ? router.push({ pathname: "/lead-detail", params: { id: lead.entityId } })
+                                                : router.push({ pathname: "/(tabs)/leads", params: { filter: "hot" } })
+                                        }
+                                    >
+                                        <Text style={{ color: primaryText, fontWeight: '800', fontSize: 14, marginBottom: 4 }} numberOfLines={1}>{lead.title || 'Hot Prospect'}</Text>
+                                        <Text style={{ color: secondaryText, fontSize: 12, marginBottom: 12 }} numberOfLines={2}>{lead.message}</Text>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                            <Ionicons name="call" size={14} color={isDark ? '#34D399' : '#10B981'} />
+                                            <Text style={{ color: isDark ? '#34D399' : '#10B981', fontSize: 12, fontWeight: '800' }}>Engage Immediately</Text>
+                                        </View>
+                                    </TouchableOpacity>
+                                ))}
+                            </ScrollView>
+                        </View>
+                    )}
+
+                    {/* Follow-up Failure Alerts Only */}
+                    {dashboardData?.aiAlertHub?.followupFailure && dashboardData.aiAlertHub.followupFailure.length > 0 && (
+                        <View style={styles.alertHubContainer}>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
+                                {dashboardData.aiAlertHub.followupFailure.map((alert: any) => (
+                                    <TouchableOpacity
+                                        key={alert.id}
+                                        style={[
+                                            styles.alertCard,
+                                            {
+                                                width: appWidth - 32,
+                                                borderColor: isDark ? 'rgba(248, 113, 113, 0.4)' : '#FCA5A5',
+                                                borderLeftColor: '#EF4444',
+                                                backgroundColor: isDark ? 'rgba(239, 68, 68, 0.10)' : '#FEF2F2',
+                                            },
+                                        ]}
+                                        onPress={() => router.push({ pathname: "/(tabs)/leads", params: { filter: 'NFA' } })}
+                                        activeOpacity={0.75}
+                                    >
+                                        <View style={[styles.alertIcon, { backgroundColor: isDark ? 'rgba(239, 68, 68, 0.22)' : '#FEE2E2' }]}>
+                                            <Ionicons name="warning" size={18} color="#EF4444" />
+                                        </View>
+                                        <View style={{ flex: 1, paddingRight: 4 }}>
+                                            <Text style={[styles.alertTitle, { color: primaryText }]} numberOfLines={1}>{alert.title}</Text>
+                                            <Text style={[styles.alertMsg, { color: secondaryText }]} numberOfLines={3}>{alert.message}</Text>
+                                        </View>
+                                        <Ionicons name="chevron-forward" size={14} color={mutedText} />
+                                    </TouchableOpacity>
+                                ))}
+                            </ScrollView>
+                        </View>
+                    )}
+
+                    {/* High-Value Agenda Section */}
+                    {dashboardData?.agenda && (dashboardData.agenda.tasks?.length > 0 || dashboardData.agenda.siteVisits?.length > 0) && (
+                        <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                            <Text style={[styles.sectionHeader, { color: mutedText }]}>High-Value Agenda</Text>
+                            {dashboardData.agenda.siteVisits?.map((sv: any, idx: number) => (
+                                <View key={sv._id || sv.id || `sv-${idx}`} style={[styles.agendaItem, { borderBottomColor: cardBorder }]}>
+                                    <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5' }]}>
+                                        <Ionicons name="navigate" size={16} color={isDark ? '#34D399' : "#10B981"} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.agendaTitle, { color: primaryText }]}>{sv.target}</Text>
+                                        <Text style={[styles.agendaSub, { color: secondaryText }]}>{sv.client} • {sv.time}</Text>
+                                    </View>
+                                    <View style={[styles.activeTag, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#10B981' }]}>
+                                        <Text style={[styles.activeTagText, { color: isDark ? '#34D399' : '#fff' }]}>VISIT</Text>
+                                    </View>
+                                </View>
+                            ))}
+                            {dashboardData.agenda.tasks?.map((t: any, idx: number) => (
+                                <View key={t._id || t.id || `task-${idx}`} style={[styles.agendaItem, { borderBottomColor: cardBorder }]}>
+                                    <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : '#EFF6FF' }]}>
+                                        <Ionicons name="call" size={16} color={accentBlue} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.agendaTitle, { color: primaryText }]}>{t.title}</Text>
+                                        <Text style={[styles.agendaSub, { color: secondaryText }]}>{t.target} • {t.time}</Text>
+                                    </View>
+                                    <View style={[styles.statusTag, { backgroundColor: t.status === 'overdue' ? (isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2') : subBoxBg }]}>
+                                        <Text style={[styles.statusTagText, { color: t.status === 'overdue' ? (isDark ? '#F87171' : '#EF4444') : mutedText }]}>{(t.status || 'PENDING').toUpperCase()}</Text>
+                                    </View>
+                                </View>
+                            ))}
+                        </View>
+                    )}
+
+                    {/* Activity Type Breakdown */}
+                    {dashboardData?.activityTypeBreakdown && dashboardData.activityTypeBreakdown.length > 0 && (
+                        <View style={styles.sectionContainer}>
+                            <Text style={[styles.sectionHeader, { color: mutedText }]}>Weekly Activity Mix</Text>
+                            <ActivityTypeGrid data={dashboardData.activityTypeBreakdown} theme={theme} isDarkMode={isDarkMode} />
+                        </View>
+                    )}
+                </DashboardChapter>
+
+                {/* CHAPTER 2: REVENUE & FUNNELS */}
+                <DashboardChapter
+                    eyebrow="REVENUE ENGINE"
+                    title="Pipelines & Conversion"
+                    subtitle="Lead funnel, deal velocity & top sources"
+                    icon="git-network-outline"
+                    badgeText={`${dealTotal} Deals`}
+                    palette={dashPalette}
+                >
+                    {/* Lead Pipeline Section */}
+                    <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                        <View style={styles.pipeHeaderRow}>
+                            <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Lead Pipeline</Text>
+                            <View style={[styles.pipeBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
+                                <Text style={[styles.pipeBadgeText, { color: primaryText }]}>{stats.leads || 0}</Text>
+                            </View>
+                        </View>
+                        <View style={styles.segmentedPipeline}>
+                            {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
+                                const item = matchPipelineItem(dashboardData?.leads, cat, (l) => l.status) || { count: 0 };
+                                const colors = ["#2563EB", "#3B82F6", "#60A5FA", "#8B5CF6", "#10B981"];
+                                return (
+                                    <View key={idx} style={{ flex: Math.max(item.count, 0.5), minWidth: 20 }}>
+                                        <View style={styles.segHeader}>
+                                            <Text style={[styles.segCount, { color: primaryText }]}>{item.count}</Text>
+                                            <Text style={[styles.segLabel, { color: mutedText }]} numberOfLines={1}>{cat === 'WON' ? 'W' : cat[0]}</Text>
+                                        </View>
+                                        <View style={[styles.segBar, { backgroundColor: colors[idx % colors.length] }]} />
+                                    </View>
+                                );
+                            })}
+                        </View>
+                        <View style={styles.segLabelsRow}>
+                            {['Inc.', 'Pros.', 'Opp.', 'Neg.', 'Won'].map((s, i) => (
+                                <Text key={i} style={[styles.segLabelMuted, { color: mutedText }]}>{s}</Text>
+                            ))}
+                        </View>
                     </View>
-                </View>
+
+                    {/* Deal Pipeline Section (Arrow Redesign) */}
+                    <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                        <View style={styles.pipeHeaderRow}>
+                            <Text style={[styles.sectionHeader, { color: mutedText, marginBottom: 0 }]}>Deal Pipeline</Text>
+                            <TouchableOpacity onPress={() => router.push("/(tabs)/deals")}>
+                                <Text style={[styles.pipeTotal, { color: accentBlue, fontWeight: '800' }]}>View All</Text>
+                            </TouchableOpacity>
+                        </View>
+
+                        <View style={styles.dashboardChevronContainer}>
+                            {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
+                                const item = matchPipelineItem(dashboardData?.deals, cat, (d) => d.stage) || { count: 0 };
+                                const total = dashboardData?.deals?.reduce((acc: number, d: any) => acc + d.count, 0) || 1;
+                                const colors = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
+                                return (
+                                    <ChevronSegment
+                                        key={idx}
+                                        label={cat}
+                                        count={item.count}
+                                        percentage={Math.round((item.count / total) * 100)}
+                                        color={colors[cat.toLowerCase()] || '#2563EB'}
+                                        isFirst={idx === 0}
+                                        isLast={idx === 4}
+                                    />
+                                );
+                            })}
+                        </View>
+
+                        <View style={[styles.funnelFooterRow, { borderTopColor: cardBorder }]}>
+                            <View style={styles.funnelStatItem}>
+                                <Text style={[styles.funnelStatVal, { color: primaryText }]}>
+                                    ₹{(((matchPipelineItem(dashboardData?.deals, 'WON', (d) => d.stage)?.value) || dashboardData?.performance?.achieved || 0) / 10000000).toFixed(1)}Cr
+                                </Text>
+                                <Text style={[styles.funnelStatLab, { color: mutedText }]}>Won Value</Text>
+                            </View>
+                            <View style={[styles.funnelStatDivider, { backgroundColor: cardBorder }]} />
+                            <View style={styles.funnelStatItem}>
+                                <Text style={[styles.funnelStatVal, { color: primaryText }]}>{dashboardData?.performance?.conversion || 0}%</Text>
+                                <Text style={[styles.funnelStatLab, { color: mutedText }]}>Win Rate</Text>
+                            </View>
+                        </View>
+                    </View>
+
+                    {/* Web-CRM Parity: Acquisition & Revenue Telemetry */}
+                    <AcquisitionRevenuePanel
+                        dashboardData={dashboardData}
+                        palette={dashPalette}
+                        onOpenDeals={() => router.push("/(tabs)/deals")}
+                    />
+
+                    {/* Lead Source Breakdown */}
+                    {dashboardData?.leadSourceStats && dashboardData.leadSourceStats.length > 0 && (
+                        <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                            <Text style={[styles.sectionHeader, { color: mutedText }]}>Top Lead Sources</Text>
+                            <LeadSourceList data={dashboardData.leadSourceStats} theme={theme} isDarkMode={isDarkMode} />
+                        </View>
+                    )}
+                </DashboardChapter>
+
+                {/* CHAPTER 3: RISK, MARKET & AI INTELLIGENCE */}
+                <DashboardChapter
+                    eyebrow="INTELLIGENCE SUITE"
+                    title="Risk, Market & AI Insights"
+                    subtitle="SLA health, ROI benchmarks & micro-markets"
+                    icon="sparkles-outline"
+                    badgeText={nfaAlertCount > 0 ? `${nfaAlertCount} NFA` : "Healthy"}
+                    palette={dashPalette}
+                >
+                    <IntelligencePulse
+                        revived={dashboardData?.reengagedCount || 0}
+                        nfa={dashboardData?.nfaCount || 0}
+                        onNfaPress={() => {
+                            Alert.alert("No Future Actions", `There are ${dashboardData?.nfaCount || 0} leads requiring attention. View them now?`, [
+                                { text: "Later", style: "cancel" },
+                                { text: "View Leads", onPress: () => router.push({ pathname: "/(tabs)/leads", params: { filter: 'NFA' } }) }
+                            ]);
+                        }}
+                    />
+
+                    <SLAComplianceCard
+                        nfaCount={dashboardData?.nfaCount || 0}
+                        overdueCount={dashboardData?.activities?.overdue || 0}
+                        palette={dashPalette}
+                        onPressUntouched={() => router.push({ pathname: "/(tabs)/leads", params: { filter: "NFA" } })}
+                        onPressOverdue={() => router.push({ pathname: "/(tabs)/activities", params: { filter: "Overdue" } })}
+                    />
+
+                    <AIIntelligenceROICard
+                        stats={aiIntelligence}
+                        palette={dashPalette}
+                    />
+
+                    <MarketPulseAndPriceCard
+                        pulse={marketPulse}
+                        priceTrendDeals={dashboardData?.priceTrendDeals}
+                        palette={dashPalette}
+                    />
+                </DashboardChapter>
+
+                {/* CHAPTER 4: TEAM LEADERBOARD */}
+                {leaderboard.length > 0 && (
+                    <DashboardChapter
+                        eyebrow="TEAM PERFORMANCE"
+                        title="Leaderboard & Output"
+                        subtitle="Live 7-day execution rankings"
+                        icon="trophy-outline"
+                        badgeText={`Top ${Math.min(leaderboard.length, 5)}`}
+                        palette={dashPalette}
+                    >
+                        <TeamLeaderboardCard
+                            entries={leaderboard}
+                            palette={dashPalette}
+                        />
+                    </DashboardChapter>
+                )}
             </View>
-
-            {/* High-Value Agenda Section */}
-            {dashboardData?.agenda && (dashboardData.agenda.tasks?.length > 0 || dashboardData.agenda.siteVisits?.length > 0) && (
-                <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                    <Text style={[styles.sectionHeader, { color: mutedText }]}>High-Value Agenda</Text>
-                    {dashboardData.agenda.siteVisits?.map((sv: any, idx: number) => (
-                        <View key={sv._id || sv.id || `sv-${idx}`} style={[styles.agendaItem, { borderBottomColor: cardBorder }]}>
-                            <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5' }]}>
-                                <Ionicons name="navigate" size={16} color={isDark ? '#34D399' : "#10B981"} />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.agendaTitle, { color: primaryText }]}>{sv.target}</Text>
-                                <Text style={[styles.agendaSub, { color: secondaryText }]}>{sv.client} • {sv.time}</Text>
-                            </View>
-                            <View style={[styles.activeTag, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#10B981' }]}>
-                                <Text style={[styles.activeTagText, { color: isDark ? '#34D399' : '#fff' }]}>VISIT</Text>
-                            </View>
-                        </View>
-                    ))}
-                    {dashboardData.agenda.tasks?.map((t: any, idx: number) => (
-                        <View key={t._id || t.id || `task-${idx}`} style={[styles.agendaItem, { borderBottomColor: cardBorder }]}>
-                            <View style={[styles.agendaIcon, { backgroundColor: isDark ? 'rgba(59, 130, 246, 0.16)' : '#EFF6FF' }]}>
-                                <Ionicons name="call" size={16} color={accentBlue} />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.agendaTitle, { color: primaryText }]}>{t.title}</Text>
-                                <Text style={[styles.agendaSub, { color: secondaryText }]}>{t.target} • {t.time}</Text>
-                            </View>
-                            <View style={[styles.statusTag, { backgroundColor: t.status === 'overdue' ? (isDark ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2') : subBoxBg }]}>
-                                <Text style={[styles.statusTagText, { color: t.status === 'overdue' ? (isDark ? '#F87171' : '#EF4444') : mutedText }]}>{(t.status || 'PENDING').toUpperCase()}</Text>
-                            </View>
-                        </View>
-                    ))}
-                </View>
-            )}
-
-            {/* Web-CRM Parity: Live SLA Compliance */}
-            <SLAComplianceCard
-                nfaCount={dashboardData?.nfaCount || 0}
-                overdueCount={dashboardData?.activities?.overdue || 0}
-                palette={dashPalette}
-                onPressUntouched={() => router.push({ pathname: "/(tabs)/leads", params: { filter: "NFA" } })}
-                onPressOverdue={() => router.push({ pathname: "/(tabs)/activities", params: { filter: "Overdue" } })}
-            />
-
-            {/* Web-CRM Parity: Acquisition & Revenue Telemetry */}
-            <AcquisitionRevenuePanel
-                dashboardData={dashboardData}
-                palette={dashPalette}
-                onOpenDeals={() => router.push("/(tabs)/deals")}
-            />
-
-            {/* Web-CRM Parity: Market Pulse & Price Index */}
-            <MarketPulseAndPriceCard
-                pulse={marketPulse}
-                priceTrendDeals={dashboardData?.priceTrendDeals}
-                palette={dashPalette}
-            />
-
-            {/* Web-CRM Parity: AI Intelligence & Portfolio ROI */}
-            <AIIntelligenceROICard
-                stats={aiIntelligence}
-                palette={dashPalette}
-            />
-
-            {/* Phase 3 Real Telemetry: Live Team Leaderboard */}
-            <TeamLeaderboardCard
-                entries={leaderboard}
-                palette={dashPalette}
-            />
-        </View>
-    );
+        );
+    };
 
     const renderInventoryDashboard = () => {
         const total = stats.inventory || 0;
@@ -1112,7 +1133,14 @@ export default function MissionControlScreen() {
         const barTrackBg = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
 
         return (
-            <View>
+            <DashboardChapter
+                eyebrow="INVENTORY SUITE"
+                title="Projects & Unit Stock"
+                subtitle="Availability, blocked units & launch health"
+                icon="cube-outline"
+                badgeText={`${total} Units`}
+                palette={dashPalette}
+            >
                 {/* 6. Project Overview Widget */}
                 <View style={[styles.pipelineContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                     <Text style={[styles.sectionHeader, { color: mutedText }]}>Project Overview</Text>
@@ -1175,7 +1203,7 @@ export default function MissionControlScreen() {
                     <Ionicons name="business" size={22} color="#fff" />
                     <Text style={styles.actionBtnText}>Add New Project</Text>
                 </TouchableOpacity>
-            </View>
+            </DashboardChapter>
         );
     };
 
@@ -1347,7 +1375,14 @@ export default function MissionControlScreen() {
         const collectedLakhs = Math.round((bookingStats?.totalPaidValue ?? dashboardData?.performance?.achieved ?? 0) / 100000);
 
         return (
-            <View>
+            <DashboardChapter
+                eyebrow="POST-SALES SUITE"
+                title="Bookings & Collections"
+                subtitle="Booking stages, collected funds & financials"
+                icon="receipt-outline"
+                badgeText={`${totalBookingsVal} Active`}
+                palette={dashPalette}
+            >
                 <View style={styles.grid}>
                     <KPIItem label="Active Bookings" value={totalBookingsVal} icon="document-text" color="#10B981" delay={0} />
                     <KPIItem label="Collected (L)" value={collectedLakhs} icon="wallet" color="#8B5CF6" delay={100} />
@@ -1384,7 +1419,7 @@ export default function MissionControlScreen() {
                     <Ionicons name="receipt" size={22} color="#fff" />
                     <Text style={styles.actionBtnText}>Manage Financials</Text>
                 </TouchableOpacity>
-            </View>
+            </DashboardChapter>
         );
     };
 
@@ -1646,34 +1681,44 @@ export default function MissionControlScreen() {
                             </>
                         )}
 
-                        {/* 8. Smart Insight Card */}
-                        <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} isDarkMode={isDarkMode} />
+                        {/* CHAPTER: SYSTEM TELEMETRY & AUDIT LOG */}
+                        <DashboardChapter
+                            eyebrow="SYSTEM TELEMETRY"
+                            title="Smart Insights & Activity Feed"
+                            subtitle="AI next-best actions & real-time event timeline"
+                            icon="pulse-outline"
+                            badgeText={`${activities.length || dashboardData?.recentActivityFeed?.length || 0} Events`}
+                            palette={dashPalette}
+                        >
+                            {/* 8. Smart Insight Card */}
+                            <AIRecommendationsList suggestions={dashboardData?.autoSuggestions} theme={theme} isDarkMode={isDarkMode} />
 
-                        {/* 9. Command Log (Timeline View - Activities RBAC) */}
-                        {(canView('activities') || canView('leads')) && (
-                            <View style={[styles.activityBox, { backgroundColor: cardBg, borderColor: cardBorder }]}>
-                                <Text style={[styles.sectionTitle, { color: mutedText }]}>Command Log (Recent Events)</Text>
-                                {dashboardData?.recentActivityFeed?.length ? (
-                                    <View style={styles.timelineContainer}>
-                                        <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
-                                        {dashboardData.recentActivityFeed.slice(0, 6).map((act, idx) => {
-                                            const aColor: any = { Call: '#10B981', WhatsApp: '#25D366', Meeting: '#2563EB', Note: '#F59E0B', Email: '#3B82F6', Site_Visit: '#8B5CF6' };
-                                            const itemConfig = { color: aColor[act.type] || accentBlue };
-                                            return <CommandLogItem key={idx} act={act} idx={idx} config={itemConfig} router={router} />;
-                                        })}
-                                    </View>
-                                ) : activities.length > 0 ? (
-                                    <View style={styles.timelineContainer}>
-                                        <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
-                                        {activities.map((act, idx) => (
-                                            <CommandLogItem key={act._id || idx} act={act} idx={idx} config={config} router={router} />
-                                        ))}
-                                    </View>
-                                ) : (
-                                    <Text style={[styles.emptyText, { color: mutedText }]}>Standing by... No logs reported.</Text>
-                                )}
-                            </View>
-                        )}
+                            {/* 9. Command Log (Timeline View - Activities RBAC) */}
+                            {(canView('activities') || canView('leads')) && (
+                                <View style={[styles.activityBox, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                    <Text style={[styles.sectionTitle, { color: mutedText }]}>Command Log (Recent Events)</Text>
+                                    {dashboardData?.recentActivityFeed?.length ? (
+                                        <View style={styles.timelineContainer}>
+                                            <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
+                                            {dashboardData.recentActivityFeed.slice(0, 6).map((act, idx) => {
+                                                const aColor: any = { Call: '#10B981', WhatsApp: '#25D366', Meeting: '#2563EB', Note: '#F59E0B', Email: '#3B82F6', Site_Visit: '#8B5CF6' };
+                                                const itemConfig = { color: aColor[act.type] || accentBlue };
+                                                return <CommandLogItem key={idx} act={act} idx={idx} config={itemConfig} router={router} />;
+                                            })}
+                                        </View>
+                                    ) : activities.length > 0 ? (
+                                        <View style={styles.timelineContainer}>
+                                            <View style={[styles.timelineLine, { backgroundColor: cardBorder }]} />
+                                            {activities.map((act, idx) => (
+                                                <CommandLogItem key={act._id || idx} act={act} idx={idx} config={config} router={router} />
+                                            ))}
+                                        </View>
+                                    ) : (
+                                        <Text style={[styles.emptyText, { color: mutedText }]}>Standing by... No logs reported.</Text>
+                                    )}
+                                </View>
+                            )}
+                        </DashboardChapter>
 
                         {/* System Message */}
                         <View style={[styles.systemNote, { backgroundColor: cardBg, borderColor: cardBorder }]}>
@@ -1937,8 +1982,8 @@ const styles = StyleSheet.create({
     },
     perfInfo: { flex: 1 },
     perfTitle: { fontSize: 12, fontWeight: "800", textTransform: 'uppercase', letterSpacing: 0.6 },
-    kpiContainer: { marginTop: 10, marginBottom: 6 },
-    kpiScroll: { paddingHorizontal: 10, gap: 10 },
+    kpiContainer: { marginTop: 12, marginBottom: 6 },
+    kpiScroll: { paddingHorizontal: 16, gap: 10 },
     kpiItem: {
         paddingHorizontal: 12,
         paddingVertical: 11,
@@ -1954,7 +1999,7 @@ const styles = StyleSheet.create({
     kpiItemValue: { fontSize: 16, fontWeight: "800" },
     kpiItemLabel: { fontSize: 10, fontWeight: "700" },
 
-    content: { paddingHorizontal: 10, paddingTop: 8 },
+    content: { paddingHorizontal: 16, paddingTop: 10 },
     grid: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 16 },
 
     quickActionsRow: { flexDirection: 'row', gap: 10, marginBottom: 20, marginTop: 4 },

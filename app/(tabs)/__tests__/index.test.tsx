@@ -270,12 +270,18 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('12%')).toBeTruthy();
     expect(getAllByText('50%').length).toBeGreaterThanOrEqual(1);
 
-    // Quick Actions & AI Hot Leads
+    // Quick Actions & AI Hot Leads (deduplicated single surface)
     expect(getByText('New Lead')).toBeTruthy();
     expect(getByText('Log Call')).toBeTruthy();
     expect(getByText('Schedule')).toBeTruthy();
+    expect(getByText("Today's Action Desk")).toBeTruthy();
     expect(getByText('AI Hot Leads')).toBeTruthy();
-    expect(getAllByText('Karan Bedi').length).toBeGreaterThanOrEqual(2);
+    expect(getAllByText('Karan Bedi').length).toBeGreaterThanOrEqual(1);
+
+    // SaaS Chapter Headings & Collapsible Behavior
+    expect(getByText('Pipelines & Conversion')).toBeTruthy();
+    expect(getByText('Risk, Market & AI Insights')).toBeTruthy();
+    expect(getByText('Smart Insights & Activity Feed')).toBeTruthy();
 
     // Activity Monitor & Agenda
     expect(getByText('Activity Monitor')).toBeTruthy();
@@ -297,6 +303,12 @@ describe('MissionControlScreen (Dashboard)', () => {
 
     // Quick action + Hero actions work (simulation flask button removed)
     expect(queryByLabelText('Simulate incoming call')).toBeNull();
+
+    // Verify collapsible SaaS chapter toggles cleanly
+    fireEvent.press(getByLabelText("Collapse Pipelines & Conversion"));
+    expect(getByLabelText("Expand Pipelines & Conversion")).toBeTruthy();
+    fireEvent.press(getByLabelText("Expand Pipelines & Conversion"));
+    expect(getByLabelText("Collapse Pipelines & Conversion")).toBeTruthy();
 
     fireEvent.press(getByLabelText('Search CRM'));
     expect(mockPush).toHaveBeenCalledWith('/search');
