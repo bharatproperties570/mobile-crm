@@ -7,6 +7,11 @@ jest.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
 
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
+  useLocalSearchParams: () => ({}),
+}));
+
 jest.mock('react-native-safe-area-context', () => {
   const ReactLib = require('react');
   const { View } = require('react-native');

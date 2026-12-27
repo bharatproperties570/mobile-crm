@@ -13,6 +13,7 @@ import { shareContent } from "@/utils/share";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import { printBookingDocument } from "@/utils/bookingPrint";
 
 function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void }) {
     const { theme } = useTheme();
@@ -306,16 +307,9 @@ export default function AccountsScreen() {
                                             await Linking.openURL(String(item.receiptUrl));
                                             return;
                                         }
-                                        try {
-                                            const res = await api.get(`/bookings/${item.bookingId}/document?type=${encodeURIComponent("Token Receipt")}`);
-                                            const docUrl = res.data?.url || res.data?.data?.url;
-                                            if (docUrl) {
-                                                await Linking.openURL(docUrl);
-                                            } else {
-                                                router.push({ pathname: "/(tabs)/bookings", params: { bookingId: item.bookingId } });
-                                            }
-                                        } catch {
-                                            router.push({ pathname: "/(tabs)/bookings", params: { bookingId: item.bookingId } });
+                                        const printed = await printBookingDocument(String(item.bookingId), "Token Receipt");
+                                        if (!printed) {
+                                            router.push({ pathname: "/booking-detail", params: { id: String(item.bookingId) } });
                                         }
                                     }}
                                 />

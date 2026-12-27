@@ -43,12 +43,12 @@ export default function RentalHandoverScreen() {
             cleanlinessCondition: 'Good',
         }))
     );
-    const [elecReading, setElecReading] = useState('0');
-    const [waterReading, setWaterReading] = useState('0');
-    const [mainKeys, setMainKeys] = useState('2');
-    const [roomKeys, setRoomKeys] = useState('2');
-    const [accessCards, setAccessCards] = useState('1');
-    const [furnitureNotes, setFurnitureNotes] = useState('AC Split x2, Geyser x2, Ceiling Fan x4');
+    const [elecReading, setElecReading] = useState('');
+    const [waterReading, setWaterReading] = useState('');
+    const [mainKeys, setMainKeys] = useState('');
+    const [roomKeys, setRoomKeys] = useState('');
+    const [accessCards, setAccessCards] = useState('');
+    const [furnitureNotes, setFurnitureNotes] = useState('');
     const [photos, setPhotos] = useState<Array<{ roomOrCategory: string; url: string; caption?: string }>>([]);
 
     const loadData = useCallback(async () => {
@@ -88,6 +88,58 @@ export default function RentalHandoverScreen() {
 
     const activeHandover = handovers.find((h) => h._id === selectedHandoverId) ||
         handovers.find((h) => String(h.tenancyId?._id || h.tenancyId) === selectedTenancyId);
+
+    // Hydrate checklist, utility meters, keys & furniture from saved handover baseline (never hardcode synthetic readings/conditions)
+    useEffect(() => {
+        if (!activeHandover) {
+            setElecReading('');
+            setWaterReading('');
+            setMainKeys('');
+            setRoomKeys('');
+            setAccessCards('');
+            setFurnitureNotes('');
+            return;
+        }
+        const sourcePhase = phase === 'moveOut' && activeHandover.moveOut?.recordedAt
+            ? activeHandover.moveOut
+            : activeHandover.moveIn;
+        if (Array.isArray(sourcePhase?.roomChecklist) && sourcePhase.roomChecklist.length > 0) {
+            setRooms(sourcePhase.roomChecklist.map((r: any) => ({
+                roomName: r.roomName,
+                wallsCondition: r.wallsCondition || 'Good',
+                flooringCondition: r.flooringCondition || 'Good',
+                electricalCondition: r.electricalCondition || 'Good',
+                plumbingCondition: r.plumbingCondition || 'Good',
+                fixturesCondition: r.fixturesCondition || 'Good',
+                cleanlinessCondition: r.cleanlinessCondition || 'Good',
+            })));
+        } else {
+            setRooms(DEFAULT_ROOMS.map((roomName) => ({
+                roomName,
+                wallsCondition: 'Good',
+                flooringCondition: 'Good',
+                electricalCondition: 'Good',
+                plumbingCondition: 'Good',
+                fixturesCondition: 'Good',
+                cleanlinessCondition: 'Good',
+            })));
+        }
+        const meters = sourcePhase?.meterReadings || activeHandover.moveIn?.meterReadings;
+        setElecReading(meters?.electricityReadingKwh !== undefined && meters?.electricityReadingKwh !== null ? String(meters.electricityReadingKwh) : '');
+        setWaterReading(meters?.waterReadingKl !== undefined && meters?.waterReadingKl !== null ? String(meters.waterReadingKl) : '');
+
+        const keys = phase === 'moveOut'
+            ? (activeHandover.moveOut?.keysReturned || activeHandover.moveIn?.keysAndAccess)
+            : activeHandover.moveIn?.keysAndAccess;
+        setMainKeys(keys?.mainDoorKeysCount !== undefined && keys?.mainDoorKeysCount !== null ? String(keys.mainDoorKeysCount) : '');
+        setRoomKeys(keys?.roomKeysCount !== undefined && keys?.roomKeysCount !== null ? String(keys.roomKeysCount) : '');
+        setAccessCards(keys?.accessCardsCount !== undefined && keys?.accessCardsCount !== null ? String(keys.accessCardsCount) : '');
+
+        const furnList = Array.isArray(sourcePhase?.furnitureApplianceInventory)
+            ? sourcePhase.furnitureApplianceInventory
+            : (Array.isArray(activeHandover.moveIn?.furnitureApplianceInventory) ? activeHandover.moveIn.furnitureApplianceInventory : []);
+        setFurnitureNotes(furnList.map((f: any) => f.itemName).filter(Boolean).join(', '));
+    }, [activeHandover?._id, phase]);
 
     const cycleRoomCondition = (idx: number) => {
         setRooms((prev) =>
@@ -165,6 +217,13 @@ export default function RentalHandoverScreen() {
         }
     };
 
+    const baselineFurnitureByName = new Map<string, string>(
+        (Array.isArray(activeHandover?.moveIn?.furnitureApplianceInventory)
+            ? activeHandover.moveIn.furnitureApplianceInventory
+            : []
+        ).map((f: any) => [String(f.itemName || '').trim().toLowerCase(), f.condition || 'Good'])
+    );
+
     const parsedFurniture = furnitureNotes
         .split(',')
         .map((s) => s.trim())
@@ -173,7 +232,7 @@ export default function RentalHandoverScreen() {
             itemName,
             category: 'Appliance',
             quantity: 1,
-            condition: phase === 'moveOut' ? 'Fair' : 'Good',
+            condition: baselineFurnitureByName.get(itemName.toLowerCase()) || 'Good',
         }));
 
     const handleSubmit = async () => {

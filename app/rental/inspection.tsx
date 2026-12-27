@@ -15,6 +15,7 @@ import {
     getInspections,
     uploadRentalInspectionDocument,
 } from '@/services/rentalField.service';
+import { getDownloadUrl } from '@/services/documents.service';
 
 const CHECKLIST_VALUES = ['OK', 'Needs Repair', 'Missing', 'Not Applicable'] as const;
 
@@ -69,6 +70,81 @@ export default function RentalInspectionScreen() {
     }, [loadInspections]);
 
     const activeInsp = inspections.find((x) => x._id === selectedId) || inspections[0] || null;
+
+    // Reset & hydrate inspection checklist, assessment, GPS, and resolve document:<id> photos whenever active unit switches
+    useEffect(() => {
+        let cancelled = false;
+        const defaultSections = {
+            structural: { walls: 'OK', floors: 'OK', ceiling: 'OK', doors: 'OK', windows: 'OK' },
+            electrical: { wiring: 'OK', switches: 'OK', fans: 'OK', lights: 'OK', ac: 'OK', geyser: 'OK' },
+            plumbing: { taps: 'OK', flush: 'OK', drains: 'OK', geyser: 'OK' },
+            fixtures: { kitchen: 'OK', bathroom: 'OK', wardrobes: 'OK' },
+            safety: { mainDoorLock: 'OK', windowGrills: 'OK', fireExit: 'Not Applicable' },
+        };
+        if (!activeInsp) {
+            setSections(defaultSections);
+            setOverallRating(4);
+            setReadyToList(true);
+            setRepairsRequired(false);
+            setRepairDetails('');
+            setEstimatedRepairCost('');
+            setRecommendedRent('');
+            setRemarks('');
+            setGpsCoords(null);
+            setPhotos([]);
+            return;
+        }
+
+        setSections({
+            structural: { ...defaultSections.structural, ...(activeInsp.structural || {}) },
+            electrical: { ...defaultSections.electrical, ...(activeInsp.electrical || {}) },
+            plumbing: { ...defaultSections.plumbing, ...(activeInsp.plumbing || {}) },
+            fixtures: { ...defaultSections.fixtures, ...(activeInsp.fixtures || {}) },
+            safety: { ...defaultSections.safety, ...(activeInsp.safety || {}) },
+        });
+        setOverallRating(typeof activeInsp.overallRating === 'number' ? activeInsp.overallRating : 4);
+        setReadyToList(activeInsp.readyToList !== undefined ? Boolean(activeInsp.readyToList) : true);
+        setRepairsRequired(Boolean(activeInsp.repairsRequired));
+        setRepairDetails(String(activeInsp.repairDetails || ''));
+        setEstimatedRepairCost(activeInsp.estimatedRepairCost ? String(activeInsp.estimatedRepairCost) : '');
+        setRecommendedRent(activeInsp.recommendedRent ? String(activeInsp.recommendedRent) : '');
+        setRemarks(String(activeInsp.remarks || ''));
+        setGpsCoords(
+            activeInsp.gpsVerification?.capturedLat
+                ? activeInsp.gpsVerification
+                : null
+        );
+
+        const rawPhotos = Array.isArray(activeInsp.photos) ? activeInsp.photos : [];
+        if (rawPhotos.length === 0) {
+            setPhotos([]);
+            return;
+        }
+        setPhotos(rawPhotos);
+
+        Promise.all(
+            rawPhotos.map(async (p: any) => {
+                const rawUrl = String(p?.url || '').trim();
+                if (rawUrl.startsWith('document:')) {
+                    const docId = rawUrl.slice('document:'.length).trim();
+                    if (docId) {
+                        const dl = await getDownloadUrl(docId).catch(() => null);
+                        const signed = dl?.data?.url;
+                        if (signed) {
+                            return { ...p, previewUri: signed };
+                        }
+                    }
+                }
+                return p;
+            })
+        ).then((resolved) => {
+            if (!cancelled) setPhotos(resolved);
+        }).catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [activeInsp?._id]);
 
     const cycleItem = (group: keyof typeof sections, field: string) => {
         setSections((prev) => {

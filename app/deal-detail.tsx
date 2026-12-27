@@ -318,6 +318,7 @@ export default function DealDetailScreen() {
         () => initialCached?.dealHealth || null
     );
     const [valuation, setValuation] = useState<any>(() => initialCached?.valuation || null);
+    const [valuationNotice, setValuationNotice] = useState<string | null>(null);
     const [showCostSheet, setShowCostSheet] = useState(false);
     const [selectedStageIntel, setSelectedStageIntel] = useState<SelectedStageIntelPayload | null>(null);
     const lastFetchRef = useRef<number>(0);
@@ -492,9 +493,19 @@ export default function DealDetailScreen() {
                     }),
                     api
                         .post("/valuation/calculate", { dealId: id, buyerGender: "male" })
+                        .then((r) => {
+                            setValuationNotice(null);
+                            return r;
+                        })
                         .catch((e) => {
-                            nextErrors.financial = e?.message || "Failed to compute valuation";
-                            console.warn("Valuation Error:", e);
+                            const status = e?.response?.status;
+                            const backendMsg = e?.response?.data?.message || e?.message || "";
+                            if (status === 400 || status === 404) {
+                                setValuationNotice(backendMsg || "Collector rate is not configured for this sector/property category.");
+                            } else {
+                                nextErrors.financial = backendMsg || "Failed to compute valuation";
+                            }
+                            console.warn("Valuation Notice/Error:", backendMsg || e);
                             return null;
                         }),
                     api.get(`/stage-engine/deals/${id}/history`).catch((e) => {
@@ -1047,6 +1058,13 @@ export default function DealDetailScreen() {
                                     },
                                 ]}
                             >
+                                {valuationNotice ? (
+                                    <View style={{ backgroundColor: isDark ? "rgba(245,158,11,0.14)" : "#FFFBEB", borderColor: "#F59E0B", borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 10 }}>
+                                        <Text style={{ color: isDark ? "#FCD34D" : "#92400E", fontSize: 12, fontWeight: "700" }}>
+                                            {valuationNotice}
+                                        </Text>
+                                    </View>
+                                ) : null}
                                 <DetailInfoRow label="Collector Value" value={fmt(valuation?.collectorValue)} />
                                 <DetailInfoRow label="Stamp Duty" value={fmt(valuation?.stampDutyAmount)} />
                                 <DetailInfoRow label="Registration" value={fmt(valuation?.registrationAmount)} />

@@ -3,6 +3,7 @@ import { Modal, View, Text, TouchableOpacity, ScrollView, TextInput, KeyboardAvo
 import { useTheme } from '@/context/ThemeContext';
 import api from '@/services/api';
 import { recordBookingPayment, uploadPaymentReceipt } from '@/services/bookings.service';
+import { printBookingDocument } from '@/utils/bookingPrint';
 import * as DocumentPicker from 'expo-document-picker';
 import toast from 'react-native-toast-message';
 import { Ionicons } from '@expo/vector-icons';
@@ -180,12 +181,14 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
               referenceNo: payRef.trim() || undefined,
               paidDate: new Date().toISOString().split('T')[0],
           });
+          const existingIds = new Set(scheduleRows.map((r: any) => String(r?._id || '')).filter(Boolean));
           const updatedSchedule = res?.data?.paymentSchedule || [];
+          const matchedNewRow = updatedSchedule.find((s: any) => s?._id && !existingIds.has(String(s._id)));
           const createdPayId =
               (isValidScheduleId ? String(targetRow._id) : undefined) ||
-              updatedSchedule?.[idx]?._id ||
-              updatedSchedule?.[updatedSchedule.length - 1]?._id ||
-              res?.paymentId;
+              matchedNewRow?._id ||
+              res?.paymentId ||
+              updatedSchedule?.[updatedSchedule.length - 1]?._id;
 
           let receiptWarn = false;
           if (receiptFile && createdPayId) {
@@ -215,8 +218,12 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
       }
   };
 
-  const handleGenerateReceipt = (idx: number) => {
-      toast.show({type: 'success', text1: 'Receipt PDF Generated', text2: 'Saved to documents and shared with client.'});
+  const handleGenerateReceipt = async () => {
+      if (!booking?._id) {
+          toast.show({ type: 'error', text1: 'Booking reference missing' });
+          return;
+      }
+      await printBookingDocument(String(booking._id), 'Token Receipt');
   };
 
   const handleSaveAndClose = async () => {
@@ -278,7 +285,7 @@ export default function PaymentScheduleDrawer({ booking, visible, onClose, onUpd
                 <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }}>
                     {(isPaid || isPartial) && (
                         <TouchableOpacity
-                          onPress={() => handleGenerateReceipt(idx)}
+                          onPress={() => handleGenerateReceipt()}
                           style={[styles.actionBtn, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF', borderColor: isDark ? 'rgba(96, 165, 250, 0.3)' : '#DBEAFE', borderWidth: 1 }]}
                         >
                             <Ionicons name="document-text" size={14} color={accentBlue} />

@@ -133,7 +133,13 @@ export default function LiveBroadcastBoard({ dealId, projectId, title = "Live Br
                             >
                                 <View style={styles.campTop}>
                                     <Text style={[styles.campName, { color: theme.text }]} numberOfLines={1}>
-                                        {camp.name || camp.title || "Omnichannel Broadcast"}
+                                        {(() => {
+                                            const raw = String(camp.name || camp.title || "").trim();
+                                            if (!raw || /:\s*undefined$/i.test(raw) || /^undefined$/i.test(raw)) {
+                                                return camp.dealTitle || "Omnichannel Broadcast";
+                                            }
+                                            return raw;
+                                        })()}
                                     </Text>
                                     <View style={[styles.statusPill, { backgroundColor: badge.bg }]}>
                                         <Text style={[styles.statusText, { color: badge.text }]}>{badge.label}</Text>

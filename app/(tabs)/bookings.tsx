@@ -6,6 +6,7 @@ import {
 import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useUsers } from "@/context/UserContext";
@@ -16,7 +17,7 @@ import { safeApiCallSingle } from "@/services/api.helpers";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
-import * as Print from "expo-print";
+import { printBookingDocument } from "@/utils/bookingPrint";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
@@ -238,6 +239,8 @@ function FunnelBar({ label, value, max, color, isDark, primaryText }: any) {
 // MAIN SCREEN
 // ==========================================
 export default function BookingsScreen() {
+    const router = useRouter();
+    const { bookingId: paramBookingId } = useLocalSearchParams<{ bookingId?: string }>();
     const themeCtx = useTheme() as any;
     const { theme } = themeCtx;
     const accents = resolveThemeAccents(themeCtx);
@@ -418,49 +421,8 @@ export default function BookingsScreen() {
     const handleGenerateDoc = async (type: string) => {
         if (!selectedBookingForLedger) return;
         setDocModalVisible(false);
-
-        let printWindow: Window | null = null;
-        if (Platform.OS === 'web') {
-            // Open window synchronously before async API call to prevent popup blockers
-            printWindow = window.open('', '_blank', 'width=900,height=800');
-            if (printWindow) {
-                printWindow.document.write('<div style="font-family: sans-serif; padding: 40px; text-align: center;"><h2>Generating Document...</h2><p>Please wait while we fetch the details.</p></div>');
-            } else {
-                Alert.alert("Popup Blocked", "Please allow popups in your browser to view and print documents.");
-                return;
-            }
-        }
-
-        try {
-            // Fetch generated HTML string directly from backend (bypassing safeApiCall to preserve raw string)
-            const bookingId = selectedBookingForLedger._id || selectedBookingForLedger.id;
-            const res = await api.get(`/bookings/${bookingId}/document?type=${encodeURIComponent(type)}`);
-
-            if (!res?.data || typeof res.data !== 'string') {
-                if (printWindow) printWindow.close();
-                Alert.alert("Error", "Could not fetch document. Invalid response format.");
-                return;
-            }
-
-            const htmlStr = res.data;
-
-            if (Platform.OS === 'web' && printWindow) {
-                printWindow.document.open();
-                printWindow.document.write(htmlStr);
-                printWindow.document.close();
-                // Add a slight delay before printing to allow resources to load
-                setTimeout(() => {
-                    printWindow?.print();
-                }, 500);
-            } else if (Platform.OS !== 'web') {
-                await Print.printAsync({ html: htmlStr });
-            }
-        } catch (err: any) {
-            if (printWindow) printWindow.close();
-            const msg = err?.response?.data?.message || err.message || "Failed to generate document.";
-            Alert.alert("Print Error", msg);
-            console.error("Document Generation Error:", err);
-        }
+        const bookingId = selectedBookingForLedger._id || selectedBookingForLedger.id;
+        await printBookingDocument(String(bookingId || ''), type);
     };
 
     const filtered = useMemo(
@@ -502,10 +464,21 @@ export default function BookingsScreen() {
 
     const maxFunnel = stats ? Math.max(stats.pendingCount || 0, stats.bookedCount || 0, stats.agreementCount || 0, stats.registryCount || 0) : 1;
 
+    useEffect(() => {
+        if (paramBookingId && /^[a-f0-9]{24}$/i.test(String(paramBookingId))) {
+            fetchLedger(String(paramBookingId));
+        }
+    }, [paramBookingId]);
+
     const handleBookingPress = useCallback((item: any) => {
+        const targetId = item?._id || item?.id;
+        if (targetId && /^[a-f0-9]{24}$/i.test(String(targetId))) {
+            router.push({ pathname: "/booking-detail", params: { id: String(targetId) } });
+            return;
+        }
         setSelectedBookingForLedger(item);
-        fetchLedger(item._id || item.id);
-    }, []);
+        fetchLedger(targetId);
+    }, [router]);
 
     const handleBookingQuickAction = useCallback((item: any) => {
         setSelectedBookingForDrawer(item);

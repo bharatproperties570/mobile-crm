@@ -53,6 +53,17 @@ jest.mock('@/services/projects.service', () => ({
   getProjects: jest.fn().mockResolvedValue({ data: [] }),
 }));
 
+jest.mock('@/context/LookupContext', () => ({
+  useLookup: () => ({
+    getLookupsByType: jest.fn().mockReturnValue([]),
+    getLookupValue: jest.fn((_type: string, val: any) => String(val || '—')),
+  }),
+}));
+
+jest.mock('@/context/ProjectContext', () => ({
+  useProjects: () => ({ projects: [] }),
+}));
+
 describe('MarketingScreen UI & SMS Status Fallback', () => {
   beforeEach(() => {
     jest.clearAllMocks();

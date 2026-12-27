@@ -4,8 +4,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { marketingService } from "@/services/marketing.service";
-import { getLookups } from "@/services/lookups.service";
-import { getProjects } from "@/services/projects.service";
+import { useLookup } from "@/context/LookupContext";
+import { useProjects } from "@/context/ProjectContext";
 import { SafeAreaView } from "react-native-safe-area-context";
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as DocumentPicker from 'expo-document-picker';
@@ -62,15 +62,20 @@ export default function MarketingScreen() {
     const [liveBroadcasts, setLiveBroadcasts] = useState<any[]>([]);
     const [selectedCampaignDetail, setSelectedCampaignDetail] = useState<any>(null);
 
-    // Filter Data (Lookups)
-    const [lookups, setLookups] = useState<any>({
-        leadStatus: [],
-        leadSource: [],
-        dealStage: [],
-        professions: [],
-        inventoryStatus: []
-    });
-    const [projects, setProjects] = useState<any[]>([]);
+    const { getLookupsByType, getLookupValue } = useLookup();
+    const { projects: contextProjects } = useProjects();
+
+    // Filter Data (Lookups from shared cached LookupContext + ProjectContext)
+    const lookups = useMemo(() => ({
+        leadStatus: getLookupsByType('Status'),
+        leadSource: getLookupsByType('Source'),
+        dealStage: getLookupsByType('Stage'),
+        professions: getLookupsByType('Profession'),
+        inventoryStatus: getLookupsByType('InventoryStatus'),
+        categories: getLookupsByType('Category'),
+        subCategories: getLookupsByType('SubCategory'),
+    }), [getLookupsByType]);
+    const projects = contextProjects || [];
     const [templates, setTemplates] = useState<any[]>([]);
     const [isLoadingTemplates, setIsLoadingTemplates] = useState(false);
 
@@ -229,20 +234,14 @@ export default function MarketingScreen() {
                 setLoading(false);
             });
 
-            // 2. Secondary feeds & lookup hydration run in parallel without blocking primary render
+            // 2. Secondary feeds run in parallel (lookups & projects already served from cached contexts)
             const secondaryPromise = Promise.allSettled([
                 withTimeout(marketingService.getSmsStatus()),
                 withTimeout(marketingService.getOmnichannelTelemetry()),
                 typeof marketingService.getLiveBroadcasts === 'function'
                     ? withTimeout(marketingService.getLiveBroadcasts())
                     : Promise.resolve({ data: [] }),
-                withTimeout(getProjects({ view: 'compact', limit: '50' } as any)),
-                withTimeout(getLookups('Status')),
-                withTimeout(getLookups('Source')),
-                withTimeout(getLookups('Deal-Stage')),
-                withTimeout(getLookups('Profession')),
-                withTimeout(getLookups('InventoryStatus')),
-            ]).then(([smsRes, telemetryRes, liveRes, projectsRes, lStatusRes, lSourceRes, dStageRes, profRes, iStatusRes]) => {
+            ]).then(([smsRes, telemetryRes, liveRes]) => {
                 if (smsRes.status === 'fulfilled' && smsRes.value?.success) {
                     setSmsStatus(smsRes.value.data || smsRes.value);
                 } else if (smsRes.status === 'fulfilled' && smsRes.value) {
@@ -260,15 +259,6 @@ export default function MarketingScreen() {
                             : [];
                     setLiveBroadcasts(liveList);
                 }
-                if (projectsRes.status === 'fulfilled') setProjects(projectsRes.value.data || []);
-
-                const newLookups: any = {};
-                if (lStatusRes.status === 'fulfilled') newLookups.leadStatus = lStatusRes.value.data || [];
-                if (lSourceRes.status === 'fulfilled') newLookups.leadSource = lSourceRes.value.data || [];
-                if (dStageRes.status === 'fulfilled') newLookups.dealStage = dStageRes.value.data || [];
-                if (profRes.status === 'fulfilled') newLookups.professions = profRes.value.data || [];
-                if (iStatusRes.status === 'fulfilled') newLookups.inventoryStatus = iStatusRes.value.data || [];
-                setLookups(newLookups);
             });
 
             await Promise.allSettled([corePromise, secondaryPromise]);
@@ -1142,11 +1132,15 @@ export default function MarketingScreen() {
                                         <View style={styles.filterGrid}>
                                             <TouchableOpacity style={styles.filterPill} onPress={() => setActiveFilterModal('categories')}>
                                                 <Text style={[styles.filterPillText, { color: theme.textSecondary }]}>Category: </Text>
-                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>{form.filters.category === 'all' ? 'All' : 'Selected'}</Text>
+                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>
+                                                    {form.filters.category === 'all' ? 'All' : (getLookupValue('Category', form.filters.category) || 'Selected')}
+                                                </Text>
                                             </TouchableOpacity>
                                             <TouchableOpacity style={styles.filterPill} onPress={() => setActiveFilterModal('subCategories')}>
                                                 <Text style={[styles.filterPillText, { color: theme.textSecondary }]}>Sub: </Text>
-                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>{form.filters.subCategory === 'all' ? 'All' : 'Selected'}</Text>
+                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>
+                                                    {form.filters.subCategory === 'all' ? 'All' : (getLookupValue('SubCategory', form.filters.subCategory) || 'Selected')}
+                                                </Text>
                                             </TouchableOpacity>
                                             <View style={{ width: '100%', flexDirection: 'row', gap: 10, marginTop: 5 }}>
                                                 <TextInput 

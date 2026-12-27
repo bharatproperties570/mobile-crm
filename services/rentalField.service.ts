@@ -561,8 +561,15 @@ export async function recordMoveOutInspection(
 
 // ─── Incentives Wallet ─────────────────────────────────────────────────────
 export async function getMyIncentives(params: Record<string, any> = {}) {
+    const query: Record<string, any> = { ...params };
+    if (query.scope === 'team') {
+        delete query.employeeId;
+        delete query.scope;
+    } else if (!query.employeeId) {
+        query.employeeId = 'me';
+    }
     const res = await api.get('/rental/incentives', {
-        params: { employeeId: 'me', ...params },
+        params: query,
     });
     return {
         items: res.data?.data || [],

@@ -26,6 +26,7 @@ import {
 } from '@/services/rentalField.service';
 import {
     clearConflictOfflineMutations,
+    createIdempotencyKey,
     flushOfflineQueue,
     getOfflineQueue,
     QueuedMutation,
@@ -47,6 +48,12 @@ export default function RentalFieldWorkspaceScreen() {
     const [fieldSheet, setFieldSheet] = useState<'collections' | 'kyc' | 'maintenance' | null>(null);
     const [fieldRows, setFieldRows] = useState<any[]>([]);
     const [fieldLoading, setFieldLoading] = useState(false);
+    const [sheetSearch, setSheetSearch] = useState('');
+    const [collectTarget, setCollectTarget] = useState<any | null>(null);
+    const [collectRefNo, setCollectRefNo] = useState('');
+    const [collectMode, setCollectMode] = useState<'UPI' | 'RTGS' | 'Cheque' | 'Cash'>('UPI');
+    const [collectAmount, setCollectAmount] = useState('');
+    const [collectingPay, setCollectingPay] = useState(false);
     const [search, setSearch] = useState('');
     const [debouncedSearch, setDebouncedSearch] = useState('');
     const [searching, setSearching] = useState(false);
@@ -64,12 +71,13 @@ export default function RentalFieldWorkspaceScreen() {
         return () => clearTimeout(timer);
     }, [search]);
 
-    const openFieldDesk = async (desk: 'collections' | 'kyc' | 'maintenance', searchTerm = debouncedSearch) => {
+    const openFieldDesk = async (desk: 'collections' | 'kyc' | 'maintenance', searchTerm = sheetSearch || debouncedSearch) => {
         setFieldSheet(desk);
         setFieldLoading(true);
         setFieldRows([]);
         try {
-            const qParams = searchTerm ? { limit: 20, search: searchTerm } : { limit: 20 };
+            const cleanTerm = String(searchTerm || '').trim();
+            const qParams = cleanTerm ? { limit: 25, search: cleanTerm } : { limit: 25 };
             if (desk === 'collections') {
                 setFieldRows(await getRentObligations(qParams));
             } else if (desk === 'kyc') {
@@ -83,6 +91,14 @@ export default function RentalFieldWorkspaceScreen() {
             setFieldLoading(false);
         }
     };
+
+    useEffect(() => {
+        if (!fieldSheet) return;
+        const timer = setTimeout(() => {
+            openFieldDesk(fieldSheet, sheetSearch);
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [sheetSearch]);
 
     const loadData = useCallback(async (searchTerm = debouncedSearch) => {
         try {
@@ -447,16 +463,31 @@ export default function RentalFieldWorkspaceScreen() {
                     )}
                 </ScrollView>
 
-                <Modal visible={fieldSheet !== null} transparent animationType="slide" onRequestClose={() => setFieldSheet(null)}>
+                <Modal visible={fieldSheet !== null} transparent animationType="slide" onRequestClose={() => { setFieldSheet(null); setSheetSearch(''); }}>
                     <View style={{ flex: 1, backgroundColor: 'rgba(11,30,61,0.6)', justifyContent: 'flex-end' }}>
                         <View style={{ backgroundColor: theme.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '80%', padding: 18 }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                                 <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }}>
                                     {fieldSheet === 'collections' ? 'Rent Obligations & Collections' : fieldSheet === 'kyc' ? 'KYC Camera Upload' : 'Maintenance Tickets'}
                                 </Text>
-                                <TouchableOpacity onPress={() => setFieldSheet(null)}>
+                                <TouchableOpacity onPress={() => { setFieldSheet(null); setSheetSearch(''); }}>
                                     <Ionicons name="close" size={24} color={theme.textMuted} />
                                 </TouchableOpacity>
+                            </View>
+                            <View style={[styles.searchBox, { backgroundColor: theme.background, borderColor: theme.border, marginBottom: 10 }]}>
+                                <Ionicons name="search-outline" size={16} color={theme.textMuted} />
+                                <TextInput
+                                    value={sheetSearch}
+                                    onChangeText={setSheetSearch}
+                                    placeholder="Search project, unit, number or status..."
+                                    placeholderTextColor={theme.textLight}
+                                    style={[styles.searchInput, { color: theme.text }]}
+                                />
+                                {sheetSearch.length > 0 && (
+                                    <TouchableOpacity onPress={() => setSheetSearch('')}>
+                                        <Ionicons name="close-circle" size={16} color={theme.textMuted} />
+                                    </TouchableOpacity>
+                                )}
                             </View>
                             <ScrollView>
                                 {fieldLoading ? (
@@ -480,29 +511,16 @@ export default function RentalFieldWorkspaceScreen() {
                                             </View>
                                             {fieldSheet === 'collections' && (
                                                 <TouchableOpacity
-                                                    onPress={async () => {
-                                                        try {
-                                                            const tid = String(row.tenancyId?._id || row.tenancyId || '');
-                                                            if (!tid || dueAmt <= 0) {
-                                                                Alert.alert('Invalid Obligation', 'Missing tenancy or zero balance due.');
-                                                                return;
-                                                            }
-                                                            const ref = `MOB-${String(row.periodKey || 'RENT')}-${Date.now().toString().slice(-6)}`;
-                                                            await recordManualRentalPayment({
-                                                                tenancyId: tid,
-                                                                obligationId: String(row._id),
-                                                                expectedAmount: dueAmt,
-                                                                purpose: 'MonthlyRent',
-                                                                paymentMode: 'UPI',
-                                                                receiptReference: ref,
-                                                                evidenceRef: `mobile-collect://${row._id}/${ref}`,
-                                                                idempotencyKey: `mob_pay_${row._id}_${row.periodKey || '1'}`,
-                                                            });
-                                                            Alert.alert('Recorded', 'Manual rent payment submitted.');
-                                                            openFieldDesk('collections');
-                                                        } catch (e: any) {
-                                                            Alert.alert('Failed', e?.response?.data?.message || 'Could not record payment.');
+                                                    onPress={() => {
+                                                        const tid = String(row.tenancyId?._id || row.tenancyId || '');
+                                                        if (!tid || dueAmt <= 0) {
+                                                            Alert.alert('Invalid Obligation', 'Missing tenancy or zero balance due.');
+                                                            return;
                                                         }
+                                                        setCollectTarget({ ...row, _dueAmt: dueAmt, _tid: tid });
+                                                        setCollectAmount(String(dueAmt));
+                                                        setCollectMode('UPI');
+                                                        setCollectRefNo('');
                                                     }}
                                                     style={{ backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
                                                 >
@@ -515,10 +533,15 @@ export default function RentalFieldWorkspaceScreen() {
                                                         const docRes = await DocumentPicker.getDocumentAsync({ type: ['image/*', 'application/pdf'], copyToCacheDirectory: true });
                                                         if (docRes.canceled || !docRes.assets?.[0]) return;
                                                         const f = docRes.assets[0];
+                                                        const tenantFull = [row.tenantLeadId?.firstName, row.tenantLeadId?.lastName].filter(Boolean).join(' ').trim();
+                                                        const ownerFull = [row.ownerContactId?.name, row.ownerContactId?.surname].filter(Boolean).join(' ').trim();
+                                                        const partyRole: 'Tenant' | 'Owner' | 'Co-Applicant' | 'Guarantor' =
+                                                            row.tenantLeadId ? 'Tenant' : row.ownerContactId ? 'Owner' : (row.coApplicants?.[0] ? 'Co-Applicant' : 'Tenant');
+                                                        const partyName = tenantFull || ownerFull || row.coApplicants?.[0]?.fullName || undefined;
                                                         try {
                                                             await uploadRentalKycDocument(String(row._id), f.uri, f.name || 'kyc.jpg', f.mimeType || 'image/jpeg', {
-                                                                partyRole: row.parties?.[0]?.role || 'Tenant',
-                                                                partyName: row.parties?.[0]?.fullName,
+                                                                partyRole,
+                                                                partyName,
                                                                 docCategory: 'Identity',
                                                                 title: f.name || `KYC_${row.kycNumber || 'Doc'}`,
                                                             });
@@ -563,6 +586,110 @@ export default function RentalFieldWorkspaceScreen() {
                                     })
                                 )}
                             </ScrollView>
+                        </View>
+                    </View>
+                </Modal>
+
+                {/* Manual Rent Collection Confirmation Modal with Real Receipt Reference */}
+                <Modal visible={collectTarget !== null} transparent animationType="fade" onRequestClose={() => setCollectTarget(null)}>
+                    <View style={{ flex: 1, backgroundColor: 'rgba(11,30,61,0.6)', justifyContent: 'center', padding: 18 }}>
+                        <View style={{ backgroundColor: theme.card, borderRadius: 20, padding: 18, borderWidth: 1, borderColor: theme.border }}>
+                            <Text style={{ fontSize: 16, fontWeight: '900', color: theme.text }}>
+                                Record Manual Rent Collection
+                            </Text>
+                            <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, marginBottom: 12 }}>
+                                {collectTarget?.periodKey || 'Rent Period'} · Balance Due: ₹{Number(collectTarget?._dueAmt || 0).toLocaleString('en-IN')}
+                            </Text>
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted, marginBottom: 4 }}>AMOUNT COLLECTED (₹)</Text>
+                            <TextInput
+                                value={collectAmount}
+                                onChangeText={setCollectAmount}
+                                keyboardType="numeric"
+                                placeholder="Enter amount"
+                                placeholderTextColor={theme.textLight}
+                                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: 10, padding: 10, color: theme.text, marginBottom: 10, fontWeight: '700' }}
+                            />
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted, marginBottom: 6 }}>PAYMENT MODE</Text>
+                            <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                                {(['UPI', 'RTGS', 'Cheque', 'Cash'] as const).map((m) => (
+                                    <TouchableOpacity
+                                        key={m}
+                                        onPress={() => setCollectMode(m)}
+                                        style={{
+                                            flex: 1,
+                                            paddingVertical: 7,
+                                            borderRadius: 8,
+                                            borderWidth: 1,
+                                            borderColor: collectMode === m ? '#059669' : theme.border,
+                                            backgroundColor: collectMode === m ? '#05966918' : theme.background,
+                                            alignItems: 'center',
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 11, fontWeight: '800', color: collectMode === m ? '#059669' : theme.textMuted }}>{m}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textMuted, marginBottom: 4 }}>
+                                UTR / CHEQUE / RECEIPT NUMBER
+                            </Text>
+                            <TextInput
+                                value={collectRefNo}
+                                onChangeText={setCollectRefNo}
+                                placeholder={collectMode === 'Cash' ? 'Cash voucher / receipt no.' : 'Enter UTR / cheque / txn reference'}
+                                placeholderTextColor={theme.textLight}
+                                style={{ borderWidth: 1, borderColor: theme.border, borderRadius: 10, padding: 10, color: theme.text, marginBottom: 14, fontWeight: '700' }}
+                            />
+                            <View style={{ flexDirection: 'row', gap: 10 }}>
+                                <TouchableOpacity
+                                    onPress={() => setCollectTarget(null)}
+                                    disabled={collectingPay}
+                                    style={{ flex: 1, paddingVertical: 11, borderRadius: 10, borderWidth: 1, borderColor: theme.border, alignItems: 'center' }}
+                                >
+                                    <Text style={{ fontWeight: '800', color: theme.textMuted }}>Cancel</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    disabled={collectingPay}
+                                    onPress={async () => {
+                                        const amt = Number(collectAmount);
+                                        const ref = collectRefNo.trim();
+                                        if (!Number.isFinite(amt) || amt <= 0) {
+                                            Alert.alert('Invalid Amount', 'Enter a valid collected amount.');
+                                            return;
+                                        }
+                                        if (!ref) {
+                                            Alert.alert('Reference Required', 'Please enter the actual receipt, UTR, or cheque number.');
+                                            return;
+                                        }
+                                        setCollectingPay(true);
+                                        try {
+                                            await recordManualRentalPayment({
+                                                tenancyId: collectTarget._tid,
+                                                obligationId: String(collectTarget._id),
+                                                expectedAmount: amt,
+                                                purpose: 'MonthlyRent',
+                                                paymentMode: collectMode,
+                                                receiptReference: ref,
+                                                evidenceRef: `${collectMode}:${ref}`,
+                                                idempotencyKey: createIdempotencyKey(`rent_pay_${collectTarget._id}`),
+                                            });
+                                            setCollectTarget(null);
+                                            Alert.alert('Recorded', 'Rent payment submitted for reconciliation.');
+                                            openFieldDesk('collections');
+                                        } catch (e: any) {
+                                            Alert.alert('Failed', e?.response?.data?.message || 'Could not record payment.');
+                                        } finally {
+                                            setCollectingPay(false);
+                                        }
+                                    }}
+                                    style={{ flex: 1.5, paddingVertical: 11, borderRadius: 10, backgroundColor: '#059669', alignItems: 'center' }}
+                                >
+                                    {collectingPay ? (
+                                        <ActivityIndicator color="#FFFFFF" />
+                                    ) : (
+                                        <Text style={{ fontWeight: '800', color: '#FFFFFF' }}>Submit Payment</Text>
+                                    )}
+                                </TouchableOpacity>
+                            </View>
                         </View>
                     </View>
                 </Modal>
