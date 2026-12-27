@@ -102,6 +102,15 @@ function formatCompactLakhs(rawValue: any): string {
     return `₹${rounded}L`;
 }
 
+function formatCompactMoneyExact(rawValue: any): string {
+    const num = Number(rawValue || 0);
+    if (!Number.isFinite(num) || num <= 0) return "₹0";
+    if (num >= 10000000) return `₹${(num / 10000000).toFixed(2).replace(/\.?0+$/, "")}Cr`;
+    if (num >= 100000) return `₹${(num / 100000).toFixed(1).replace(/\.0$/, "")}L`;
+    if (num >= 1000) return `₹${Math.round(num / 1000)}K`;
+    return `₹${Math.round(num)}`;
+}
+
 function formatActivityScheduleLabel(act: any): string {
     const timePart = act?.dueTime || act?.time || "";
     const candidates = [act?.dueDate, act?.performedAt, act?.createdAt];
@@ -1682,31 +1691,133 @@ export default function MissionControlScreen() {
                         </View>
                     )}
 
-                    {/* 2. Smart KPI Horizontal Scroll Row (RBAC Filtered) */}
-                    <View style={styles.kpiContainer}>
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
-                            {canView('leads') && <KPIItem label="Leads" value={stats.leads || 0} icon="people" color="#2563EB" delay={0} />}
-                            {canView('deals') && <KPIItem label="Deals" value={stats.deals || 0} icon="briefcase" color="#F59E0B" delay={100} />}
-                            {canView('inventory') && <KPIItem label="Inv." value={stats.inventory || 0} icon="cube" color="#8B5CF6" delay={200} />}
-                            {canView('projects') && <KPIItem label="Proj." value={dashboardData?.projects || 0} icon="business" color="#4F46E5" delay={300} />}
-                            {(canView('bookings') || canView('reports')) && (() => {
-                                const rev = Number(dashboardData?.performance?.revenue || 0);
-                                const isLakhs = rev >= 100000;
-                                return (
-                                    <KPIItem
-                                        label="Revenue"
-                                        value={isLakhs ? Math.round(rev / 100000) : Math.round(rev / 1000)}
-                                        prefix="₹"
-                                        suffix={isLakhs ? "L" : "K"}
-                                        icon="wallet"
-                                        color="#10B981"
-                                        delay={400}
-                                        trend="up"
-                                    />
-                                );
-                            })()}
-                        </ScrollView>
-                    </View>
+                    {/* 2. Unified Overview Snapshot Box (No horizontal swipe required) */}
+                    {(() => {
+                        const leadsTotal = Array.isArray(dashboardData?.leads)
+                            ? dashboardData.leads.reduce((s: number, l: any) => s + Number(l?.count || 0), 0)
+                            : Number(stats.leads || 0);
+                        const dealsTotal = Array.isArray(dashboardData?.deals)
+                            ? dashboardData.deals.reduce((s: number, d: any) => s + Number(d?.count || 0), 0)
+                            : Number(stats.deals || 0);
+                        const invTotal = Array.isArray(dashboardData?.inventoryHealth)
+                            ? dashboardData.inventoryHealth.reduce((s: number, i: any) => s + Number(i?.count || 0), 0)
+                            : Number(stats.inventory || 0);
+                        const projTotal = Number(dashboardData?.projects ?? stats.projects ?? 0);
+                        const revRaw = Number(
+                            dashboardData?.performance?.revenue ??
+                            bookingStats?.totalCommissionReceived ??
+                            0
+                        );
+
+                        const overviewTiles = [
+                            canView('leads') && {
+                                key: 'leads',
+                                label: 'Leads',
+                                value: leadsTotal.toLocaleString('en-IN'),
+                                icon: 'people',
+                                color: '#2563EB',
+                                route: '/(tabs)/leads',
+                            },
+                            canView('deals') && {
+                                key: 'deals',
+                                label: 'Deals',
+                                value: dealsTotal.toLocaleString('en-IN'),
+                                icon: 'briefcase',
+                                color: '#F59E0B',
+                                route: '/(tabs)/deals',
+                            },
+                            canView('inventory') && {
+                                key: 'inventory',
+                                label: 'Inventory',
+                                value: invTotal.toLocaleString('en-IN'),
+                                icon: 'cube',
+                                color: '#8B5CF6',
+                                route: '/(tabs)/inventory',
+                            },
+                            canView('projects') && {
+                                key: 'projects',
+                                label: 'Projects',
+                                value: projTotal.toLocaleString('en-IN'),
+                                icon: 'business',
+                                color: '#4F46E5',
+                                route: '/(tabs)/projects',
+                            },
+                            (canView('bookings') || canView('reports')) && {
+                                key: 'revenue',
+                                label: 'Revenue',
+                                value: formatCompactMoneyExact(revRaw),
+                                icon: 'wallet',
+                                color: '#10B981',
+                                route: '/(tabs)/bookings',
+                            },
+                        ].filter(Boolean) as Array<{
+                            key: string;
+                            label: string;
+                            value: string;
+                            icon: string;
+                            color: string;
+                            route: string;
+                        }>;
+
+                        if (overviewTiles.length === 0) return null;
+
+                        const splitIdx = overviewTiles.length === 4 ? 2 : 3;
+                        const topRow = overviewTiles.slice(0, splitIdx);
+                        const bottomRow = overviewTiles.slice(splitIdx);
+
+                        const renderTile = (tile: (typeof overviewTiles)[number]) => (
+                            <TouchableOpacity
+                                key={tile.key}
+                                style={[
+                                    styles.kpiGridCell,
+                                    { backgroundColor: subBoxBg, borderColor: cardBorder },
+                                ]}
+                                onPress={() => router.push(tile.route as any)}
+                                activeOpacity={0.75}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${tile.label} ${tile.value}`}
+                            >
+                                <View style={styles.kpiGridCellTop}>
+                                    <View
+                                        style={[
+                                            styles.kpiCircleSmall,
+                                            { backgroundColor: tile.color + (isDark ? "24" : "16") },
+                                        ]}
+                                    >
+                                        <Ionicons name={tile.icon as any} size={14} color={tile.color} />
+                                    </View>
+                                    <Text style={[styles.kpiGridLabel, { color: mutedText }]} numberOfLines={1}>
+                                        {tile.label}
+                                    </Text>
+                                </View>
+                                <Text
+                                    style={[
+                                        styles.kpiGridValue,
+                                        { color: tile.key === 'revenue' ? (isDark ? '#34D399' : '#059669') : primaryText },
+                                    ]}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                >
+                                    {tile.value}
+                                </Text>
+                            </TouchableOpacity>
+                        );
+
+                        return (
+                            <View
+                                style={[
+                                    styles.kpiUnifiedCard,
+                                    { backgroundColor: cardBg, borderColor: cardBorder },
+                                ]}
+                                testID="unified-kpi-card"
+                            >
+                                <View style={styles.kpiGridRow}>{topRow.map(renderTile)}</View>
+                                {bottomRow.length > 0 && (
+                                    <View style={styles.kpiGridRow}>{bottomRow.map(renderTile)}</View>
+                                )}
+                            </View>
+                        );
+                    })()}
 
                     <View style={styles.content}>
                         {!hasRentalCapability('view') && (pendingCount > 0 || failedCount > 0 || conflictCount > 0 || Boolean(migrationError)) && (
@@ -2117,8 +2228,46 @@ const styles = StyleSheet.create({
     },
     perfInfo: { flex: 1 },
     perfTitle: { fontSize: 12, fontWeight: "800", textTransform: 'uppercase', letterSpacing: 0.6 },
-    kpiContainer: { marginTop: 10, marginBottom: 6 },
-    kpiScroll: { paddingHorizontal: SWEET_SPOT_PADDING, gap: 10 },
+    kpiUnifiedCard: {
+        marginHorizontal: SWEET_SPOT_PADDING,
+        marginTop: 10,
+        marginBottom: 4,
+        padding: 12,
+        borderRadius: 16,
+        borderWidth: 1,
+        gap: 8,
+        shadowColor: '#0B1E3D',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.04,
+        shadowRadius: 8,
+        elevation: 2,
+    },
+    kpiGridRow: {
+        flexDirection: 'row',
+        gap: 8,
+    },
+    kpiGridCell: {
+        flex: 1,
+        borderRadius: 12,
+        borderWidth: 1,
+        paddingHorizontal: 10,
+        paddingVertical: 9,
+    },
+    kpiGridCellTop: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginBottom: 4,
+    },
+    kpiCircleSmall: {
+        width: 24,
+        height: 24,
+        borderRadius: 7,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    kpiGridLabel: { fontSize: 11, fontWeight: '700', flexShrink: 1 },
+    kpiGridValue: { fontSize: 17, fontWeight: '900', letterSpacing: -0.2 },
     kpiItem: {
         paddingHorizontal: 12,
         paddingVertical: 11,

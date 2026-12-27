@@ -258,7 +258,7 @@ describe('MissionControlScreen (Dashboard)', () => {
   });
 
   it('renders Sales Dashboard with Navy Hero Header and preserves every KPI, widget, and handler', async () => {
-    const { getByText, getAllByText, getByLabelText, queryByLabelText, queryByText } = render(<MissionControlScreen />);
+    const { getByText, getAllByText, getByLabelText, getByTestId, queryByLabelText, queryByText } = render(<MissionControlScreen />);
 
     await waitFor(() => expect(getByText('Intelligence Pulse')).toBeTruthy());
 
@@ -271,6 +271,14 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('Performance Index')).toBeTruthy();
     expect(getByText('12%')).toBeTruthy();
     expect(getAllByText('50%').length).toBeGreaterThanOrEqual(1);
+
+    // Unified single-box KPI Snapshot (Leads, Deals, Inventory, Projects, Revenue — no swipe)
+    expect(getByTestId('unified-kpi-card')).toBeTruthy();
+    expect(getByLabelText('Leads 25')).toBeTruthy();
+    expect(getByLabelText('Deals 12')).toBeTruthy();
+    expect(getByLabelText('Inventory 25')).toBeTruthy();
+    expect(getByLabelText('Projects 12')).toBeTruthy();
+    expect(getByLabelText('Revenue ₹2.5L')).toBeTruthy();
 
     // Consolidated SaaS Chapters (Quick Action row removed per request)
     expect(queryByText('New Lead')).toBeNull();
@@ -312,6 +320,11 @@ describe('MissionControlScreen (Dashboard)', () => {
 
     fireEvent.press(getByLabelText('Search CRM'));
     expect(mockPush).toHaveBeenCalledWith('/search');
+
+    fireEvent.press(getByLabelText('Leads 25'));
+    expect(mockPush).toHaveBeenCalledWith('/(tabs)/leads');
+    fireEvent.press(getByLabelText('Revenue ₹2.5L'));
+    expect(mockPush).toHaveBeenCalledWith('/(tabs)/bookings');
   });
 
   it('renders cleanly in Black/Dark theme (#121212)', async () => {
@@ -361,8 +374,8 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('Booked')).toBeTruthy();
     expect(getByText('Agreement')).toBeTruthy();
     expect(getByText('Registry')).toBeTruthy();
+    expect(getByText('9 Total')).toBeTruthy();
     expect(queryByText('Drafting')).toBeNull();
-    expect(queryByText('25')).toBeNull();
   });
 
   it('handles backend WON stage, Array autoSuggestions, subject/dueDate activities, stage-summary hotLeads tap, and quick department switcher', async () => {
