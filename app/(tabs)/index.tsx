@@ -8,7 +8,26 @@ import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useDepartment } from "@/context/DepartmentContext";
 import { getActivities } from "@/services/activities.service";
-import { getDashboardStats, DashboardStats } from "@/services/dashboard.service";
+import {
+    AIIntelligenceStats,
+    DashboardStats,
+    getAIIntelligenceStats,
+    getDashboardStats,
+    getMarketPulse,
+    getRentalCommandTelemetry,
+    getTeamLeaderboard,
+    MarketPulseData,
+    RentalOperationsDashboardPayload,
+    TeamLeaderboardEntry,
+} from "@/services/dashboard.service";
+import {
+    AcquisitionRevenuePanel,
+    AIIntelligenceROICard,
+    MarketPulseAndPriceCard,
+    RentalCommandDashboard,
+    SLAComplianceCard,
+    TeamLeaderboardCard,
+} from "@/components/dashboard/DashboardEnterpriseModules";
 import api from "@/services/api";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
@@ -51,6 +70,7 @@ const STAGE_COLORS_LIGHT: Record<string, string> = {
     prospect: "#7C3AED",
     opportunity: "#D97706",
     negotiation: "#EA580C",
+    won: "#059669",
     closed: "#059669",
 };
 
@@ -59,6 +79,7 @@ const STAGE_COLORS_DARK: Record<string, string> = {
     prospect: "#A78BFA",
     opportunity: "#FBBF24",
     negotiation: "#FB923C",
+    won: "#34D399",
     closed: "#34D399",
 };
 
@@ -67,8 +88,71 @@ const SHORT_NAMES: Record<string, string> = {
     prospect: "Pros",
     opportunity: "Oppr",
     negotiation: "Nego",
+    won: "Won",
     closed: "Won",
 };
+
+function formatCompactLakhs(rawValue: any): string {
+    const num = Number(rawValue || 0);
+    if (!Number.isFinite(num) || num <= 0) return "₹0L";
+    const lakhs = num / 100000;
+    const rounded = lakhs >= 10 ? Math.round(lakhs).toString() : lakhs.toFixed(1).replace(/\.0$/, "");
+    return `₹${rounded}L`;
+}
+
+function formatActivityScheduleLabel(act: any): string {
+    const timePart = act?.dueTime || act?.time || "";
+    const rawDate = act?.dueDate;
+    let datePart = "";
+    if (rawDate) {
+        const d = new Date(rawDate);
+        if (!Number.isNaN(d.getTime())) {
+            datePart = d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+        }
+    }
+    if (timePart && datePart) return `${timePart} • ${datePart}`;
+    return timePart || datePart || "Today";
+}
+
+function normalizeDashboardActivityDisplay(act: any) {
+    const title = act?.subject || act?.title || (act?.type ? `${act.type} Follow-up` : "Follow-up");
+    const schedule = formatActivityScheduleLabel(act);
+    const target =
+        act?.participants?.[0]?.name ||
+        act?.relatedTo?.[0]?.name ||
+        act?.entityName ||
+        act?.target ||
+        "Follow-up";
+    return { title, schedule, target };
+}
+
+function normalizeAutoSuggestionsList(suggestions: any): { type?: string; text: string }[] {
+    if (!suggestions) return [];
+    if (Array.isArray(suggestions)) {
+        return suggestions.filter((s) => s && typeof s.text === "string" && s.text.trim().length > 0);
+    }
+    if (typeof suggestions === "object") {
+        return [
+            ...(Array.isArray(suggestions.leads) ? suggestions.leads : []),
+            ...(Array.isArray(suggestions.performance) ? suggestions.performance : []),
+            ...(Array.isArray(suggestions.pipeline) ? suggestions.pipeline : []),
+            ...(Array.isArray(suggestions.strategy) ? suggestions.strategy : []),
+        ].filter((s) => s && typeof s.text === "string" && s.text.trim().length > 0);
+    }
+    return [];
+}
+
+function matchPipelineItem(list: any[] | undefined, key: string, getter: (item: any) => string) {
+    const safeList = Array.isArray(list) ? list : [];
+    const upperKey = key.toUpperCase();
+    return safeList.find((item) => {
+        const val = String(getter(item) || "").toUpperCase();
+        if (upperKey === "WON") {
+            return val === "WON" || val === "CLOSED" || val === "CLOSED WON";
+        }
+        return val === upperKey;
+    });
+}
 
 const ChevronSegment = memo(({
     label,
@@ -216,6 +300,8 @@ const CommandLogItem = memo(({ act, idx, config, router }: any) => {
         }).start();
     }, [idx]);
 
+    const { title: logTitle, schedule: logSchedule } = normalizeDashboardActivityDisplay(act);
+
     return (
         <Animated.View style={{ opacity: itemFade, transform: [{ translateY: itemFade.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }}>
             <TouchableOpacity
@@ -232,8 +318,8 @@ const CommandLogItem = memo(({ act, idx, config, router }: any) => {
                     <View style={styles.timelineDot} />
                 </View>
                 <View style={styles.timelineContent}>
-                    <Text style={[styles.logSubject, { color: primaryText }]} numberOfLines={1}>{act.subject}</Text>
-                    <Text style={[styles.logTime, { color: mutedText }]}>{act.dueTime} • {new Date(act.dueDate).toLocaleDateString()}</Text>
+                    <Text style={[styles.logSubject, { color: primaryText }]} numberOfLines={1}>{logTitle}</Text>
+                    <Text style={[styles.logTime, { color: mutedText }]}>{logSchedule}</Text>
                 </View>
                 <Ionicons name="chevron-forward" size={14} color={mutedText} />
             </TouchableOpacity>
@@ -241,7 +327,7 @@ const CommandLogItem = memo(({ act, idx, config, router }: any) => {
     );
 });
 
-function KPIItem({ label, value, icon, color, delay = 0 }: { label: string; value: number; icon: string; color: string; delay?: number; trend?: string }) {
+function KPIItem({ label, value, icon, color, delay = 0, prefix = "", suffix = "" }: { label: string; value: number; icon: string; color: string; delay?: number; trend?: string; prefix?: string; suffix?: string }) {
     const { theme, isDarkMode } = useTheme();
     const { isDark, cardBg, cardBorder, primaryText, mutedText } = getDashColors(theme, isDarkMode);
     const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -260,7 +346,7 @@ function KPIItem({ label, value, icon, color, delay = 0 }: { label: string; valu
                 <Ionicons name={icon as any} size={17} color={color} />
             </View>
             <View style={{ flex: 1, minWidth: 56 }}>
-                <Counter value={value} style={[styles.kpiItemValue, { color: primaryText }]} />
+                <Counter value={value} style={[styles.kpiItemValue, { color: primaryText }]} prefix={prefix} suffix={suffix} />
                 <Text style={[styles.kpiItemLabel, { color: mutedText }]} numberOfLines={1}>{label}</Text>
             </View>
         </Animated.View>
@@ -373,12 +459,7 @@ const LeadSourceList = memo(({ data, theme, isDarkMode }: { data: any[]; theme: 
 
 const AIRecommendationsList = memo(({ suggestions, theme, isDarkMode }: { suggestions: any; theme: any; isDarkMode?: boolean }) => {
     const { cardBg, cardBorder, subBoxBg, primaryText, secondaryText, mutedText, accentBlue, isDark } = getDashColors(theme, isDarkMode);
-    const suggestionsList = useMemo(() => [
-        ...(suggestions?.leads || []),
-        ...(suggestions?.performance || []),
-        ...(suggestions?.pipeline || []),
-        ...(suggestions?.strategy || [])
-    ], [suggestions]);
+    const suggestionsList = useMemo(() => normalizeAutoSuggestionsList(suggestions), [suggestions]);
 
     if (suggestionsList.length === 0) return (
         <View style={[styles.insightCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
@@ -437,7 +518,7 @@ const ProjectQuickList = memo(({ data, theme, isDarkMode, router }: { data: any[
 
 
 export default function MissionControlScreen() {
-    const { currentDept, config } = useDepartment();
+    const { currentDept, config, setDepartment } = useDepartment() as any;
     const router = useRouter();
     const themeCtx = useTheme() as any;
     const { theme, isDarkMode } = themeCtx;
@@ -448,6 +529,13 @@ export default function MissionControlScreen() {
     const { canView, hasRentalCapability } = usePermissions();
     const { unreadCount } = useNotifications();
     const [dashboardData, setDashboardData] = useState<DashboardStats | null>(null);
+    const [aiIntelligence, setAiIntelligence] = useState<AIIntelligenceStats | null>(null);
+    const [marketPulse, setMarketPulse] = useState<MarketPulseData | null>(null);
+    const [leaderboard, setLeaderboard] = useState<TeamLeaderboardEntry[]>([]);
+    const [rentalCommandMode, setRentalCommandMode] = useState(false);
+    const [rentalDashboard, setRentalDashboard] = useState<RentalOperationsDashboardPayload | null>(null);
+    const [rentalPerf, setRentalPerf] = useState<{ monthlyCollectionRatePercent?: number } | null>(null);
+    const [rentalPeriodKey] = useState(() => new Date().toISOString().slice(0, 7));
     const [bookingStats, setBookingStats] = useState<any>(null);
     const [stats, setStats] = useState<any>({});
     const [activities, setActivities] = useState<any[]>([]);
@@ -513,12 +601,19 @@ export default function MissionControlScreen() {
             const wantField = hasRentalCapability('view');
 
             // 2. Parallel Fetching for Fresh Data
-            const [actvRes, dsRes, rfRes, bStatsRes] = await Promise.all([
+            const [actvRes, dsRes, rfRes, bStatsRes, aiRes, pulseRes, lbRes] = await Promise.all([
                 wantClassic ? getActivities({ status: 'Pending', limit: 5 }).catch(() => null) : Promise.resolve(null),
                 wantClassic ? getDashboardStats(params).catch(() => null) : Promise.resolve(null),
                 wantField ? getFieldCommandSummary().catch(() => null) : Promise.resolve(null),
                 wantBookings ? api.get("/bookings/dashboard/stats").catch(() => null) : Promise.resolve(null),
+                wantClassic && typeof getAIIntelligenceStats === 'function' ? getAIIntelligenceStats().catch(() => null) : Promise.resolve(null),
+                wantClassic && typeof getMarketPulse === 'function' ? getMarketPulse(5).catch(() => null) : Promise.resolve(null),
+                wantClassic && typeof getTeamLeaderboard === 'function' ? getTeamLeaderboard(5).catch(() => []) : Promise.resolve([]),
             ]);
+
+            if (aiRes) setAiIntelligence(aiRes);
+            if (pulseRes) setMarketPulse(pulseRes);
+            if (Array.isArray(lbRes) && lbRes.length > 0) setLeaderboard(lbRes);
 
             if (wantField && rfRes) {
                 setFieldSummary(rfRes);
@@ -615,6 +710,35 @@ export default function MissionControlScreen() {
         };
     }, [fetchData]);
 
+    useEffect(() => {
+        if (!isAuthenticated || !rentalCommandMode || typeof getRentalCommandTelemetry !== 'function') return;
+        let cancelled = false;
+        getRentalCommandTelemetry(rentalPeriodKey)
+            .then(({ dashboard, performance }) => {
+                if (cancelled) return;
+                setRentalDashboard(dashboard);
+                setRentalPerf(performance);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [isAuthenticated, rentalCommandMode, rentalPeriodKey]);
+
+    const dashPalette = useMemo(
+        () => ({
+            isDark,
+            cardBg,
+            cardBorder,
+            subBoxBg,
+            primaryText,
+            secondaryText,
+            mutedText,
+            accentBlue,
+        }),
+        [isDark, cardBg, cardBorder, subBoxBg, primaryText, secondaryText, mutedText, accentBlue]
+    );
+
     const getFilterLabel = () => {
         if (selectedFilter === 'all') return "Enterprise Analytics";
         const team = teams.find(t => t._id === selectedFilter || t.id === selectedFilter);
@@ -683,7 +807,11 @@ export default function MissionControlScreen() {
                                         borderColor: isDark ? 'rgba(248, 113, 113, 0.32)' : '#FECACA',
                                     },
                                 ]}
-                                onPress={() => router.push({ pathname: "/lead-detail", params: { id: lead.entityId } })}
+                                onPress={() =>
+                                    lead?.entityId
+                                        ? router.push({ pathname: "/lead-detail", params: { id: lead.entityId } })
+                                        : router.push({ pathname: "/(tabs)/leads", params: { filter: "hot" } })
+                                }
                             >
                                 <Text style={{ color: primaryText, fontWeight: '800', fontSize: 14, marginBottom: 4 }} numberOfLines={1}>{lead.title || 'Hot Prospect'}</Text>
                                 <Text style={{ color: secondaryText, fontSize: 12, marginBottom: 12 }} numberOfLines={2}>{lead.message}</Text>
@@ -716,26 +844,31 @@ export default function MissionControlScreen() {
                 {activities && activities.length > 0 ? (
                     <View style={{ marginTop: 14, gap: 8 }}>
                         <Text style={{ fontSize: 11, fontWeight: '800', color: mutedText, marginBottom: 2, textTransform: 'uppercase', letterSpacing: 0.6 }}>Your Next Actions</Text>
-                        {activities.slice(0, 3).map((act, i) => (
-                            <TouchableOpacity
-                                key={i}
-                                style={[styles.nextActionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
-                                onPress={() => {
-                                    if (act.entityId && act.entityType) {
-                                        router.push({ pathname: `/${act.entityType.toLowerCase()}-detail` as any, params: { id: act.entityId } });
-                                    }
-                                }}
-                            >
-                                <View style={[styles.nextActionIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF' }]}>
-                                    <Ionicons name={act.type === 'Call' ? 'call' : act.type === 'Meeting' ? 'people' : 'calendar'} size={17} color={accentBlue} />
-                                </View>
-                                <View style={{ flex: 1 }}>
-                                    <Text style={{ color: primaryText, fontWeight: '700', fontSize: 13 }}>{act.title}</Text>
-                                    <Text style={{ color: secondaryText, fontSize: 11, marginTop: 2 }}>{act.time || 'Today'} • {act.target || 'Follow-up'}</Text>
-                                </View>
-                                <Ionicons name="chevron-forward" size={16} color={mutedText} />
-                            </TouchableOpacity>
-                        ))}
+                        {activities.slice(0, 3).map((act, i) => {
+                            const normalized = normalizeDashboardActivityDisplay(act);
+                            return (
+                                <TouchableOpacity
+                                    key={act._id || i}
+                                    style={[styles.nextActionCard, { backgroundColor: cardBg, borderColor: cardBorder }]}
+                                    onPress={() => {
+                                        if (act.entityId && act.entityType) {
+                                            router.push({ pathname: `/${act.entityType.toLowerCase()}-detail` as any, params: { id: act.entityId } });
+                                        } else {
+                                            router.push("/(tabs)/activities?filter=Today");
+                                        }
+                                    }}
+                                >
+                                    <View style={[styles.nextActionIconWrap, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF' }]}>
+                                        <Ionicons name={act.type === 'Call' ? 'call' : act.type === 'Meeting' ? 'people' : 'calendar'} size={17} color={accentBlue} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={{ color: primaryText, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>{normalized.title}</Text>
+                                        <Text style={{ color: secondaryText, fontSize: 11, marginTop: 2 }} numberOfLines={1}>{normalized.schedule} • {normalized.target}</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={16} color={mutedText} />
+                                </TouchableOpacity>
+                            );
+                        })}
                         {activities.length > 3 && (
                             <TouchableOpacity onPress={() => router.push("/(tabs)/activities?filter=Today")}>
                                 <Text style={{ color: accentBlue, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 6 }}>View {activities.length - 3} more actions</Text>
@@ -832,14 +965,14 @@ export default function MissionControlScreen() {
                     </View>
                 </View>
                 <View style={styles.segmentedPipeline}>
-                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'CLOSED'].map((cat, idx) => {
-                        const item = (dashboardData?.leads || []).find(l => (l.status || '').toUpperCase() === cat.toUpperCase()) || { count: 0 };
+                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
+                        const item = matchPipelineItem(dashboardData?.leads, cat, (l) => l.status) || { count: 0 };
                         const colors = ["#2563EB", "#3B82F6", "#60A5FA", "#8B5CF6", "#10B981"];
                         return (
                             <View key={idx} style={{ flex: Math.max(item.count, 0.5), minWidth: 20 }}>
                                 <View style={styles.segHeader}>
                                     <Text style={[styles.segCount, { color: primaryText }]}>{item.count}</Text>
-                                    <Text style={[styles.segLabel, { color: mutedText }]} numberOfLines={1}>{cat[0]}</Text>
+                                    <Text style={[styles.segLabel, { color: mutedText }]} numberOfLines={1}>{cat === 'WON' ? 'W' : cat[0]}</Text>
                                 </View>
                                 <View style={[styles.segBar, { backgroundColor: colors[idx % colors.length] }]} />
                             </View>
@@ -863,8 +996,8 @@ export default function MissionControlScreen() {
                 </View>
 
                 <View style={styles.dashboardChevronContainer}>
-                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'CLOSED'].map((cat, idx) => {
-                        const item = (dashboardData?.deals || []).find(d => d.stage.toLowerCase() === cat.toLowerCase()) || { count: 0 };
+                    {['INCOMING', 'PROSPECT', 'OPPORTUNITY', 'NEGOTIATION', 'WON'].map((cat, idx) => {
+                        const item = matchPipelineItem(dashboardData?.deals, cat, (d) => d.stage) || { count: 0 };
                         const total = dashboardData?.deals?.reduce((acc: number, d: any) => acc + d.count, 0) || 1;
                         const colors = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
                         return (
@@ -883,7 +1016,9 @@ export default function MissionControlScreen() {
 
                 <View style={[styles.funnelFooterRow, { borderTopColor: cardBorder }]}>
                     <View style={styles.funnelStatItem}>
-                        <Text style={[styles.funnelStatVal, { color: primaryText }]}>₹{((dashboardData?.performance?.achieved || 0) / 10000000).toFixed(1)}Cr</Text>
+                        <Text style={[styles.funnelStatVal, { color: primaryText }]}>
+                            ₹{(((matchPipelineItem(dashboardData?.deals, 'WON', (d) => d.stage)?.value) || dashboardData?.performance?.achieved || 0) / 10000000).toFixed(1)}Cr
+                        </Text>
                         <Text style={[styles.funnelStatLab, { color: mutedText }]}>Won Value</Text>
                     </View>
                     <View style={[styles.funnelStatDivider, { backgroundColor: cardBorder }]} />
@@ -928,6 +1063,41 @@ export default function MissionControlScreen() {
                     ))}
                 </View>
             )}
+
+            {/* Web-CRM Parity: Live SLA Compliance */}
+            <SLAComplianceCard
+                nfaCount={dashboardData?.nfaCount || 0}
+                overdueCount={dashboardData?.activities?.overdue || 0}
+                palette={dashPalette}
+                onPressUntouched={() => router.push({ pathname: "/(tabs)/leads", params: { filter: "NFA" } })}
+                onPressOverdue={() => router.push({ pathname: "/(tabs)/activities", params: { filter: "Overdue" } })}
+            />
+
+            {/* Web-CRM Parity: Acquisition & Revenue Telemetry */}
+            <AcquisitionRevenuePanel
+                dashboardData={dashboardData}
+                palette={dashPalette}
+                onOpenDeals={() => router.push("/(tabs)/deals")}
+            />
+
+            {/* Web-CRM Parity: Market Pulse & Price Index */}
+            <MarketPulseAndPriceCard
+                pulse={marketPulse}
+                priceTrendDeals={dashboardData?.priceTrendDeals}
+                palette={dashPalette}
+            />
+
+            {/* Web-CRM Parity: AI Intelligence & Portfolio ROI */}
+            <AIIntelligenceROICard
+                stats={aiIntelligence}
+                palette={dashPalette}
+            />
+
+            {/* Phase 3 Real Telemetry: Live Team Leaderboard */}
+            <TeamLeaderboardCard
+                entries={leaderboard}
+                palette={dashPalette}
+            />
         </View>
     );
 
@@ -1310,6 +1480,49 @@ export default function MissionControlScreen() {
                                     </TouchableOpacity>
                                 </View>
                             </View>
+
+                            {typeof setDepartment === "function" && (
+                                <ScrollView
+                                    horizontal
+                                    showsHorizontalScrollIndicator={false}
+                                    contentContainerStyle={styles.deptSwitchRow}
+                                >
+                                    {(["Sales", "Rental", "Inventory", "Post-Sales"] as const).map((mode) => {
+                                        const active = mode === "Rental" ? rentalCommandMode : (!rentalCommandMode && currentDept === mode);
+                                        return (
+                                            <TouchableOpacity
+                                                key={mode}
+                                                onPress={() => {
+                                                    if (mode === "Rental") {
+                                                        setRentalCommandMode(true);
+                                                    } else {
+                                                        setRentalCommandMode(false);
+                                                        setDepartment(mode);
+                                                    }
+                                                }}
+                                                style={[
+                                                    styles.deptSwitchPill,
+                                                    active && {
+                                                        backgroundColor: mode === "Rental" ? "#0F766E" : accents.primary,
+                                                        borderColor: mode === "Rental" ? "#0F766E" : accents.primary,
+                                                    },
+                                                ]}
+                                                accessibilityRole="button"
+                                                accessibilityLabel={`Switch to ${mode} Dashboard`}
+                                            >
+                                                <Text
+                                                    style={[
+                                                        styles.deptSwitchText,
+                                                        active && { color: "#FFFFFF" },
+                                                    ]}
+                                                >
+                                                    {mode}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </ScrollView>
+                            )}
                         </SafeAreaView>
                     </View>
 
@@ -1331,15 +1544,15 @@ export default function MissionControlScreen() {
                                 </View>
                                 <View style={styles.targetGrid}>
                                     <View style={styles.targetCell}>
-                                        <Text style={[styles.targetValSmall, { color: primaryText }]}>₹{(dashboardData?.performance?.target || 0) / 100000}L</Text>
+                                        <Text style={[styles.targetValSmall, { color: primaryText }]}>{formatCompactLakhs(dashboardData?.performance?.target)}</Text>
                                         <Text style={[styles.targetLabelSmall, { color: mutedText }]}>Target</Text>
                                     </View>
                                     <View style={styles.targetCell}>
-                                        <Text style={[styles.targetValSmall, { color: isDark ? '#34D399' : "#10B981" }]}>₹{(dashboardData?.performance?.achieved || 0) / 100000}L</Text>
+                                        <Text style={[styles.targetValSmall, { color: isDark ? '#34D399' : "#10B981" }]}>{formatCompactLakhs(dashboardData?.performance?.achieved)}</Text>
                                         <Text style={[styles.targetLabelSmall, { color: mutedText }]}>Achieved</Text>
                                     </View>
                                     <View style={styles.targetCell}>
-                                        <Text style={[styles.targetValSmall, { color: isDark ? '#FBBF24' : "#F59E0B" }]}>₹{(dashboardData?.performance?.remaining || 0) / 100000}L</Text>
+                                        <Text style={[styles.targetValSmall, { color: isDark ? '#FBBF24' : "#F59E0B" }]}>{formatCompactLakhs(dashboardData?.performance?.remaining)}</Text>
                                         <Text style={[styles.targetLabelSmall, { color: mutedText }]}>Rem.</Text>
                                     </View>
                                     <View style={styles.targetCell}>
@@ -1359,9 +1572,22 @@ export default function MissionControlScreen() {
                             {canView('deals') && <KPIItem label="Deals" value={stats.deals || 0} icon="briefcase" color="#F59E0B" delay={100} />}
                             {canView('inventory') && <KPIItem label="Inv." value={stats.inventory || 0} icon="cube" color="#8B5CF6" delay={200} />}
                             {canView('projects') && <KPIItem label="Proj." value={dashboardData?.projects || 0} icon="business" color="#4F46E5" delay={300} />}
-                            {(canView('bookings') || canView('reports')) && (
-                                <KPIItem label="Revenue" value={Math.round((dashboardData?.performance?.revenue || 0) / 1000)} icon="wallet" color="#10B981" delay={400} trend="up" />
-                            )}
+                            {(canView('bookings') || canView('reports')) && (() => {
+                                const rev = Number(dashboardData?.performance?.revenue || 0);
+                                const isLakhs = rev >= 100000;
+                                return (
+                                    <KPIItem
+                                        label="Revenue"
+                                        value={isLakhs ? Math.round(rev / 100000) : Math.round(rev / 1000)}
+                                        prefix="₹"
+                                        suffix={isLakhs ? "L" : "K"}
+                                        icon="wallet"
+                                        color="#10B981"
+                                        delay={400}
+                                        trend="up"
+                                    />
+                                );
+                            })()}
                         </ScrollView>
                     </View>
 
@@ -1402,6 +1628,16 @@ export default function MissionControlScreen() {
 
                         {loading ? (
                             <ActivityIndicator size="large" color={accentBlue} style={{ marginTop: 48 }} />
+                        ) : rentalCommandMode ? (
+                            <RentalCommandDashboard
+                                rentalDashboard={rentalDashboard}
+                                rentalPerf={rentalPerf}
+                                periodKey={rentalPeriodKey}
+                                palette={dashPalette}
+                                onOpenRentalHub={() => router.push("/(tabs)/rental-field" as any)}
+                                onOpenDeals={() => router.push("/(tabs)/deals")}
+                                onOpenBookings={() => router.push("/(tabs)/bookings")}
+                            />
                         ) : (
                             <>
                                 {currentDept === 'Sales' && (canView('leads') || canView('deals') || canView('activities')) && renderSalesDashboard()}
@@ -1635,6 +1871,24 @@ const styles = StyleSheet.create({
     greetText: { fontSize: 19, fontWeight: "800", color: '#FFFFFF', letterSpacing: -0.3 },
     versionBadge: { backgroundColor: 'rgba(37, 99, 235, 0.35)', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
     versionText: { fontSize: 9, fontWeight: '800', color: '#93C5FD' },
+    deptSwitchRow: {
+        flexDirection: 'row',
+        gap: 8,
+        marginTop: 12,
+    },
+    deptSwitchPill: {
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 999,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    },
+    deptSwitchText: {
+        fontSize: 11.5,
+        fontWeight: '800',
+        color: '#CBD5E1',
+    },
     heroIconBtn: {
         width: 36,
         height: 36,

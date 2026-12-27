@@ -1,11 +1,18 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import MissionControlScreen from '../index';
-import { getDashboardStats } from '@/services/dashboard.service';
+import {
+  getAIIntelligenceStats,
+  getDashboardStats,
+  getMarketPulse,
+  getRentalCommandTelemetry,
+  getTeamLeaderboard,
+} from '@/services/dashboard.service';
 import { getActivities } from '@/services/activities.service';
 
 const mockPush = jest.fn();
 const mockSimulateIncomingCall = jest.fn();
+const mockSetDepartment = jest.fn();
 let mockCurrentDept = 'Sales';
 
 jest.mock('expo-router', () => ({
@@ -63,6 +70,7 @@ jest.mock('@/context/DepartmentContext', () => ({
   useDepartment: () => ({
     currentDept: mockCurrentDept,
     config: { color: '#2563EB' },
+    setDepartment: mockSetDepartment,
   }),
 }));
 
@@ -125,6 +133,10 @@ jest.mock('@/hooks/useOfflineSync', () => ({
 
 jest.mock('@/services/dashboard.service', () => ({
   getDashboardStats: jest.fn(),
+  getAIIntelligenceStats: jest.fn(),
+  getMarketPulse: jest.fn(),
+  getRentalCommandTelemetry: jest.fn(),
+  getTeamLeaderboard: jest.fn(),
 }));
 
 jest.mock('@/services/activities.service', () => ({
@@ -227,6 +239,13 @@ describe('MissionControlScreen (Dashboard)', () => {
     });
 
     (getDashboardStats as jest.Mock).mockResolvedValue({ data: sampleStats });
+    (getAIIntelligenceStats as jest.Mock).mockResolvedValue(null);
+    (getMarketPulse as jest.Mock).mockResolvedValue(null);
+    (getRentalCommandTelemetry as jest.Mock).mockResolvedValue({
+      dashboard: null,
+      performance: null,
+    });
+    (getTeamLeaderboard as jest.Mock).mockResolvedValue([]);
     (getActivities as jest.Mock).mockResolvedValue({
       data: [{ _id: 'a1', title: 'Site Visit', type: 'Meeting', time: '04:00 PM', target: 'Palm Greens', entityId: 'l-99', entityType: 'Lead' }],
     });
@@ -335,5 +354,157 @@ describe('MissionControlScreen (Dashboard)', () => {
     expect(getByText('Registry')).toBeTruthy();
     expect(queryByText('Drafting')).toBeNull();
     expect(queryByText('25')).toBeNull();
+  });
+
+  it('handles backend WON stage, Array autoSuggestions, subject/dueDate activities, stage-summary hotLeads tap, and quick department switcher', async () => {
+    (getDashboardStats as jest.Mock).mockResolvedValueOnce({
+      data: {
+        ...sampleStats,
+        leads: [
+          { status: 'INCOMING', count: 4 },
+          { status: 'WON', count: 7 },
+        ],
+        deals: [
+          { stage: 'INCOMING', count: 2, value: 10000000 },
+          { stage: 'WON', count: 3, value: 45000000 },
+        ],
+        aiAlertHub: {
+          hotLeads: [{ id: 'stage-hot', title: 'Hot Leads Spike', message: '6 hot leads ready' }],
+          followupFailure: [],
+        },
+        autoSuggestions: [{ type: 'strategy', text: 'Call web leads within 5 minutes.' }],
+      },
+    });
+    (getActivities as jest.Mock).mockResolvedValueOnce({
+      data: [
+        {
+          _id: 'act-schema-1',
+          subject: 'Confirm Token Receipt',
+          type: 'Call',
+          dueTime: '02:30 PM',
+          dueDate: '2026-12-27T09:00:00.000Z',
+          participants: [{ name: 'Neha Sharma' }],
+        },
+      ],
+    });
+
+    const { getByText, getAllByText, getByLabelText } = render(<MissionControlScreen />);
+    await waitFor(() => expect(getByText('Call web leads within 5 minutes.')).toBeTruthy());
+
+    expect(getByText('₹4.5Cr')).toBeTruthy();
+    expect(getByText('Confirm Token Receipt')).toBeTruthy();
+    expect(getByText(/02:30 PM.*Neha Sharma/)).toBeTruthy();
+
+    fireEvent.press(getAllByText('Hot Leads Spike')[0]);
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/(tabs)/leads', params: { filter: 'hot' } });
+
+    fireEvent.press(getByLabelText('Switch to Inventory Dashboard'));
+    expect(mockSetDepartment).toHaveBeenCalledWith('Inventory');
+    fireEvent.press(getByLabelText('Switch to Post-Sales Dashboard'));
+    expect(mockSetDepartment).toHaveBeenCalledWith('Post-Sales');
+  });
+
+  it('renders Phase 2 enterprise modules (SLA Compliance, Acquisition & Revenue, Market Pulse, AI ROI, and Rental Command)', async () => {
+    (getDashboardStats as jest.Mock).mockResolvedValueOnce({
+      data: {
+        ...sampleStats,
+        performance: {
+          ...sampleStats.performance,
+          pipelineValue: 32500000,
+          pendingCommission: 450000,
+          avgResponseTime: '14m',
+          leadVelocity: 'High',
+        },
+        leadTrend: {
+          categories: ['Nov 26', 'Dec 26'],
+          series: [{ name: 'New Leads', data: [18, 29] }],
+        },
+        recentDeals: [
+          { unitNo: 'C-402', project: 'Emerald Heights', stage: 'Negotiation', value: 12000000 },
+        ],
+        priceTrendDeals: [
+          { locationName: 'Sector 29', price: 9500000 },
+        ],
+      },
+    });
+    (getAIIntelligenceStats as jest.Mock).mockResolvedValueOnce({
+      roiSignals: [
+        { label: 'Time Saved', value: '180 mins', detail: 'AI profiling' },
+        { label: 'Proactive Reach', value: 9, detail: 'Matches surfaced' },
+        { label: 'Client Interest', value: 24, detail: 'Portfolio opens' },
+      ],
+    });
+    (getTeamLeaderboard as jest.Mock).mockResolvedValueOnce([
+      { id: 'u1', name: 'Suraj Kumar', dealsClosed: 2, siteVisits: 5, callsCompleted: 12, score: 235 },
+    ]);
+    (getMarketPulse as jest.Mock).mockResolvedValueOnce({
+      hotMarkets: [
+        { location: 'Sector 41 Kurukshetra', subCategory: 'Plot', avgClosedRPU: 68000, trendPct: 7.4, dealCount: 6, areaUnit: 'PER_SQ_YD' },
+      ],
+      stableMarkets: [
+        { location: 'Sector 13', subCategory: 'Residential', avgClosedRPU: 54000, trendPct: 0.8, dealCount: 8, areaUnit: 'PER_SQ_YD' },
+      ],
+      downMarkets: [],
+    });
+    (getRentalCommandTelemetry as jest.Mock).mockResolvedValueOnce({
+      dashboard: {
+        periodKey: '2026-12',
+        kpis: {
+          activeTenanciesCount: 14,
+          vacantRentalInventoryCount: 4,
+          rentDueThisMonth: 520000,
+          rentCollectedThisMonth: 410000,
+          overdueCount: 2,
+          overdueRentAmount: 65000,
+          ownerPayableBalances: 190000,
+          upcomingExpiriesCount: 3,
+        },
+        propertyPerformance: [
+          {
+            tenancyId: 'ten-1',
+            tenancyNumber: 'TEN-2026-09',
+            property: { projectName: 'Green Homes', unitNo: 'G-12' },
+            rm: { fullName: 'Suraj' },
+            totalCollected: 45000,
+            overdueBalance: 0,
+            renewalStatus: 'Active',
+          },
+        ],
+      },
+      performance: { monthlyCollectionRatePercent: 78.8 },
+    });
+
+    const { getByText, getByLabelText } = render(<MissionControlScreen />);
+    await waitFor(() => expect(getByText('Acquisition & Revenue Telemetry')).toBeTruthy());
+
+    // 1. SLA Compliance (real counts, clickable)
+    expect(getByText('SLA Compliance')).toBeTruthy();
+    fireEvent.press(getByLabelText('Inspect untouched leads'));
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/(tabs)/leads', params: { filter: 'NFA' } });
+
+    // 2. Acquisition & Revenue Telemetry
+    expect(getByText('₹3.25Cr')).toBeTruthy();
+    expect(getByText('₹4.5L')).toBeTruthy();
+    expect(getByText('14m')).toBeTruthy();
+    expect(getByText('Emerald Heights')).toBeTruthy();
+
+    // 3. Market Pulse & Sector Index
+    expect(getByText('Sector 41 Kurukshetra')).toBeTruthy();
+    expect(getByText('+7.4%')).toBeTruthy();
+    fireEvent.press(getByLabelText('Market Pulse Stable'));
+    expect(getByText('Sector 13')).toBeTruthy();
+
+    // 4. AI Intelligence & Portfolio ROI + Team Leaderboard
+    expect(getByText('AI Intelligence & Portfolio ROI')).toBeTruthy();
+    expect(getByText('180 mins')).toBeTruthy();
+    expect(getByText('Team Leaderboard')).toBeTruthy();
+    expect(getByText('Suraj Kumar')).toBeTruthy();
+    expect(getByText('235')).toBeTruthy();
+
+    // 5. Switch to Rental Command Mode
+    fireEvent.press(getByLabelText('Switch to Rental Dashboard'));
+    await waitFor(() => expect(getByText('Enterprise Rental Command')).toBeTruthy());
+    expect(getByText('78.8%')).toBeTruthy();
+    expect(getByText('Green Homes #G-12')).toBeTruthy();
   });
 });
