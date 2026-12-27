@@ -86,7 +86,15 @@ describe('ConnectedChannelsScreen', () => {
         });
       }
       if (url === '/marketing/portals/status') {
-        return Promise.resolve({ data: { success: true, statuses: { '99acres': { configured: true } } } });
+        return Promise.resolve({
+          data: {
+            success: true,
+            total: 11,
+            connectedCount: 1,
+            portals: [{ id: '99acres', name: '99acres', connected: true, status: 'connected' }],
+            statuses: { '99acres': { id: '99acres', connected: true, status: 'connected' } },
+          },
+        });
       }
       return Promise.resolve({ data: {} });
     });

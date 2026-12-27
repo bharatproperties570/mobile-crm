@@ -230,7 +230,8 @@ export default function ConversationScreen() {
                             ? String(a.provider || '').toUpperCase() === 'BAILEYS'
                             : String(a.provider || '').toUpperCase() !== 'BAILEYS'
                     ) || accs[0];
-                    if (preferred?._id) setSelectedAccountId(String(preferred._id));
+                    const prefId = preferred?.id || preferred?._id || preferred?.phoneNumberId;
+                    if (prefId) setSelectedAccountId(String(prefId));
                 }
             })
             .catch(() => {});
@@ -243,7 +244,8 @@ export default function ConversationScreen() {
                 ? String(a.provider || '').toUpperCase() === 'BAILEYS'
                 : String(a.provider || '').toUpperCase() !== 'BAILEYS'
         );
-        if (matching?._id) setSelectedAccountId(String(matching._id));
+        const matchId = matching?.id || matching?._id || matching?.phoneNumberId;
+        if (matchId) setSelectedAccountId(String(matchId));
     }, [outboundChannel, waAccounts]);
 
     useEffect(() => {
@@ -723,12 +725,13 @@ export default function ConversationScreen() {
                                             ? String(a.provider || '').toUpperCase() === 'BAILEYS'
                                             : String(a.provider || '').toUpperCase() !== 'BAILEYS'
                                     )
-                                    .map((acc: any) => {
-                                        const isSel = String(acc._id) === selectedAccountId;
+                                    .map((acc: any, idx: number) => {
+                                        const accId = String(acc.id || acc._id || acc.phoneNumberId || acc.accountLabel || `wa_${idx}`);
+                                        const isSel = accId === selectedAccountId;
                                         return (
                                             <TouchableOpacity
-                                                key={acc._id}
-                                                onPress={() => setSelectedAccountId(String(acc._id))}
+                                                key={accId}
+                                                onPress={() => setSelectedAccountId(accId)}
                                                 style={{
                                                     paddingHorizontal: 8,
                                                     paddingVertical: 3,

@@ -185,9 +185,22 @@ export default function ConnectedChannelsScreen() {
         typeof smsStatus?.balance === "object"
             ? (smsStatus.balance?.Balance ?? smsStatus.balance?.balance ?? null)
             : smsStatus?.balance;
-    const configuredPortalsCount = Array.isArray(portalStatus?.portals)
-        ? portalStatus.portals.filter((p: any) => p.configured || p.isConfigured || portalStatus?.statuses?.[p.id]?.configured).length
-        : Object.values(portalStatus?.statuses || {}).filter((s: any) => s?.configured).length;
+    const configuredPortalsCount =
+        typeof portalStatus?.connectedCount === "number"
+            ? portalStatus.connectedCount
+            : Array.isArray(portalStatus?.portals)
+                ? portalStatus.portals.filter(
+                    (p: any) =>
+                        p.connected ||
+                        p.configured ||
+                        p.isConfigured ||
+                        p.status === "connected" ||
+                        portalStatus?.statuses?.[p.id]?.connected ||
+                        portalStatus?.statuses?.[p.id]?.configured
+                ).length
+                : Object.values(portalStatus?.statuses || {}).filter(
+                    (s: any) => s?.connected || s?.configured || s?.status === "connected"
+                ).length;
 
     const cards: ChannelStatusCard[] = [
         {
