@@ -35,8 +35,6 @@ import {
     getSeededDetailEntity,
     writeDetailSnapshot,
 } from "@/utils/detailCache";
-import * as Clipboard from "expo-clipboard";
-import Toast from "react-native-toast-message";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
@@ -168,12 +166,6 @@ export default function InventoryDetailScreen() {
 
         text += `\nPlease contact me for more details!`;
         return text;
-    };
-
-    const handleCopyDetails = async () => {
-        const text = generateShareText();
-        await Clipboard.setStringAsync(text);
-        Toast.show({ type: "success", text1: "Details Copied", text2: "Property details copied to clipboard" });
     };
 
     const handleWhatsAppShare = async () => {
@@ -402,13 +394,6 @@ export default function InventoryDetailScreen() {
                 ownerEmail
                     ? Linking.openURL(`mailto:${ownerEmail}`)
                     : Alert.alert("No Email", "Owner email address not available"),
-        },
-        {
-            key: "copy",
-            label: "Copy",
-            icon: "copy-outline",
-            color: "#CBD5E1",
-            onPress: handleCopyDetails,
         },
         {
             key: "share",

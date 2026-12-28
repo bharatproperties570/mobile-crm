@@ -505,6 +505,8 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
 
     const { getAllByText, getByText, queryByText } = render(<InventoryDetailScreen />);
     await waitFor(() => expect(getByText('Inventory Details')).toBeTruthy(), { timeout: 4000 });
+    expect(queryByText('Copy')).toBeNull();
+    expect(getByText('Share')).toBeTruthy();
 
     fireEvent.press(getAllByText('Details')[0]);
     await waitFor(() => {
