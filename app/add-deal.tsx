@@ -253,7 +253,12 @@ export default function AddDealScreen() {
                             securityDeposit: String(d.financialDetails?.securityDeposit ?? d.securityDeposit ?? ""),
                             leaseTermMonths: String(d.financialDetails?.leaseTermMonths ?? d.leaseTermMonths ?? ""),
                             lockInMonths: String(d.financialDetails?.lockInMonths ?? d.lockInMonths ?? ""),
-                            stage: extractLabel(d.stage) || "Open",
+                            stage: (() => {
+                                const s = extractLabel(d.stage) || "Open";
+                                if (s === "Won") return "Closed Won";
+                                if (s === "Lost") return "Closed Lost";
+                                return s;
+                            })(),
                         }));
                     }
                 } 
@@ -507,6 +512,11 @@ export default function AddDealScreen() {
                 if (tid) payload.teams = [tid];
             }
             if (payload.assignedTo && typeof payload.assignedTo === 'object') payload.assignedTo = payload.assignedTo._id || payload.assignedTo.id;
+
+            // Normalize legacy Won/Lost labels to canonical backend Deal stages
+            if (payload.stage === "Won") payload.stage = "Closed Won";
+            if (payload.stage === "Lost") payload.stage = "Closed Lost";
+            payload.status = payload.stage || payload.status || "Open";
 
             // Optional: If units is loaded, set inventoryId to sync inventory status
             const selectedUnit = units.find(u => (u.unitNo === formData.unitNo || u.unitNumber === formData.unitNo));
@@ -795,12 +805,12 @@ export default function AddDealScreen() {
 
                         <View style={styles.row}>
                             <View style={{ flex: 1, marginRight: 8 }}>
-                                <FormLabel label="Deal Status" />
+                                <FormLabel label="Deal Stage" />
                                 <SelectButton 
-                                    value={formData.status} 
-                                    placeholder="Status" 
-                                    options={["Open", "Quote", "Negotiation", "Booked", "Won", "Lost"].map(s => ({ label: s, value: s }))} 
-                                    onSelect={v => setFormData({ ...formData, status: v })} 
+                                    value={formData.stage} 
+                                    placeholder="Stage" 
+                                    options={["Open", "Quote", "Negotiation", "Booked", "Closed Won", "Closed Lost", "Cancelled", "Stalled"].map(s => ({ label: s, value: s }))} 
+                                    onSelect={v => setFormData({ ...formData, stage: v, status: v })} 
                                 />
                             </View>
                             <View style={{ flex: 1 }}>

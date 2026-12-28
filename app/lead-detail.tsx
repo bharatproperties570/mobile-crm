@@ -23,7 +23,17 @@ import {
     convertLeadToContact,
     MatchTuneParams,
     recalculateLeadScore,
+    markLeadAsLost,
+    reviveLead,
 } from "@/services/leads.service";
+import { useAuthOptional } from "@/context/AuthContext";
+import {
+    LossSummaryCard,
+    TerminalClosureModal,
+    RevivalPromptModal,
+    isEntityLost,
+    isManagerOrAdminUser,
+} from "@/components/detail/TerminalLifecycleControls";
 import { getUnifiedTimeline } from "@/services/activities.service";
 import { getInventoryByContact } from "@/services/inventory.service";
 import { getMatchingDeals } from "@/services/deals.service";
@@ -254,6 +264,11 @@ export default function LeadDetailScreen() {
     const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("lead", String(id)) : null;
 
     const [lead, setLead] = useState<any>(() => initialCached?.lead || initialSeeded || null);
+    const auth = useAuthOptional();
+    const user = auth?.user ?? null;
+    const [showMarkLostModal, setShowMarkLostModal] = useState(false);
+    const [showReviveModal, setShowReviveModal] = useState(false);
+    const [lifecycleSubmitting, setLifecycleSubmitting] = useState(false);
     const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
     const [matchingDeals, setMatchingDeals] = useState<any[]>(() => initialCached?.matchingDeals || []);
     const [matchExcluded, setMatchExcluded] = useState<any[]>([]);
@@ -704,6 +719,31 @@ export default function LeadDetailScreen() {
             color: "#A78BFA",
             onPress: shareLeadSummary,
         },
+        ...(!isEntityLost(lead, resolvedStage)
+            ? [
+                  {
+                      key: "mark_lost",
+                      label: "Mark Lost",
+                      icon: "close-circle-outline" as const,
+                      color: "#EF4444",
+                      onPress: () => setShowMarkLostModal(true),
+                  },
+              ]
+            : [
+                  {
+                      key: "revive",
+                      label: "Revive",
+                      icon: (isManagerOrAdminUser(user) ? "refresh-circle-outline" : "lock-closed-outline") as any,
+                      color: isManagerOrAdminUser(user) ? "#10B981" : "#94A3B8",
+                      onPress: () => {
+                          if (!isManagerOrAdminUser(user)) {
+                              Alert.alert("Permission Denied", "Only Managers or Admins can revive a closed lead.");
+                              return;
+                          }
+                          setShowReviveModal(true);
+                      },
+                  },
+              ]),
     ];
 
     const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
@@ -844,6 +884,11 @@ export default function LeadDetailScreen() {
                 {/* 1. Details */}
                 <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <LossSummaryCard
+                            closingDetails={lead?.closingDetails}
+                            stageLabel={resolvedStage}
+                            entityType="Lead"
+                        />
                         <ContactLeadDetailsTab
                             record={lead}
                             recordType="lead"
@@ -1679,6 +1724,63 @@ export default function LeadDetailScreen() {
                     </View>
                 </View>
             </Modal>
+
+            <TerminalClosureModal
+                visible={showMarkLostModal}
+                entityType="Lead"
+                entityLabel={name}
+                submitting={lifecycleSubmitting}
+                onClose={() => setShowMarkLostModal(false)}
+                onSubmit={async (payload) => {
+                    if (!id) return;
+                    setLifecycleSubmitting(true);
+                    try {
+                        const res = await markLeadAsLost(String(id), payload);
+                        if (res?.data) setLead(res.data);
+                        emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: String(id) });
+                        if (res?.cascade?.cascadedDealsCount > 0) {
+                            emitSyncEvent(SyncEvents.DEAL_UPDATED, { cascade: true });
+                        }
+                        setShowMarkLostModal(false);
+                        await fetchData(true);
+                        const parts = ["Lead marked Closed (Lost)"];
+                        if (res?.cascade?.cancelledActivitiesCount > 0) {
+                            parts.push(`${res.cascade.cancelledActivitiesCount} pending task(s) cancelled`);
+                        }
+                        if (res?.cascade?.cascadedDealsCount > 0) {
+                            parts.push(`${res.cascade.cascadedDealsCount} deal(s) closed`);
+                        }
+                        Alert.alert("Marked as Lost", parts.join(" • "));
+                    } catch (e: any) {
+                        Alert.alert("Error", e?.response?.data?.message || e?.message || "Failed to mark lead as lost.");
+                    } finally {
+                        setLifecycleSubmitting(false);
+                    }
+                }}
+            />
+
+            <RevivalPromptModal
+                visible={showReviveModal}
+                entityType="Lead"
+                submitting={lifecycleSubmitting}
+                onClose={() => setShowReviveModal(false)}
+                onSubmit={async (reason) => {
+                    if (!id) return;
+                    setLifecycleSubmitting(true);
+                    try {
+                        const res = await reviveLead(String(id), { targetStage: "Incoming", reason });
+                        if (res?.data) setLead(res.data);
+                        emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: String(id) });
+                        setShowReviveModal(false);
+                        await fetchData(true);
+                        Alert.alert("Lead Revived", "Lead moved back to Incoming stage.");
+                    } catch (e: any) {
+                        Alert.alert("Revival Failed", e?.response?.data?.message || e?.message || "Unable to revive lead.");
+                    } finally {
+                        setLifecycleSubmitting(false);
+                    }
+                }}
+            />
         </View>
     );
 }

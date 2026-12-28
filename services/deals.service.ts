@@ -80,6 +80,20 @@ export interface Deal {
     category?: string;
     propertyType?: string;
     score?: number;
+    closingDetails?: {
+        isClosed?: boolean;
+        closingDate?: string;
+        lostAt?: string;
+        lostDate?: string;
+        lossReasons?: string[];
+        lostReason?: string;
+        competitorName?: string;
+        lostPrice?: number;
+        remarks?: string;
+        revivedAt?: string;
+        revivalCount?: number;
+        revivalReason?: string;
+    };
 }
 
 export const getDeals = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
@@ -183,6 +197,25 @@ export const getCollectorRates = async (params: Record<string, any> = {}) => {
 
 export const syncDealRentalMandate = async (dealId: string) => {
     const res = await api.post(`/rental/deals/${encodeURIComponent(dealId)}/sync-mandate`);
+    return res.data;
+};
+
+export interface MarkDealLostPayload {
+    lossReasons?: string[];
+    lostReason?: string;
+    competitorName?: string;
+    lostPrice?: number;
+    lostDate?: string;
+    remarks?: string;
+}
+
+export const markDealAsLost = async (id: string, payload: MarkDealLostPayload) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/mark-lost`, payload);
+    return res.data;
+};
+
+export const reviveDeal = async (id: string, payload: { targetStage?: string; reason?: string } = {}) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/revive`, payload);
     return res.data;
 };
 

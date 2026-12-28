@@ -45,6 +45,20 @@ export interface Lead {
     documents?: any[];
     vault?: any[];
     notes?: any[];
+    closingDetails?: {
+        isClosed?: boolean;
+        closingDate?: string;
+        lostAt?: string;
+        lostDate?: string;
+        lossReasons?: string[];
+        lostReason?: string;
+        competitorName?: string;
+        lostPrice?: number;
+        remarks?: string;
+        revivedAt?: string;
+        revivalCount?: number;
+        revivalReason?: string;
+    };
 }
 
 export function leadName(lead: Lead | null | undefined): string {
@@ -190,5 +204,25 @@ export const createCuratedPortfolio = async (payload: {
 
 export const recalculateLeadScore = async (leadId: string) => {
     const res = await api.post(`/activities/completion/leads/${encodeURIComponent(leadId)}/recalculate-score`);
+    return res.data;
+};
+
+export interface MarkLostPayload {
+    lossReasons?: string[];
+    lostReason?: string;
+    competitorName?: string;
+    lostPrice?: number;
+    lostDate?: string;
+    remarks?: string;
+    cascadeDeals?: boolean;
+}
+
+export const markLeadAsLost = async (id: string, payload: MarkLostPayload) => {
+    const res = await api.post(`/leads/${encodeURIComponent(id)}/mark-lost`, payload);
+    return res.data;
+};
+
+export const reviveLead = async (id: string, payload: { targetStage?: string; reason?: string } = {}) => {
+    const res = await api.post(`/leads/${encodeURIComponent(id)}/revive`, payload);
     return res.data;
 };

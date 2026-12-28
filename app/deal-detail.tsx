@@ -32,7 +32,18 @@ import {
     closeDeal,
     verifyDeal,
     syncDealRentalMandate,
+    markDealAsLost,
+    reviveDeal,
 } from "@/services/deals.service";
+import { useAuthOptional } from "@/context/AuthContext";
+import { emitSyncEvent, SyncEvents } from "@/utils/sync-events";
+import {
+    LossSummaryCard,
+    TerminalClosureModal,
+    RevivalPromptModal,
+    isEntityLost,
+    isManagerOrAdminUser,
+} from "@/components/detail/TerminalLifecycleControls";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
@@ -321,6 +332,11 @@ export default function DealDetailScreen() {
     const [valuationNotice, setValuationNotice] = useState<string | null>(null);
     const [showCostSheet, setShowCostSheet] = useState(false);
     const [selectedStageIntel, setSelectedStageIntel] = useState<SelectedStageIntelPayload | null>(null);
+    const auth = useAuthOptional();
+    const user = auth?.user ?? null;
+    const [showMarkLostModal, setShowMarkLostModal] = useState(false);
+    const [showReviveModal, setShowReviveModal] = useState(false);
+    const [lifecycleSubmitting, setLifecycleSubmitting] = useState(false);
     const lastFetchRef = useRef<number>(0);
 
     const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
@@ -774,6 +790,33 @@ export default function DealDetailScreen() {
                         .join("\n"),
                 }),
         },
+        ...(!isEntityLost(deal, stageLabel) && String(stageLabel || "").toLowerCase() !== "closed won"
+            ? [
+                  {
+                      key: "mark_lost",
+                      label: "Mark Lost",
+                      icon: "close-circle-outline" as const,
+                      color: "#EF4444",
+                      onPress: () => setShowMarkLostModal(true),
+                  },
+              ]
+            : isEntityLost(deal, stageLabel)
+              ? [
+                    {
+                        key: "revive",
+                        label: "Revive",
+                        icon: (isManagerOrAdminUser(user) ? "refresh-circle-outline" : "lock-closed-outline") as any,
+                        color: isManagerOrAdminUser(user) ? "#10B981" : "#94A3B8",
+                        onPress: () => {
+                            if (!isManagerOrAdminUser(user)) {
+                                Alert.alert("Permission Denied", "Only Managers or Admins can revive a lost deal.");
+                                return;
+                            }
+                            setShowReviveModal(true);
+                        },
+                    },
+                ]
+              : []),
     ];
 
     return (
@@ -864,6 +907,11 @@ export default function DealDetailScreen() {
                 {/* 1. Details */}
                 <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <LossSummaryCard
+                            closingDetails={deal?.closingDetails}
+                            stageLabel={stageLabel}
+                            entityType="Deal"
+                        />
                         <DetailCard>
                             <DetailSectionHeader
                                 title="Marketing & Assignment"
@@ -2113,6 +2161,59 @@ export default function DealDetailScreen() {
                     </View>
                 </View>
             </Modal>
+
+            <TerminalClosureModal
+                visible={showMarkLostModal}
+                entityType="Deal"
+                entityLabel={`${unitNo}${projectName && projectName !== "—" ? ` • ${projectName}` : ""}`}
+                submitting={lifecycleSubmitting}
+                onClose={() => setShowMarkLostModal(false)}
+                onSubmit={async (payload) => {
+                    if (!id) return;
+                    setLifecycleSubmitting(true);
+                    try {
+                        const res = await markDealAsLost(String(id), payload);
+                        if (res?.data) setDeal(res.data);
+                        emitSyncEvent(SyncEvents.DEAL_UPDATED, { id: String(id) });
+                        setShowMarkLostModal(false);
+                        await fetchData(true);
+                        const cancelled = res?.cascade?.cancelledActivitiesCount || 0;
+                        Alert.alert(
+                            "Deal Marked Closed Lost",
+                            cancelled > 0
+                                ? `Deal marked Closed Lost, inventory unlocked if available, and ${cancelled} pending task(s) cancelled.`
+                                : "Deal marked Closed Lost and inventory unlocked if available."
+                        );
+                    } catch (e: any) {
+                        Alert.alert("Error", e?.response?.data?.error || e?.message || "Failed to mark deal as lost.");
+                    } finally {
+                        setLifecycleSubmitting(false);
+                    }
+                }}
+            />
+
+            <RevivalPromptModal
+                visible={showReviveModal}
+                entityType="Deal"
+                submitting={lifecycleSubmitting}
+                onClose={() => setShowReviveModal(false)}
+                onSubmit={async (reason) => {
+                    if (!id) return;
+                    setLifecycleSubmitting(true);
+                    try {
+                        const res = await reviveDeal(String(id), { targetStage: "Open", reason });
+                        if (res?.data) setDeal(res.data);
+                        emitSyncEvent(SyncEvents.DEAL_UPDATED, { id: String(id) });
+                        setShowReviveModal(false);
+                        await fetchData(true);
+                        Alert.alert("Deal Revived", "Deal moved back to Open stage.");
+                    } catch (e: any) {
+                        Alert.alert("Revival Blocked", e?.response?.data?.error || e?.message || "Unable to revive deal.");
+                    } finally {
+                        setLifecycleSubmitting(false);
+                    }
+                }}
+            />
         </View>
     );
 }
