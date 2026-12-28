@@ -384,4 +384,80 @@ describe('UnifiedMatchCenter', () => {
       expect(queryByText('Dispatch Strategy')).toBeNull();
     });
   });
+
+  it('opens AddActivity directly on Site Visit with selected matched deals pre-filled in visitedProperties when Visit is tapped', () => {
+    const sampleMatches = [
+      {
+        _id: 'deal-88',
+        inventoryId: 'inv-88',
+        unitNo: 'C-301',
+        block: 'C Block',
+        projectName: 'Skyline Residency',
+        stage: 'Open',
+        price: 9500000,
+        score: 91,
+      },
+      {
+        _id: 'deal-89',
+        inventoryId: 'inv-89',
+        unitNo: 'D-402',
+        block: 'D Block',
+        projectName: 'Green Heights',
+        stage: 'Quote',
+        price: 11200000,
+        score: 86,
+      },
+    ];
+
+    const { getByText, getByLabelText } = render(
+      <UnifiedMatchCenter
+        mode="lead"
+        entityId="lead-888"
+        entity={{ _id: 'lead-888', firstName: 'Karan', lastName: 'Malhotra' }}
+        matches={sampleMatches}
+      />
+    );
+
+    fireEvent.press(getByLabelText('Select C-301 • Skyline Residency'));
+    fireEvent.press(getByLabelText('Select D-402 • Green Heights'));
+    fireEvent.press(getByText('Visit'));
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/add-activity',
+      params: expect.objectContaining({
+        id: 'lead-888',
+        type: 'Lead',
+        actType: 'Site Visit',
+        entityId: 'lead-888',
+        entityType: 'Lead',
+        activityType: 'Site Visit',
+        visitedProperties: JSON.stringify([
+          {
+            project: 'Skyline Residency',
+            block: 'C Block',
+            unitNo: 'C-301',
+            property: 'C-301',
+            inventoryId: 'inv-88',
+            dealId: 'deal-88',
+            result: '',
+            feedback: '',
+            interestLevel: 'Warm',
+            nextAction: 'None',
+          },
+          {
+            project: 'Green Heights',
+            block: 'D Block',
+            unitNo: 'D-402',
+            property: 'D-402',
+            inventoryId: 'inv-89',
+            dealId: 'deal-89',
+            result: '',
+            feedback: '',
+            interestLevel: 'Warm',
+            nextAction: 'None',
+          },
+        ]),
+      }),
+    });
+  });
 });

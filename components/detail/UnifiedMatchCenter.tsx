@@ -567,16 +567,59 @@ export function UnifiedMatchCenter({
     };
 
     const handleScheduleVisit = () => {
+        const selectedMatches = dispatchTargetIds
+            .map((targetId) => safeMatches.find((m: any, idx: number) => String(m?._id || idx) === targetId))
+            .filter(Boolean);
+
+        const toVisitStop = (item: any) => {
+            const proj =
+                extractLookupLabel(item?.projectName || item?.projectId?.name || item?.inventoryId?.projectName) || "";
+            const blk =
+                extractLookupLabel(item?.block || item?.inventoryId?.block || item?.location) || "General";
+            const unit = String(
+                item?.unitNo || item?.unitNumber || item?.inventoryId?.unitNo || item?.inventoryId?.unitNumber || ""
+            ).trim();
+            const invId = item?.inventoryId?._id || (typeof item?.inventoryId === "string" ? item.inventoryId : undefined);
+            const dealId = mode === "lead" ? item?._id : entityId;
+
+            return {
+                project: proj,
+                block: blk,
+                unitNo: unit,
+                property: unit,
+                ...(invId ? { inventoryId: String(invId) } : {}),
+                ...(dealId ? { dealId: String(dealId) } : {}),
+                result: "",
+                feedback: "",
+                interestLevel: "Warm",
+                nextAction: "None",
+            };
+        };
+
+        const prefillProperties =
+            mode === "lead"
+                ? selectedMatches.map(toVisitStop).filter((p) => p.project || p.unitNo)
+                : entity
+                  ? [toVisitStop(entity)].filter((p) => p.project || p.unitNo)
+                  : [];
+
         const summaryNote =
-            dispatchTargetIds.length > 0
-                ? `Site visit for ${dispatchTargetIds.length} matched ${mode === "deal" ? "lead(s)" : "property(s)"}`
-                : "Site visit from Match Center";
+            prefillProperties.length > 0
+                ? `Site visit for ${prefillProperties.length} matched ${mode === "deal" ? "property" : "property(s)"}`
+                : dispatchTargetIds.length > 0
+                  ? `Site visit for ${dispatchTargetIds.length} matched ${mode === "deal" ? "lead(s)" : "property(s)"}`
+                  : "Site visit from Match Center";
+
         router.push({
             pathname: "/add-activity",
             params: {
+                id: entityId,
+                type: mode === "deal" ? "Deal" : "Lead",
+                actType: "Site Visit",
                 entityType: mode === "deal" ? "Deal" : "Lead",
                 entityId,
                 activityType: "Site Visit",
+                visitedProperties: JSON.stringify(prefillProperties),
                 notes: summaryNote,
             },
         } as any);

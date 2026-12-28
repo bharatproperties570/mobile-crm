@@ -115,9 +115,46 @@ export default function AddActivityScreen() {
     const params = useLocalSearchParams<{
         id?: string;
         type?: string;
+        entityId?: string;
+        entityType?: string;
         subject?: string;
         actType?: string;
+        activityType?: string;
+        visitedProperties?: string;
+        notes?: string;
     }>();
+
+    const resolvedParamId = Array.isArray(params.id)
+        ? params.id[0]
+        : params.id || (Array.isArray(params.entityId) ? params.entityId[0] : params.entityId);
+    const resolvedParamType = Array.isArray(params.type)
+        ? params.type[0]
+        : params.type || (Array.isArray(params.entityType) ? params.entityType[0] : params.entityType);
+    const resolvedActType = Array.isArray(params.actType)
+        ? params.actType[0]
+        : params.actType || (Array.isArray(params.activityType) ? params.activityType[0] : params.activityType);
+    const resolvedNotes = Array.isArray(params.notes) ? params.notes[0] : params.notes;
+    const resolvedVisitedProperties = useMemo(() => {
+        const raw = Array.isArray(params.visitedProperties) ? params.visitedProperties[0] : params.visitedProperties;
+        if (!raw) return [] as any[];
+        try {
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return [];
+            return parsed
+                .filter((p: any) => p && (p.project || p.property || p.unitNo))
+                .map((p: any) => ({
+                    ...p,
+                    project: String(p.project || p.projectName || ""),
+                    block: String(p.block || "General"),
+                    unitNo: String(p.unitNo || p.property || p.unitNumber || ""),
+                    property: String(p.property || p.unitNo || p.unitNumber || ""),
+                    interestLevel: p.interestLevel || "Warm",
+                    nextAction: p.nextAction || "None",
+                }));
+        } catch {
+            return [];
+        }
+    }, [params.visitedProperties]);
     const { users, findUser, refreshUsers } = useUsers();
     const { projects, refreshProjects } = useProjects();
     const { leadMasterFields, refreshLookups } = useLookup();
@@ -131,17 +168,17 @@ export default function AddActivityScreen() {
 
     // Core Form State
     const [formData, setFormData] = useState({
-        type: (params.actType || "Call") as any,
+        type: (resolvedActType || "Call") as any,
         subject: params.subject || "",
         dueDate: new Date().toISOString().split("T")[0],
         dueTime: new Date().toTimeString().slice(0, 5),
         priority: "Normal" as any,
         status: "Pending" as any,
         assignedTo: (currentUser?.id || currentUser?._id || "") as string,
-        description: "",
+        description: resolvedNotes || "",
         clientFeedback: "",
         details: {
-            purpose: "",
+            purpose: resolvedActType === "Site Visit" ? "First Visit (Solo)" : "",
             duration: "15",
             callOutcome: "",
             meetingType: "Office",
@@ -154,7 +191,7 @@ export default function AddActivityScreen() {
             completionTime: new Date().toTimeString().slice(0, 5),
             visitConfirmation: "Confirmed",
             sendUnitLocation: true,
-            visitedProperties: [] as any[],
+            visitedProperties: resolvedVisitedProperties as any[],
             tasks: [{ subject: '', reminder: false, reminderTime: '10:00' }] as any[],
         }
     });
@@ -170,7 +207,7 @@ export default function AddActivityScreen() {
     const [searchText, setSearchText] = useState("");
     const [searchResults, setSearchResults] = useState<RelatedItem[]>([]);
 
-    const [selectedProjects, setSelectedProjects] = useState<any[]>([]);
+    const [selectedProjects, setSelectedProjects] = useState<any[]>(() => resolvedVisitedProperties);
     const [isProjectModalVisible, setIsProjectModalVisible] = useState(false);
     const [isBlockModalVisible, setIsBlockModalVisible] = useState(false);
     const [isUnitModalVisible, setIsUnitModalVisible] = useState(false);
@@ -241,30 +278,30 @@ export default function AddActivityScreen() {
             refreshLookups();
 
             // 1. Resolve initial entity if passed
-            if (params.id && params.type) {
+            if (resolvedParamId && resolvedParamType) {
                 let name = "Loading...";
                 let mobile = "";
-                if (params.type === "Lead") {
-                    const leadRes = await safeApiCallSingle<Lead>(() => getLeadById(params.id!));
+                if (resolvedParamType === "Lead") {
+                    const leadRes = await safeApiCallSingle<Lead>(() => getLeadById(resolvedParamId));
                     if (!leadRes.error && leadRes.data) {
                         name = leadName(leadRes.data);
                         mobile = leadRes.data.mobile || "";
                     }
-                } else if (params.type === "Deal") {
-                    const dealRes = await getDealById(params.id);
+                } else if (resolvedParamType === "Deal") {
+                    const dealRes = await getDealById(resolvedParamId);
                     const d = dealRes?.data ?? dealRes;
                     if (d) {
                         name = d.dealId || [d.projectName, d.unitNo].filter(Boolean).join(" - ") || "Deal";
                         mobile = d.contactEmail || ""; // Deals don't always have mobile at top level, but let's keep it safe
                     }
-                } else if (params.type === "Contact") {
-                    const conRes = await getContactById(params.id);
+                } else if (resolvedParamType === "Contact") {
+                    const conRes = await getContactById(resolvedParamId);
                     if (!conRes.error && conRes.data) {
                         name = contactFullName(conRes.data);
                         mobile = conRes.data.phones?.[0]?.number || "";
                     }
-                } else if (params.type === "Company") {
-                    const compRes = await getCompanyById(params.id);
+                } else if (resolvedParamType === "Company") {
+                    const compRes = await getCompanyById(resolvedParamId);
                     if (compRes?.success && compRes.data) {
                         name = compRes.data.name;
                         mobile = compRes.data.phone || "";
@@ -272,23 +309,31 @@ export default function AddActivityScreen() {
                         name = compRes.name;
                         mobile = compRes.phone || "";
                     }
-                } else if (params.type === "Inventory") {
-                    const invRes = await api.get(`/inventory/${params.id}`);
+                } else if (resolvedParamType === "Inventory") {
+                    const invRes = await api.get(`/inventory/${resolvedParamId}`);
                     if (invRes.data?.success && invRes.data.data) {
                         const inv = invRes.data.data;
                         name = `Unit ${inv.unitNumber || inv.unitNo} - ${inv.projectName || "Property"}`;
                         mobile = inv.ownerPhone || "";
                     }
                 }
-                setSelectedEntity({ id: params.id, type: params.type as any, name, mobile });
+                setSelectedEntity({ id: resolvedParamId, type: resolvedParamType as any, name, mobile });
+                if (resolvedVisitedProperties.length > 0) {
+                    setSelectedProjects(resolvedVisitedProperties);
+                }
                 
                 setFormData(prev => ({ 
                     ...prev, 
-                    type: (params.actType || prev.type) as any,
-                    subject: params.subject || prev.subject || `${params.actType || "Follow up"} with ${name}` 
+                    type: (resolvedActType || prev.type) as any,
+                    subject: params.subject || prev.subject || `${resolvedActType || "Follow up"} with ${name}`,
+                    description: resolvedNotes || prev.description,
+                    details: {
+                        ...prev.details,
+                        visitedProperties: resolvedVisitedProperties.length > 0 ? resolvedVisitedProperties : prev.details.visitedProperties,
+                    }
                 }));
-            } else if (params.id && !params.type) {
-                const actRes = await safeApiCallSingle<any>(() => getActivityById(params.id!));
+            } else if (resolvedParamId && !resolvedParamType) {
+                const actRes = await safeApiCallSingle<any>(() => getActivityById(resolvedParamId));
                 const existing = actRes.data?.data ?? actRes.data;
                 if (existing?._id) {
                     setEditingActivityId(String(existing._id));
