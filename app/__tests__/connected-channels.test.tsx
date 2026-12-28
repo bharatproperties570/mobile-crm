@@ -188,5 +188,9 @@ describe('ConnectedChannelsScreen', () => {
 
     fireEvent.press(getByText('Check Status Now'));
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/whatsapp-onboarding/status/sess-99'));
+
+    (api.post as jest.Mock).mockResolvedValue({ data: { success: true, cancelledCount: 1 } });
+    fireEvent.press(getByText('Cancel Pending'));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/whatsapp-onboarding/cancel', { sessionId: 'sess-99' }));
   });
 });

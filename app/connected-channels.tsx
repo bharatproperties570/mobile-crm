@@ -24,6 +24,7 @@ import { resolveThemeAccents } from "@/utils/themeAccents";
 import { socialService } from "@/services/social.service";
 import { marketingService } from "@/services/marketing.service";
 import {
+    cancelPendingCoexistenceSession,
     disconnectWhatsAppAccount,
     getCoexistenceStatus,
     getOAuthUrl,
@@ -65,6 +66,7 @@ export default function ConnectedChannelsScreen() {
     const [pendingCoex, setPendingCoex] = useState<any>(null);
     const [coexHealth, setCoexHealth] = useState<any>(null);
     const [checkingCoex, setCheckingCoex] = useState(false);
+    const [cancellingCoex, setCancellingCoex] = useState(false);
     const [checkingHealth, setCheckingHealth] = useState(false);
 
     // Baileys QR Pairing Modal State
@@ -101,7 +103,7 @@ export default function ConnectedChannelsScreen() {
             if (pRes.status === "fulfilled") setPortalStatus(pRes.value);
             if (coexRes.status === "fulfilled") {
                 const rawPending = coexRes.value;
-                setPendingCoex(rawPending?.session || rawPending?.data || (rawPending?.sessionId ? rawPending : null));
+                setPendingCoex(rawPending?.session || rawPending?.data || ((rawPending?.sessionId || rawPending?._id) ? rawPending : null));
             }
         } finally {
             setLoading(false);
@@ -208,7 +210,7 @@ export default function ConnectedChannelsScreen() {
     };
 
     const handleOpenCoexistenceConnect = async () => {
-        const bridgeUrl = "https://crm.bharatproperties.co/settings?tab=integrations";
+        const bridgeUrl = "https://crm.bharatproperties.co/profile";
         try {
             if (typeof WebBrowser?.openBrowserAsync === "function") {
                 await WebBrowser.openBrowserAsync(bridgeUrl);
@@ -222,15 +224,16 @@ export default function ConnectedChannelsScreen() {
     };
 
     const handleCheckCoexistenceStatus = async () => {
-        if (!pendingCoex?.sessionId) {
+        const sessionId = pendingCoex?.sessionId || pendingCoex?._id;
+        if (!sessionId) {
             loadAll(true);
             return;
         }
         setCheckingCoex(true);
         try {
-            const res = await getCoexistenceStatus(String(pendingCoex.sessionId));
+            const res = await getCoexistenceStatus(String(sessionId));
             const st = res?.session?.onboardingStatus || res?.onboardingStatus;
-            if (st === "ACTIVE" || st === "COMPLETED") {
+            if (st === "ACTIVE" || st === "COMPLETED" || st === "CONNECTED") {
                 Alert.alert("Coexistence Active", "WhatsApp Business App is now connected and syncing with CRM.");
             } else {
                 Alert.alert(
@@ -243,6 +246,22 @@ export default function ConnectedChannelsScreen() {
             Alert.alert("Check Failed", err?.response?.data?.error || err?.message || "Could not verify Coexistence session.");
         } finally {
             setCheckingCoex(false);
+        }
+    };
+
+    const handleCancelPendingCoex = async () => {
+        const sessionId = pendingCoex?.sessionId || pendingCoex?._id;
+        if (cancellingCoex) return;
+        setCancellingCoex(true);
+        try {
+            await cancelPendingCoexistenceSession(sessionId ? String(sessionId) : undefined);
+            setPendingCoex(null);
+            Alert.alert("Cancelled", "Pending handshake discarded. You can link your WhatsApp Business App anytime.");
+            await loadAll(true);
+        } catch (err: any) {
+            Alert.alert("Cancel Failed", err?.response?.data?.error || err?.message || "Could not cancel pending session.");
+        } finally {
+            setCancellingCoex(false);
         }
     };
 
@@ -366,12 +385,12 @@ export default function ConnectedChannelsScreen() {
             secondaryLabel: coexAccount
                 ? "Disconnect"
                 : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
-                    ? "Connect via Web"
+                    ? (cancellingCoex ? "Cancelling..." : "Cancel Pending")
                     : undefined,
             onSecondary: coexAccount
                 ? () => handleDisconnectCoex(String(coexAccount._id || coexAccount.id))
                 : pendingCoex?.onboardingStatus === "HANDSHAKE_PENDING"
-                    ? handleOpenCoexistenceConnect
+                    ? handleCancelPendingCoex
                     : undefined,
         },
         {

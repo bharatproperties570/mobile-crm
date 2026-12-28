@@ -116,6 +116,11 @@ export const getPendingCoexistenceSession = async () => {
     return res.data;
 };
 
+export const cancelPendingCoexistenceSession = async (sessionId?: string) => {
+    const res = await api.post("/whatsapp-onboarding/cancel", { ...(sessionId ? { sessionId } : {}) });
+    return res.data;
+};
+
 export const getCoexistenceStatus = async (sessionId: string) => {
     const res = await api.get(`/whatsapp-onboarding/status/${encodeURIComponent(sessionId)}`);
     return res.data;
