@@ -790,33 +790,23 @@ export default function DealDetailScreen() {
                         .join("\n"),
                 }),
         },
-        ...(!isEntityLost(deal, stageLabel) && String(stageLabel || "").toLowerCase() !== "closed won"
+        ...(isEntityLost(deal, stageLabel)
             ? [
                   {
-                      key: "mark_lost",
-                      label: "Mark Lost",
-                      icon: "close-circle-outline" as const,
-                      color: "#EF4444",
-                      onPress: () => setShowMarkLostModal(true),
+                      key: "revive",
+                      label: "Revive",
+                      icon: (isManagerOrAdminUser(user) ? "refresh-circle-outline" : "lock-closed-outline") as any,
+                      color: isManagerOrAdminUser(user) ? "#10B981" : "#94A3B8",
+                      onPress: () => {
+                          if (!isManagerOrAdminUser(user)) {
+                              Alert.alert("Permission Denied", "Only Managers or Admins can revive a lost deal.");
+                              return;
+                          }
+                          setShowReviveModal(true);
+                      },
                   },
               ]
-            : isEntityLost(deal, stageLabel)
-              ? [
-                    {
-                        key: "revive",
-                        label: "Revive",
-                        icon: (isManagerOrAdminUser(user) ? "refresh-circle-outline" : "lock-closed-outline") as any,
-                        color: isManagerOrAdminUser(user) ? "#10B981" : "#94A3B8",
-                        onPress: () => {
-                            if (!isManagerOrAdminUser(user)) {
-                                Alert.alert("Permission Denied", "Only Managers or Admins can revive a lost deal.");
-                                return;
-                            }
-                            setShowReviveModal(true);
-                        },
-                    },
-                ]
-              : []),
+            : []),
     ];
 
     return (
@@ -2069,6 +2059,16 @@ export default function DealDetailScreen() {
                                     Alert.alert("Sync Failed", err?.response?.data?.message || "Could not sync rental mandate.");
                                 }
                             },
+                        }]
+                        : []),
+                    ...(!isEntityLost(deal, stageLabel) && String(stageLabel || "").toLowerCase() !== "closed won"
+                        ? [{
+                            key: "mark_lost",
+                            label: "Mark Lost",
+                            subtitle: "Close deal with lost reason & competitor details",
+                            icon: "close-circle-outline" as const,
+                            color: "#EF4444",
+                            onPress: () => setShowMarkLostModal(true),
                         }]
                         : []),
                 ]}

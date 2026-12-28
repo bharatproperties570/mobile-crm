@@ -821,17 +821,6 @@ export default function ContactsScreen() {
                 {isAlphaSort ? renderAlphabetIndex() : null}
             </View>
 
-            {/* Floating "+" Action Button matching Contact Details */}
-            <TouchableOpacity
-                style={[styles.fab, { backgroundColor: accents.primary, shadowColor: accents.primary }]}
-                onPress={() => router.push("/add-contact")}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel="Create contact"
-            >
-                <Ionicons name="add" size={28} color="#fff" />
-            </TouchableOpacity>
-
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
                 <Pressable
@@ -1456,21 +1445,6 @@ const styles = StyleSheet.create({
         gap: 10,
     },
     emptyText: { fontSize: 14, fontWeight: "600", textAlign: "center" },
-
-    fab: {
-        position: "absolute",
-        bottom: 92,
-        right: 92,
-        width: 54,
-        height: 54,
-        borderRadius: 27,
-        justifyContent: "center",
-        alignItems: "center",
-        elevation: 8,
-        shadowOpacity: 0.35,
-        shadowRadius: 10,
-        shadowOffset: { width: 0, height: 5 },
-    },
 
     /* Modals */
     modalOverlay: { flex: 1, backgroundColor: "rgba(11, 30, 61, 0.55)", justifyContent: "flex-end" },

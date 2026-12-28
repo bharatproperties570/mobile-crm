@@ -471,5 +471,13 @@ describe('LeadDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
     expect(getAllByText(/0d · 0 acts/).length).toBeGreaterThanOrEqual(5);
     fireEvent.press(getByText('Opportunity'));
     expect(getByText('Opportunity Stage Journey')).toBeTruthy();
+
+    // Sequence & Mark Lost moved from Hero Header into Quick Add Action Panel
+    expect(queryByText('Sequence')).toBeNull();
+    expect(queryByText('Mark Lost')).toBeNull();
+    fireEvent.press(getByLabelText('Quick add action'));
+    expect(getByText('Lead Quick Actions')).toBeTruthy();
+    expect(getByText('Sequence')).toBeTruthy();
+    expect(getByText('Mark Lost')).toBeTruthy();
   });
 });

@@ -458,11 +458,16 @@ describe('DealDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
       },
     });
 
-    const { getAllByText, getByTestId, getByText, queryByText } = render(<DealDetailScreen />);
+    const { getAllByText, getByLabelText, getByTestId, getByText, queryByText } = render(<DealDetailScreen />);
 
     await waitFor(() => expect(getByText('Deal Details')).toBeTruthy(), { timeout: 4000 });
     expect(queryByText('Promote')).toBeNull();
+    expect(queryByText('Mark Lost')).toBeNull();
     expect(getByText('Share')).toBeTruthy();
+    fireEvent.press(getByLabelText('Quick add action'));
+    expect(getByText('Deal Command Actions')).toBeTruthy();
+    expect(getByText('Mark Lost')).toBeTruthy();
+    fireEvent.press(getByLabelText('Close Deal Command Actions'));
     expect(getAllByText('Match')).toHaveLength(1);
     await waitFor(() => expect(getByText('Matched Leads')).toBeTruthy(), { timeout: 4000 });
     expect(queryByText('Negotiation · Sell')).toBeNull();

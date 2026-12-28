@@ -412,12 +412,16 @@ export default function AddContactScreen() {
                             </View>
                             <View style={{ flex: 1 }}>
                                 <Field label="First Name" required>
-                                    <Input value={form.firstName} onChangeText={set("firstName")} placeholder="John" />
+                                    <Input value={form.firstName} onChangeText={set("firstName")} placeholder="e.g. John" />
                                 </Field>
                             </View>
                         </View>
-                        <Input label="Last Name" value={form.lastName} onChangeText={set("lastName")} placeholder="Doe" />
-                        <Input label="Father's Name" value={form.fatherName} onChangeText={set("fatherName")} placeholder="Father's Name" />
+                        <Field label="Last Name">
+                            <Input value={form.lastName} onChangeText={set("lastName")} placeholder="e.g. Doe" />
+                        </Field>
+                        <Field label="Father's Name">
+                            <Input value={form.fatherName} onChangeText={set("fatherName")} placeholder="Enter father's name" />
+                        </Field>
                         
                         <Field label="Phone Numbers" required>
                             {form.phones.map((p, idx) => (
@@ -461,8 +465,8 @@ export default function AddContactScreen() {
                             </TouchableOpacity>
                         </Field>
 
-                        <Field>
-                            <Input label="Notes" value={form.description} onChangeText={set("description")} placeholder="Personal profile notes..." multiline numberOfLines={3} />
+                        <Field label="Notes">
+                            <Input value={form.description} onChangeText={set("description")} placeholder="Personal profile notes..." multiline numberOfLines={3} />
                         </Field>
                     </View>
 
@@ -490,8 +494,12 @@ export default function AddContactScreen() {
                         <Field label="Pin Code">
                             <SelectButton value={form.personalAddress.pinCode} options={getLookupsByType('Pincode', form.personalAddress.postOffice || form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, pinCode: v } }))} />
                         </Field>
-                        <Input label="House No" value={form.personalAddress.hNo} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, hNo: v } }))} />
-                        <Input label="Street" value={form.personalAddress.street} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, street: v } }))} />
+                        <Field label="House No">
+                            <Input value={form.personalAddress.hNo} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, hNo: v } }))} placeholder="e.g. 124 / Plot 8" />
+                        </Field>
+                        <Field label="Street">
+                            <Input value={form.personalAddress.street} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, street: v } }))} placeholder="e.g. Sector 17 Market" />
+                        </Field>
                     </View>
 
                     <SectionHeader title="Professional Info" icon="💼" subtitle="Work and industry details" />
@@ -505,7 +513,9 @@ export default function AddContactScreen() {
                         <Field label="Designation">
                             <SelectButton value={form.designation} options={getLookupsByType('ProfessionalDesignation', form.professionSubCategory).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={set("designation")} />
                         </Field>
-                        <Input label="Company" value={form.company} onChangeText={set("company")} placeholder="e.g. Google" icon="business-outline" />
+                        <Field label="Company">
+                            <Input value={form.company} onChangeText={set("company")} placeholder="e.g. Bharat Properties" icon="business-outline" />
+                        </Field>
                     </View>
 
                     <SectionHeader title="Personal & System" icon="🛡️" subtitle="Internal system details" />
@@ -517,8 +527,16 @@ export default function AddContactScreen() {
                             <SelectButton value={form.maritalStatus} options={(leadMasterFields?.maritalStatuses || ["Single", "Married"]).map((v: string) => ({ label: v, value: v }))} onSelect={set("maritalStatus")} />
                         </Field>
                         <View style={styles.row}>
-                            <View style={{ flex: 1 }}><Input label="DOB" value={form.birthDate} onChangeText={set("birthDate")} placeholder="YYYY-MM-DD" /></View>
-                            <View style={{ flex: 1 }}><Input label="Anniversary" value={form.anniversaryDate} onChangeText={set("anniversaryDate")} placeholder="YYYY-MM-DD" /></View>
+                            <View style={{ flex: 1 }}>
+                                <Field label="DOB">
+                                    <Input value={form.birthDate} onChangeText={set("birthDate")} placeholder="YYYY-MM-DD" />
+                                </Field>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Field label="Anniversary">
+                                    <Input value={form.anniversaryDate} onChangeText={set("anniversaryDate")} placeholder="YYYY-MM-DD" />
+                                </Field>
+                            </View>
                         </View>
 
                         <Field label="Team Assignment">

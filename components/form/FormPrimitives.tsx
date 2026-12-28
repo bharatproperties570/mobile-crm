@@ -274,7 +274,7 @@ export function FormInput({
         left: icon ? 40 : 14,
         top: labelAnim.interpolate({
             inputRange: [0, 1],
-            outputRange: [17, -9],
+            outputRange: [multiline ? 14 : 17, -9],
         }),
         fontSize: labelAnim.interpolate({
             inputRange: [0, 1],
@@ -287,8 +287,10 @@ export function FormInput({
         backgroundColor: isFocused || value ? ft.cardBg : "transparent",
         paddingHorizontal: 5,
         fontWeight: "700" as const,
-        zIndex: 1,
+        zIndex: 2,
     };
+
+    const resolvedPlaceholder = label ? (isFocused && !value ? placeholder : "") : placeholder;
 
     return (
         <View
@@ -302,7 +304,7 @@ export function FormInput({
                 multiline && { height: "auto", minHeight: 96 },
             ]}
         >
-            {!!label && <Animated.Text style={labelStyle}>{label}</Animated.Text>}
+            {!!label && <Animated.Text pointerEvents="none" style={labelStyle}>{label}</Animated.Text>}
             <View style={styles.inputInner}>
                 {!!icon && (
                     <Ionicons
@@ -320,7 +322,7 @@ export function FormInput({
                     ]}
                     value={value}
                     onChangeText={onChangeText}
-                    placeholder={isFocused && label ? "" : placeholder}
+                    placeholder={resolvedPlaceholder}
                     placeholderTextColor={ft.mutedText}
                     keyboardType={keyboardType}
                     multiline={multiline}

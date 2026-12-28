@@ -706,30 +706,14 @@ export default function LeadDetailScreen() {
                     : Alert.alert("No Phone", "Contact number not available"),
         },
         {
-            key: "sequence",
-            label: "Sequence",
-            icon: "repeat-outline",
-            color: "#8B5CF6",
-            onPress: () => router.push(`/sequences?id=${id}&module=leads`),
-        },
-        {
             key: "share",
             label: "Share",
             icon: "share-social-outline",
             color: "#A78BFA",
             onPress: shareLeadSummary,
         },
-        ...(!isEntityLost(lead, resolvedStage)
+        ...(isEntityLost(lead, resolvedStage)
             ? [
-                  {
-                      key: "mark_lost",
-                      label: "Mark Lost",
-                      icon: "close-circle-outline" as const,
-                      color: "#EF4444",
-                      onPress: () => setShowMarkLostModal(true),
-                  },
-              ]
-            : [
                   {
                       key: "revive",
                       label: "Revive",
@@ -743,7 +727,8 @@ export default function LeadDetailScreen() {
                           setShowReviveModal(true);
                       },
                   },
-              ]),
+              ]
+            : []),
     ];
 
     const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
@@ -1589,6 +1574,26 @@ export default function LeadDetailScreen() {
                             }
                         },
                     },
+                    {
+                        key: "sequence",
+                        label: "Sequence",
+                        subtitle: "Enroll or manage follow-up sequences",
+                        icon: "repeat-outline",
+                        color: "#8B5CF6",
+                        onPress: () => router.push(`/sequences?id=${id}&module=leads`),
+                    },
+                    ...(!isEntityLost(lead, resolvedStage)
+                        ? [
+                              {
+                                  key: "mark_lost",
+                                  label: "Mark Lost",
+                                  subtitle: "Close lead with lost reason & remarks",
+                                  icon: "close-circle-outline" as const,
+                                  color: "#EF4444",
+                                  onPress: () => setShowMarkLostModal(true),
+                              },
+                          ]
+                        : []),
                 ]}
             />
 

@@ -199,4 +199,14 @@ describe('ContactsScreen PII Logging & Action Integrity (M16-R2.24 WP1)', () => 
     expect(getByText('Sort Contacts')).toBeTruthy();
     expect(getByText('Order relationships by date or name')).toBeTruthy();
   });
+
+  it('does not render a bottom floating "+" FAB on Contacts list screen (matching other list tabs)', async () => {
+    const { getByText, getByLabelText, queryByLabelText } = render(<ContactsScreen />);
+
+    await waitFor(() => expect(getByText('Priya Sharma')).toBeTruthy());
+
+    expect(queryByLabelText('Quick add action')).toBeNull();
+    expect(queryByLabelText('Create contact')).toBeNull();
+    expect(getByLabelText('Add contact')).toBeTruthy();
+  });
 });
