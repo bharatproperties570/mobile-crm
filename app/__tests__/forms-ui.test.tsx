@@ -110,25 +110,32 @@ jest.mock('@/context/ThemeContext', () => ({
     }),
 }));
 
+const MOCK_LOOKUPS = [
+    { _id: 'l-1', lookup_value: 'Hot' },
+    { _id: 'l-2', lookup_value: 'Residential' },
+];
+const MOCK_USERS_LIST = [{ _id: 'u-1', name: 'Bharat Agent', fullName: 'Bharat Agent' }];
+const MOCK_TEAMS_LIST = [{ _id: 't-1', name: 'Chandigarh Sales' }];
+const MOCK_PROJECTS_LIST = [{ _id: 'p-1', name: 'Sector 17 Estate' }];
+const MOCK_FIND_USER = () => ({ _id: 'u-1', fullName: 'Bharat Agent' });
+const MOCK_NOOP = async () => {};
+
 jest.mock('@/context/LookupContext', () => ({
     useLookup: () => ({
         propertyConfig: {},
-        getLookupsByType: jest.fn(() => [
-            { _id: 'l-1', lookup_value: 'Hot' },
-            { _id: 'l-2', lookup_value: 'Residential' },
-        ]),
-        getLookupValue: jest.fn((_type: string, id: string) => id),
-        refreshLookups: jest.fn().mockResolvedValue(undefined),
+        getLookupsByType: () => MOCK_LOOKUPS,
+        getLookupValue: (_type: string, id: string) => id,
+        refreshLookups: MOCK_NOOP,
     }),
 }));
 
 jest.mock('@/context/UserContext', () => ({
     useUsers: () => ({
-        users: [{ _id: 'u-1', name: 'Bharat Agent', fullName: 'Bharat Agent' }],
-        teams: [{ _id: 't-1', name: 'Chandigarh Sales' }],
+        users: MOCK_USERS_LIST,
+        teams: MOCK_TEAMS_LIST,
         loading: false,
-        findUser: jest.fn(() => ({ _id: 'u-1', fullName: 'Bharat Agent' })),
-        refreshUsers: jest.fn(),
+        findUser: MOCK_FIND_USER,
+        refreshUsers: MOCK_NOOP,
     }),
 }));
 
@@ -145,8 +152,8 @@ const safeJson = (val: any): string => {
 
 jest.mock('@/context/ProjectContext', () => ({
     useProjects: () => ({
-        projects: [{ _id: 'p-1', name: 'Sector 17 Estate' }],
-        getProjects: jest.fn().mockResolvedValue([]),
+        projects: MOCK_PROJECTS_LIST,
+        getProjects: async () => [],
     }),
 }));
 
@@ -351,6 +358,7 @@ describe('Lead Details Unified Form UI & Themes', () => {
         expect(leadScreen.getByText('Property needs and budget')).toBeTruthy();
         expect(leadScreen.getByText('Continue')).toBeTruthy();
         expect(safeJson(leadScreen.toJSON())).not.toContain('#1DB954');
+        leadScreen.unmount();
 
         const contactScreen = render(<AddContactScreen />);
         await waitFor(() => {
@@ -359,6 +367,7 @@ describe('Lead Details Unified Form UI & Themes', () => {
         expect(contactScreen.getByText('Basic Details')).toBeTruthy();
         expect(contactScreen.getByText('Primary identity information')).toBeTruthy();
         expect(safeJson(contactScreen.toJSON())).not.toContain('#1DB954');
+        contactScreen.unmount();
     });
 
     it('renders ReviveLeadScreen and MarketingBroadcastScreen with FormHeroHeader and FormStickyFooter', async () => {
@@ -369,13 +378,15 @@ describe('Lead Details Unified Form UI & Themes', () => {
         });
         expect(reviveScreen.getByText('Step 1 of 2')).toBeTruthy();
         expect(reviveScreen.getByText('Re-Engagement Notes')).toBeTruthy();
+        reviveScreen.unmount();
 
         mockSearchParams = { dealId: 'deal-1' };
         const broadcastScreen = render(<MarketingBroadcastScreen />);
         await waitFor(() => {
             expect(broadcastScreen.getByText('Broadcast Deal')).toBeTruthy();
         });
-        expect(broadcastScreen.getByText('Select Broker Groups')).toBeTruthy();
+        expect(broadcastScreen.getByText('Broker / Company Groups')).toBeTruthy();
         expect(broadcastScreen.getByText('Distribution Channels')).toBeTruthy();
+        broadcastScreen.unmount();
     });
 });

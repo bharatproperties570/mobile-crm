@@ -180,6 +180,9 @@ export default function AddContactScreen() {
     };
 
     // Load teams & users for both Create and Edit modes
+    const usersFallbackRef = useRef(users);
+    usersFallbackRef.current = users;
+
     useEffect(() => {
         let mounted = true;
         const loadSystemLists = async () => {
@@ -190,7 +193,7 @@ export default function AddContactScreen() {
                 ]);
                 if (!mounted) return;
                 setLocalTeams(Array.isArray(teamsRes?.data) ? teamsRes.data : []);
-                const uList = usersRes?.data?.data || usersRes?.data?.records || users || [];
+                const uList = usersRes?.data?.data || usersRes?.data?.records || usersFallbackRef.current || [];
                 setLocalUsers(Array.isArray(uList) ? uList : []);
             } catch (e) {
                 console.warn("[ContactUI] System list load warning", e);
@@ -198,7 +201,7 @@ export default function AddContactScreen() {
         };
         loadSystemLists();
         return () => { mounted = false; };
-    }, [users]);
+    }, []);
 
     useEffect(() => {
         if (id) {

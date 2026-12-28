@@ -116,7 +116,7 @@ describe('ContactsScreen Contact-Detail-Style UI', () => {
     ];
     (getContacts as jest.Mock).mockImplementation(async (params: any = {}) => {
       const q = String(params?.search || '').toLowerCase();
-      const t = String(params?.type || '').toLowerCase();
+      const t = String(params?.contactType || params?.type || '').toLowerCase();
       const records = allContacts.filter((c) => {
         if (t === 'business' && !c.company) return false;
         if (t === 'individual' && c.company) return false;
@@ -163,7 +163,7 @@ describe('ContactsScreen Contact-Detail-Style UI', () => {
     // Filter to Business contacts only (server-driven)
     fireEvent.press(getByText('Business'));
     await waitFor(
-      () => expect(getContacts).toHaveBeenCalledWith(expect.objectContaining({ type: 'business' }), expect.anything()),
+      () => expect(getContacts).toHaveBeenCalledWith(expect.objectContaining({ contactType: 'business' }), expect.anything()),
       { timeout: 2500 }
     );
     await waitFor(() => expect(queryByText('Neha Verma')).toBeNull(), { timeout: 2500 });

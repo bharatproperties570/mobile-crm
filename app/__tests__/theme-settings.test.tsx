@@ -17,6 +17,20 @@ jest.mock('@/services/storage', () => ({
     },
 }));
 
+jest.mock('@react-native-async-storage/async-storage', () => ({
+    __esModule: true,
+    default: {
+        getItem: jest.fn(async (k: string) => (k in mockStore ? mockStore[k] : null)),
+        setItem: jest.fn(async (k: string, v: string) => {
+            mockStore[k] = v;
+        }),
+        removeItem: jest.fn(async (k: string) => {
+            delete mockStore[k];
+        }),
+        multiGet: jest.fn(async (keys: string[]) => keys.map((k) => [k, k in mockStore ? mockStore[k] : null])),
+    },
+}));
+
 jest.mock('expo-router', () => ({
     useRouter: () => ({ back: jest.fn(), replace: jest.fn(), push: jest.fn() }),
     useNavigation: () => ({ canGoBack: () => true }),

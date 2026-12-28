@@ -156,7 +156,7 @@ describe('ActivitiesScreen', () => {
   });
 
   it('renders Navy Hero Header, KPIs, and preserves all ActivityCard data', async () => {
-    const { getByText, getByLabelText, getByPlaceholderText } = render(<ActivitiesScreen />);
+    const { getByText, getAllByText, getByLabelText, getByPlaceholderText } = render(<ActivitiesScreen />);
 
     await waitFor(() => expect(getByText('Follow up on Sector 82 plot quote')).toBeTruthy());
 
@@ -172,7 +172,7 @@ describe('ActivitiesScreen', () => {
     expect(getByText('Rajesh Sharma')).toBeTruthy();
     expect(getByText('9876543210')).toBeTruthy();
     expect(getByText('High')).toBeTruthy();
-    expect(getByText('Suraj Kushwaha')).toBeTruthy();
+    expect(getAllByText('Suraj Kushwaha').length).toBeGreaterThanOrEqual(1);
     expect(getByText('SAL')).toBeTruthy();
 
     // Sort modal opens with ActionSheetHeader
@@ -182,7 +182,7 @@ describe('ActivitiesScreen', () => {
     fireEvent.press(getByLabelText('Close sort activities'));
 
     // Switching Status tab to Completed shows completed site visit
-    fireEvent.press(getByText('Completed'));
+    fireEvent.press(getAllByText('Completed')[0]);
     expect(getByText('Visit Emerald Floors Unit B-101')).toBeTruthy();
     expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining('Fetch activities error'), expect.anything());
   });

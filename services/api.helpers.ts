@@ -83,9 +83,10 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2, delay = 1000): Pr
             }
         }
 
+        const effectiveDelay = process.env.NODE_ENV === "test" ? Math.min(delay, 10) : delay;
         if (retries <= 0) throw err;
         console.log(`[withRetry] Retrying... (${retries} left)`);
-        await new Promise(resolve => setTimeout(resolve, delay));
+        await new Promise(resolve => setTimeout(resolve, effectiveDelay));
         return withRetry(fn, retries - 1, delay * 2);
     }
 }
@@ -160,7 +161,7 @@ export interface SafeApiSingleResponse<T> {
  */
 export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<SafeApiSingleResponse<T>> {
     try {
-        const res = await fn();
+        const res = await withRetry(fn);
         
         // Handle both raw Axios responses ({ status, data }) and unwrapped service payloads ({ success, data })
         const body =

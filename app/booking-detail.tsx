@@ -407,6 +407,20 @@ export default function BookingDetailScreen() {
                                             <Text style={[styles.linkText, { color: accents.primary }]}>Open Deal</Text>
                                         </TouchableOpacity>
                                     )}
+                                    {(booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId || ['Rent', 'Lease', 'Rental'].includes(String(booking?.type || ''))) && (
+                                        <TouchableOpacity
+                                            style={[styles.linkPill, { borderColor: "#0F766E", backgroundColor: isDark ? "rgba(15,118,110,0.18)" : "#F0FDFA" }]}
+                                            onPress={() => router.push({
+                                                pathname: "/rental/tenancies" as any,
+                                                params: (booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId)
+                                                    ? { id: String(booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId) }
+                                                    : {},
+                                            })}
+                                        >
+                                            <Ionicons name="key-outline" size={14} color="#0F766E" />
+                                            <Text style={[styles.linkText, { color: "#0F766E" }]}>Open Rental Tenancy Workspace</Text>
+                                        </TouchableOpacity>
+                                    )}
                                 </View>
                             </DetailCard>
                         </ScrollView>

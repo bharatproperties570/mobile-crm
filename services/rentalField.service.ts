@@ -664,3 +664,201 @@ export async function completeMaintenanceWork(id: string, payload: Record<string
     const res = await api.post(`/rental/maintenance/${encodeURIComponent(id)}/complete`, payload);
     return res.data;
 }
+
+// ─── Rental Parity: Search, Matching, Tenancies, Settlements, Agreements & Police ──
+export async function searchRentalProperties(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/search', { params });
+    return res.data?.data || [];
+}
+
+export async function getRentalTenantLeads(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/tenant-leads', { params });
+    return res.data?.data || [];
+}
+
+export async function matchPropertiesForTenantLead(leadId: string) {
+    const res = await api.get(`/rental/match/lead/${encodeURIComponent(leadId)}`);
+    return res.data?.data || { lead: null, matches: [], shortlistedPropertyIds: [] };
+}
+
+export async function compareRentalProperties(ids: string[]) {
+    const res = await api.get('/rental/compare', { params: { ids: ids.join(',') } });
+    return res.data?.data || [];
+}
+
+export async function shortlistRentalProperty(leadId: string, propertyId: string, notes = '') {
+    const res = await api.post(`/rental/shortlist/${encodeURIComponent(leadId)}`, { propertyId, notes });
+    return res.data?.data;
+}
+
+export async function removeShortlistedRentalProperty(leadId: string, propertyId: string) {
+    const res = await api.delete(`/rental/shortlist/${encodeURIComponent(leadId)}/${encodeURIComponent(propertyId)}`);
+    return res.data?.data;
+}
+
+export async function getAvailableRentalRms() {
+    const res = await api.get('/rental/visit-batches/rms');
+    return res.data?.data || [];
+}
+
+export async function createRentalVisitBatch(payload: {
+    tenantLeadId: string;
+    rmId?: string;
+    scheduledDate: string;
+    timeSlot?: string;
+    propertyIds: string[];
+    optimizeRoute?: boolean;
+}) {
+    const res = await api.post('/rental/visit-batches', payload);
+    return res.data?.data || res.data;
+}
+
+export async function createRentalTenancyBooking(payload: Record<string, any>) {
+    const res = await api.post('/rental/tenancies', payload);
+    return res.data?.data || res.data;
+}
+
+export async function activateRentalTenancy(tenancyId: string) {
+    const res = await api.post(`/rental/tenancies/${encodeURIComponent(tenancyId)}/activate`, {});
+    return res.data?.data || res.data;
+}
+
+export async function terminateRentalTenancy(tenancyId: string, payload: Record<string, any> = {}) {
+    const res = await api.post(`/rental/tenancies/${encodeURIComponent(tenancyId)}/terminate`, payload);
+    return res.data?.data || res.data;
+}
+
+export async function getRentalTenancyLedger(tenancyId: string) {
+    const res = await api.get(`/rental/tenancies/${encodeURIComponent(tenancyId)}/ledger`);
+    return res.data?.data || null;
+}
+
+export async function generateRentObligations(horizonMonths = 1) {
+    const res = await api.post('/rental/obligations/generate', { horizonMonths });
+    return res.data?.data || res.data;
+}
+
+export async function getRentalSettlements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/settlements', { params });
+    return res.data?.data || [];
+}
+
+export async function getRentalSettlementEligibility(tenancyId: string) {
+    const res = await api.get(`/rental/settlements/eligibility/${encodeURIComponent(tenancyId)}`);
+    return res.data?.data || null;
+}
+
+export async function createRentalSettlement(payload: Record<string, any>) {
+    const res = await api.post('/rental/settlements', payload);
+    return res.data?.data || res.data;
+}
+
+export async function approveRentalSettlement(settlementId: string, checkerRemarks = 'Approved via Mobile CRM') {
+    const res = await api.post(`/rental/settlements/${encodeURIComponent(settlementId)}/approve`, { checkerRemarks });
+    return res.data?.data || res.data;
+}
+
+export async function rejectRentalSettlement(settlementId: string, reason: string) {
+    const res = await api.post(`/rental/settlements/${encodeURIComponent(settlementId)}/reject`, { reason });
+    return res.data?.data || res.data;
+}
+
+export async function disburseRentalSettlement(settlementId: string, bankTransferRef: string) {
+    const res = await api.post(`/rental/settlements/${encodeURIComponent(settlementId)}/disburse`, { bankTransferRef });
+    return res.data?.data || res.data;
+}
+
+export async function settleMaintenanceVendorPayable(payload: {
+    tenancyId: string;
+    amount: number;
+    vendorName?: string;
+    bankTransferRef: string;
+}) {
+    const res = await api.post('/rental/settlements/vendor-payable', payload);
+    return res.data?.data || res.data;
+}
+
+export async function getRentalOwnerStatements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/statements', { params });
+    return res.data?.data || [];
+}
+
+export async function generateRentalOwnerStatement(tenancyId: string, periodKey: string) {
+    const res = await api.post('/rental/statements/generate', { tenancyId, periodKey });
+    return res.data?.data || res.data;
+}
+
+export async function approveRentalOwnerStatement(statementId: string) {
+    const res = await api.post(`/rental/statements/${encodeURIComponent(statementId)}/approve`, {
+        remarks: 'Verified against RentalLedger',
+    });
+    return res.data?.data || res.data;
+}
+
+export async function getRentalAgreements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/agreements', { params });
+    return res.data?.data || [];
+}
+
+export async function createRentalAgreement(payload: Record<string, any>) {
+    const res = await api.post('/rental/agreements', payload);
+    return res.data?.data || res.data;
+}
+
+export async function transitionRentalAgreement(
+    agreementId: string,
+    action: 'approve' | 'send-for-signature' | 'sign' | 'execute' | 'registration' | 'revise',
+    payload: Record<string, any> = {}
+) {
+    const res = await api.post(`/rental/agreements/${encodeURIComponent(agreementId)}/${action}`, payload);
+    return res.data?.data || res.data;
+}
+
+export async function reviewRentalKycCaseDecision(
+    kycId: string,
+    decision: 'Verified' | 'Rejected',
+    reviewerRemarks: string
+) {
+    const res = await api.post(`/rental/kyc/${encodeURIComponent(kycId)}/decision`, { decision, reviewerRemarks });
+    return res.data?.data || res.data;
+}
+
+export async function getRentalPoliceVerifications(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/police-verifications', { params });
+    return res.data?.data || [];
+}
+
+export async function createRentalPoliceVerification(payload: {
+    tenancyId: string;
+    district?: string;
+    policeStationName: string;
+    submissionChannel?: string;
+}) {
+    const res = await api.post('/rental/police-verifications', payload);
+    return res.data?.data || res.data;
+}
+
+export async function submitRentalPoliceVerification(id: string, payload: {
+    haryanaPoliceRefNo: string;
+    acknowledgementRef?: string;
+}) {
+    const res = await api.post(`/rental/police-verifications/${encodeURIComponent(id)}/submit`, {
+        ...payload,
+        submittedDate: new Date().toISOString(),
+    });
+    return res.data?.data || res.data;
+}
+
+export async function decideRentalPoliceVerification(
+    id: string,
+    decision: 'Verified' | 'Rejected' | 'Not Required',
+    notes: string
+) {
+    const res = await api.post(`/rental/police-verifications/${encodeURIComponent(id)}/decision`, {
+        decision,
+        rejectionReason: decision === 'Rejected' ? notes : undefined,
+        exemptionReason: decision === 'Not Required' ? notes : undefined,
+        followUpNotes: notes,
+    });
+    return res.data?.data || res.data;
+}

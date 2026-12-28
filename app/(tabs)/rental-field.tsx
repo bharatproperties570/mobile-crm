@@ -235,6 +235,42 @@ export default function RentalFieldWorkspaceScreen() {
             color: '#059669',
             route: '/rental/incentives',
         },
+        hasRentalCapability('searchMatch') && {
+            key: 'search-match',
+            title: 'Tenant Search & Matching',
+            count: 'AI FIT',
+            desc: 'Scored Rental Homes, Shortlist, Compare & Tour Planner',
+            icon: 'search-outline',
+            color: '#2563EB',
+            route: '/rental/search-match',
+        },
+        hasRentalCapability('tenancies') && {
+            key: 'tenancies',
+            title: 'Bookings, Tenancies & Ledger',
+            count: 'LEDGER',
+            desc: 'Reservations, Rent Cycles, Receipts & Trial Balances',
+            icon: 'business-outline',
+            color: '#0F766E',
+            route: '/rental/tenancies',
+        },
+        hasRentalCapability('settlements') && {
+            key: 'settlements',
+            title: 'Settlements & Owner Statements',
+            count: 'PAYOUTS',
+            desc: 'Maker-Checker Payouts, 2230 Vendor & Monthly Statements',
+            icon: 'card-outline',
+            color: '#7C3AED',
+            route: '/rental/settlements',
+        },
+        hasRentalCapability('agreementsCompliance') && {
+            key: 'agreements-compliance',
+            title: 'Agreements, KYC & Police',
+            count: '7-STAGE',
+            desc: 'Versioned E-Sign, Vault Verification & HarSamay Ref',
+            icon: 'shield-checkmark-outline',
+            color: '#4F46E5',
+            route: '/rental/agreements-compliance',
+        },
     ].filter(Boolean) as Array<{
         key: string;
         title: string;

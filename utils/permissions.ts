@@ -32,7 +32,11 @@ export type RentalFieldCapability =
   | 'visitTours'
   | 'handovers'
   | 'incentives'
-  | 'contactReveal';
+  | 'contactReveal'
+  | 'searchMatch'
+  | 'tenancies'
+  | 'settlements'
+  | 'agreementsCompliance';
 
 const KNOWN_MODULES = new Set<string>([
   'index',
@@ -62,6 +66,10 @@ const KNOWN_RENTAL_CAPS = new Set<string>([
   'handovers',
   'incentives',
   'contactReveal',
+  'searchMatch',
+  'tenancies',
+  'settlements',
+  'agreementsCompliance',
 ]);
 
 /**
@@ -243,6 +251,25 @@ export function hasRentalCapability(
   const fieldCaps = user?.mobileCapabilities?.rentalField;
   if (fieldCaps && typeof fieldCaps[capability] === 'boolean' && !isStrictRoleAdmin) {
     return fieldCaps[capability];
+  }
+
+  // Fallback mapping for expanded SaaS rental screens using standard CRM rental permissions
+  if (['searchMatch', 'tenancies', 'agreementsCompliance'].includes(capability)) {
+    if (isAdminUser(user) || hasModulePermission(user, 'rentals', 'view')) {
+      return true;
+    }
+    return Boolean(fieldCaps?.view || fieldCaps?.visitTours);
+  }
+  if (capability === 'settlements') {
+    if (
+      isAdminUser(user) ||
+      hasModulePermission(user, 'rentals', 'approve') ||
+      hasModulePermission(user, 'rentals', 'view') ||
+      Boolean(roleObj?.financialPermissions?.approvePayment)
+    ) {
+      return true;
+    }
+    return Boolean(fieldCaps?.view || fieldCaps?.incentives);
   }
 
   if (isAdminUser(user)) return true;
