@@ -37,6 +37,7 @@ import {
     sanitizeActivityFilters,
 } from "@/utils/activityFilterUtils";
 import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
+import { summarizeSiteVisitStops } from "@/utils/siteVisitSummary";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
@@ -336,6 +337,51 @@ const ActivityCard = memo(({ item, onPress, onPressEntity, onDelete, onEdit, onR
                             </View>
                         </View>
                     ) : null}
+
+                    {item.type === "Site Visit" && (() => {
+                        const svSummary = summarizeSiteVisitStops((item as any).details?.visitedProperties);
+                        if (!svSummary || (svSummary.ratedCount === 0 && svSummary.skippedCount === 0 && svSummary.arrivedCount === 0)) return null;
+                        const firstComment = svSummary.highlights.find((h) => h.comment || (h.isSkipped && h.skippedReason));
+                        return (
+                            <View style={{ marginBottom: 8, gap: 4 }}>
+                                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                                    {svSummary.avgRating !== null ? (
+                                        <View style={{ backgroundColor: darkModeActive ? "rgba(16,185,129,0.16)" : "#ECFDF5", borderColor: "rgba(16,185,129,0.3)", borderWidth: 1, borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 }}>
+                                            <Text style={{ fontSize: 10, fontWeight: "800", color: darkModeActive ? "#6EE7B7" : "#047857" }}>
+                                                ⭐ {svSummary.avgRating}/5 ({svSummary.ratedCount}/{svSummary.total})
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                    {svSummary.skippedCount > 0 ? (
+                                        <View style={{ backgroundColor: darkModeActive ? "rgba(148,163,184,0.14)" : "#F1F5F9", borderColor: cBorder, borderWidth: 1, borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 }}>
+                                            <Text style={{ fontSize: 10, fontWeight: "700", color: cSecondary }}>
+                                                ⏭️ {svSummary.skippedCount} Skipped
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                    {svSummary.arrivedCount > 0 ? (
+                                        <View style={{ backgroundColor: darkModeActive ? "rgba(37,99,235,0.16)" : "#EFF6FF", borderColor: "rgba(37,99,235,0.28)", borderWidth: 1, borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 }}>
+                                            <Text style={{ fontSize: 10, fontWeight: "700", color: darkModeActive ? "#93C5FD" : "#1D4ED8" }}>
+                                                📍 {svSummary.arrivedCount} Arrived
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                    {svSummary.revisitCount > 0 ? (
+                                        <View style={{ backgroundColor: darkModeActive ? "rgba(245,158,11,0.16)" : "#FFFBEB", borderColor: "rgba(245,158,11,0.3)", borderWidth: 1, borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 }}>
+                                            <Text style={{ fontSize: 10, fontWeight: "700", color: darkModeActive ? "#FCD34D" : "#B45309" }}>
+                                                Revisit ({svSummary.revisitCount})
+                                            </Text>
+                                        </View>
+                                    ) : null}
+                                </View>
+                                {firstComment ? (
+                                    <Text style={{ fontSize: 11, color: darkModeActive ? "#93C5FD" : "#1E40AF", fontWeight: "600" }} numberOfLines={1}>
+                                        {firstComment.comment ? `💬 "${firstComment.comment}"` : `Skip: ${firstComment.skippedReason}`}
+                                    </Text>
+                                ) : null}
+                            </View>
+                        );
+                    })()}
 
                     <View style={[styles.cardFooter, { borderTopColor: cBorder }]}>
                         <View style={styles.metaGroup}>

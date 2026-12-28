@@ -7,6 +7,7 @@ import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue, sanitizeDisplayText } from "@/utils/resolveDisplay";
+import { summarizeSiteVisitStops } from "@/utils/siteVisitSummary";
 
 export interface ProfileNoteItem {
     label: string;
@@ -350,6 +351,41 @@ export default function ActivityTimelineTab({
                                             {secondaryText}
                                         </Text>
                                     )}
+
+                                    {typeLower.includes("site visit") && (() => {
+                                        const svSummary = summarizeSiteVisitStops(details?.visitedProperties);
+                                        if (!svSummary || svSummary.highlights.length === 0) return null;
+                                        return (
+                                            <View style={{ marginTop: 6, gap: 4 }}>
+                                                {svSummary.highlights.map((h) => (
+                                                    <View
+                                                        key={`sv-stop-${h.stopNumber}`}
+                                                        style={{
+                                                            padding: 7,
+                                                            borderRadius: 8,
+                                                            backgroundColor: isDarkMode ? "rgba(255,255,255,0.04)" : "#F8FAFC",
+                                                            borderWidth: 1,
+                                                            borderColor: theme.border,
+                                                            gap: 2,
+                                                        }}
+                                                    >
+                                                        <Text style={{ fontSize: 11, fontWeight: "700", color: theme.text }}>
+                                                            Stop {h.stopNumber}: {h.project}{h.unit ? ` (Unit ${h.unit})` : ""}
+                                                            {h.rating !== null ? ` · ⭐ ${h.rating}/5` : ""}
+                                                            {h.interest ? ` · ${h.interest}` : ""}
+                                                            {h.isSkipped ? ` · ⏭️ Skipped${h.skippedReason ? ` (${h.skippedReason})` : ""}` : ""}
+                                                            {h.arrived ? " · 📍 Arrived" : ""}
+                                                        </Text>
+                                                        {h.comment ? (
+                                                            <Text style={{ fontSize: 11, color: accents.primary, fontWeight: "600" }}>
+                                                                💬 "{h.comment}"
+                                                            </Text>
+                                                        ) : null}
+                                                    </View>
+                                                ))}
+                                            </View>
+                                        );
+                                    })()}
 
                                     {isTask && (subtasks.length > 0 || taskPriority || act?.status) && (
                                         <View style={styles.taskExtraWrap}>

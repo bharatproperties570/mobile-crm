@@ -436,17 +436,26 @@ export default function ActivityDetailScreen() {
                                     {visitedProps.map((prop: any, idx: number) => {
                                         const st = String(prop.status || "READY").toUpperCase();
                                         const isSubmitted = st === "FEEDBACK_SUBMITTED" || Boolean(prop.clientRating);
-                                        const isNavigated = st === "NAVIGATED";
-                                        const isLocked = st === "LOCKED";
+                                        const isSkipped = st === "SKIPPED" || st === "REFUSED";
+                                        const isNavigated = !isSkipped && st === "NAVIGATED";
+                                        const isLocked = !isSkipped && st === "LOCKED";
 
-                                        const badgeColor = isSubmitted ? "#10B981" : isNavigated ? "#0284C7" : isLocked ? "#64748B" : "#D97706";
+                                        const badgeColor = isSubmitted ? "#10B981" : isSkipped ? "#64748B" : isNavigated ? "#0284C7" : isLocked ? "#64748B" : "#D97706";
                                         const badgeText = isSubmitted
                                             ? `⭐ ${prop.clientRating || 5}/5 Received`
-                                            : isNavigated
-                                                ? "🧭 Navigating"
-                                                : isLocked
-                                                    ? "🔒 Locked"
-                                                    : "🟢 Ready to Visit";
+                                            : isSkipped
+                                                ? "⏭️ Skipped"
+                                                : isNavigated
+                                                    ? "🧭 Navigating"
+                                                    : isLocked
+                                                        ? "🔒 Locked"
+                                                        : "🟢 Ready to Visit";
+
+                                        const fmtTime = (val?: string | Date) => {
+                                            if (!val) return "";
+                                            const d = new Date(val);
+                                            return isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+                                        };
 
                                         return (
                                             <View
@@ -457,29 +466,63 @@ export default function ActivityDetailScreen() {
                                                     backgroundColor: ft.subBoxBg,
                                                     borderWidth: 1,
                                                     borderColor: ft.cardBorder,
-                                                    flexDirection: "row",
-                                                    justifyContent: "space-between",
-                                                    alignItems: "center",
-                                                    gap: 10,
+                                                    gap: 6,
                                                 }}
                                             >
-                                                <View style={{ flex: 1 }}>
-                                                    <Text style={{ fontSize: 10, fontWeight: "800", color: ft.mutedText }}>STOP {idx + 1}</Text>
-                                                    <Text style={{ fontSize: 13, fontWeight: "700", color: ft.primaryText }} numberOfLines={1}>
-                                                        {prop.project || "Project"}{prop.block ? ` · ${prop.block}` : ""}{prop.property || prop.unitNo ? ` - Unit ${prop.property || prop.unitNo}` : ""}
-                                                    </Text>
-                                                    {prop.result || prop.clientInterest || prop.nextAction ? (
-                                                        <Text style={{ fontSize: 11, color: ft.secondaryText, marginTop: 2 }}>
-                                                            {[prop.result, prop.clientInterest, prop.nextAction && prop.nextAction !== "None" ? prop.nextAction : ""].filter(Boolean).join(" • ")}
+                                                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                                                    <View style={{ flex: 1 }}>
+                                                        <Text style={{ fontSize: 10, fontWeight: "800", color: ft.mutedText }}>STOP {idx + 1}</Text>
+                                                        <Text style={{ fontSize: 13, fontWeight: "700", color: ft.primaryText }} numberOfLines={1}>
+                                                            {prop.project || "Project"}{prop.block ? ` · ${prop.block}` : ""}{prop.property || prop.unitNo ? ` - Unit ${prop.property || prop.unitNo}` : ""}
                                                         </Text>
-                                                    ) : null}
+                                                        {prop.result || prop.clientInterest || prop.nextAction ? (
+                                                            <Text style={{ fontSize: 11, color: ft.secondaryText, marginTop: 2 }}>
+                                                                {[prop.result, prop.clientInterest, prop.nextAction && prop.nextAction !== "None" ? prop.nextAction : ""].filter(Boolean).join(" • ")}
+                                                            </Text>
+                                                        ) : null}
+                                                    </View>
+                                                    <View style={{ alignItems: "flex-end" }}>
+                                                        <Text style={{ fontSize: 11, fontWeight: "800", color: badgeColor }}>{badgeText}</Text>
+                                                        {prop.revisitRequested ? (
+                                                            <Text style={{ fontSize: 10, fontWeight: "700", color: "#F59E0B", marginTop: 2 }}>Revisit Requested</Text>
+                                                        ) : null}
+                                                    </View>
                                                 </View>
-                                                <View style={{ alignItems: "flex-end" }}>
-                                                    <Text style={{ fontSize: 11, fontWeight: "800", color: badgeColor }}>{badgeText}</Text>
-                                                    {prop.revisitRequested ? (
-                                                        <Text style={{ fontSize: 10, fontWeight: "700", color: "#F59E0B", marginTop: 2 }}>Revisit Requested</Text>
-                                                    ) : null}
-                                                </View>
+
+                                                {(prop.clientComments || (isSkipped && prop.skippedReason) || prop.arrivedAt || prop.navigatedAt || prop.feedbackAt || prop.skippedAt) ? (
+                                                    <View style={{ paddingTop: 6, borderTopWidth: 1, borderTopColor: ft.cardBorder, gap: 3 }}>
+                                                        {prop.clientComments ? (
+                                                            <Text style={{ fontSize: 11, color: ft.accentBlue, fontWeight: "600" }}>
+                                                                💬 "{prop.clientComments}"
+                                                            </Text>
+                                                        ) : null}
+                                                        {isSkipped && prop.skippedReason ? (
+                                                            <Text style={{ fontSize: 11, color: "#D97706", fontWeight: "600" }}>
+                                                                Reason: {prop.skippedReason}
+                                                            </Text>
+                                                        ) : null}
+                                                        {prop.arrivedAt ? (
+                                                            <Text style={{ fontSize: 10, color: "#059669", fontWeight: "700" }}>
+                                                                📍 GPS Arrived{typeof prop.arrivalDistanceMeters === "number" ? ` (${prop.arrivalDistanceMeters}m)` : ""} · {fmtTime(prop.arrivedAt)}
+                                                            </Text>
+                                                        ) : null}
+                                                        {!prop.arrivedAt && prop.navigatedAt ? (
+                                                            <Text style={{ fontSize: 10, color: ft.mutedText }}>
+                                                                🧭 Navigated · {fmtTime(prop.navigatedAt)}
+                                                            </Text>
+                                                        ) : null}
+                                                        {prop.feedbackAt ? (
+                                                            <Text style={{ fontSize: 10, color: ft.mutedText }}>
+                                                                🕒 Rated · {fmtTime(prop.feedbackAt)}
+                                                            </Text>
+                                                        ) : null}
+                                                        {isSkipped && prop.skippedAt ? (
+                                                            <Text style={{ fontSize: 10, color: ft.mutedText }}>
+                                                                🕒 Skipped · {fmtTime(prop.skippedAt)}
+                                                            </Text>
+                                                        ) : null}
+                                                    </View>
+                                                ) : null}
                                             </View>
                                         );
                                     })}

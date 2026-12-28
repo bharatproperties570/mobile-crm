@@ -189,6 +189,9 @@ describe("Site Visit Web CRM Parity Workflows", () => {
                     status: "FEEDBACK_SUBMITTED",
                     clientRating: 5,
                     clientInterest: "Very Interested",
+                    clientComments: "Great corner sunlight",
+                    arrivedAt: "2026-12-28T06:00:00.000Z",
+                    arrivalDistanceMeters: 18,
                     revisitRequested: true,
                 },
                 {
@@ -198,6 +201,15 @@ describe("Site Visit Web CRM Parity Workflows", () => {
                     property: "402",
                     inventoryId: "inv-2",
                     status: "LOCKED",
+                },
+                {
+                    order: 2,
+                    project: "Emerald Plaza",
+                    block: "C",
+                    property: "205",
+                    inventoryId: "inv-3",
+                    status: "SKIPPED",
+                    skippedReason: "Budget Mismatch",
                 },
             ],
         },
@@ -225,6 +237,10 @@ describe("Site Visit Web CRM Parity Workflows", () => {
         expect(getByText("⭐ 5/5 Received")).toBeTruthy();
         expect(getByText("Revisit Requested")).toBeTruthy();
         expect(getByText("🔒 Locked")).toBeTruthy();
+        expect(getByText('💬 "Great corner sunlight"')).toBeTruthy();
+        expect(getByText(/📍 GPS Arrived \(18m\)/)).toBeTruthy();
+        expect(getByText("⏭️ Skipped")).toBeTruthy();
+        expect(getByText("Reason: Budget Mismatch")).toBeTruthy();
 
         fireEvent.press(getByText("Reschedule"));
         fireEvent.changeText(getByPlaceholderText("e.g. Client requested tomorrow afternoon slot"), "Client traveling");
