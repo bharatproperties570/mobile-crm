@@ -1,20 +1,25 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
     View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
-    ActivityIndicator, Alert, SafeAreaView, Switch, Dimensions, Modal, Share, Linking, Platform
+    ActivityIndicator, Alert, SafeAreaView, Switch, Dimensions, Modal, Linking, Platform
 } from "react-native";
+import { shareContent } from "@/utils/share";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import api from "@/services/api";
+import { getDealQuoteDocument, uploadPhase11Document } from "@/services/documents.service";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 export default function AddQuote() {
     const { theme } = useTheme();
+    const ft = useFormTheme();
     const router = useRouter();
     const { dealId } = useLocalSearchParams<{ dealId: string }>();
     const { getLookupValue } = useLookup();
@@ -55,12 +60,30 @@ export default function AddQuote() {
                 if (dealRes.data) {
                     const dealData = dealRes.data.data || dealRes.data;
                     setDeal(dealData);
+                    const prevCalcs = dealData.calculations || {};
                     setFormData(prev => ({
                         ...prev,
-                        customPrice: String(dealData.price || '')
+                        customPrice: String(dealData.quotePrice || prevCalcs.basePrice || dealData.price || ''),
+                        buyerType: prevCalcs.buyerType || prev.buyerType,
+                        collectorRateId: prevCalcs.collectorRateId || prev.collectorRateId,
+                        revenueRuleId: prevCalcs.revenueRuleId || prev.revenueRuleId,
+                        gstPercent: prevCalcs.gstPercent !== undefined ? String(prevCalcs.gstPercent) : prev.gstPercent,
+                        includeGst: prevCalcs.includeGst !== undefined ? Boolean(prevCalcs.includeGst) : prev.includeGst,
+                        tdsPercent: prevCalcs.tdsPercent !== undefined ? String(prevCalcs.tdsPercent) : prev.tdsPercent,
+                        includeTds: prevCalcs.includeTds !== undefined ? Boolean(prevCalcs.includeTds) : prev.includeTds,
+                        brokeragePercent: prevCalcs.brokeragePercent !== undefined ? String(prevCalcs.brokeragePercent) : prev.brokeragePercent,
+                        includeBrokerage: prevCalcs.includeBrokerage !== undefined ? Boolean(prevCalcs.includeBrokerage) : prev.includeBrokerage,
                     }));
                     if (dealData.associatedContact) {
                         setSelectedLead(dealData.associatedContact);
+                    }
+                    if (dealData.quoteDocumentId) {
+                        setQuoteDocumentId(String(dealData.quoteDocumentId));
+                        pendingQuoteDocIdRef.current = String(dealData.quoteDocumentId);
+                    }
+                    if (dealData.quoteUrl && !dealData.quoteDocumentId) {
+                        setGeneratedPdfUrl(String(dealData.quoteUrl));
+                        setQuoteDocStatus('legacy');
                     }
                 }
 
@@ -68,7 +91,7 @@ export default function AddQuote() {
                     const rates = ratesRes.data.data.docs || [];
                     setCollectorRates(rates);
                     if (rates.length > 0) {
-                        setFormData(prev => ({ ...prev, collectorRateId: rates[0]._id }));
+                        setFormData(prev => ({ ...prev, collectorRateId: prev.collectorRateId || rates[0]._id }));
                     }
                 }
 
@@ -76,7 +99,7 @@ export default function AddQuote() {
                     const rules = Array.isArray(rulesRes.data.data) ? rulesRes.data.data : (rulesRes.data.data.docs || []);
                     setRevenueRules(rules);
                     if (rules.length > 0) {
-                        setFormData(prev => ({ ...prev, revenueRuleId: rules[0]._id }));
+                        setFormData(prev => ({ ...prev, revenueRuleId: prev.revenueRuleId || rules[0]._id }));
                     }
                 }
             } catch (error) {
@@ -138,8 +161,17 @@ export default function AddQuote() {
         }
 
         if (selectedCollectorRate) {
-            const inventoryArea = deal.inventoryId?.totalArea || deal.inventoryId?.area || deal.size || 0;
-            const area = Number(inventoryArea) || 0;
+            const inv = deal.inventoryId;
+            const rawArea =
+                inv?.totalSaleableArea?.value ??
+                inv?.builtUpArea?.value ??
+                inv?.carpetArea?.value ??
+                inv?.size?.value ??
+                inv?.totalArea ??
+                inv?.area ??
+                (typeof deal.size === 'object' && deal.size !== null ? deal.size?.value : deal.size) ??
+                0;
+            const area = Number(rawArea) || 0;
             collectorValue = (selectedCollectorRate.rate || 0) * area;
         }
 
@@ -164,18 +196,31 @@ export default function AddQuote() {
             totalGovtCharges,
             netPayable,
             legalFees,
-            stampDutyPercent
+            stampDutyPercent,
+            buyerType: formData.buyerType,
+            collectorRateId: formData.collectorRateId,
+            revenueRuleId: formData.revenueRuleId,
+            gstPercent: formData.gstPercent,
+            includeGst: formData.includeGst,
+            tdsPercent: formData.tdsPercent,
+            includeTds: formData.includeTds,
+            brokeragePercent: formData.brokeragePercent,
+            includeBrokerage: formData.includeBrokerage,
         };
     }, [deal, formData, selectedCollectorRate, selectedRevenueRule]);
 
     const [showShareModal, setShowShareModal] = useState(false);
     const [generatedPdfUri, setGeneratedPdfUri] = useState("");
     const [generatedPdfUrl, setGeneratedPdfUrl] = useState("");
+    const [quoteDocumentId, setQuoteDocumentId] = useState("");
+    const [quoteDocStatus, setQuoteDocStatus] = useState<'idle' | 'processing' | 'ready' | 'rejected' | 'legacy' | 'missing'>('idle');
+    const pendingQuoteDocIdRef = useRef<string | null>(null);
 
     const generateHTML = (data: any) => {
         const currency = (val: number) => `₹${Number(val || 0).toLocaleString('en-IN')}`;
         const dateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' });
-        const refNo = `BP/QTN/${new Date().getFullYear()}/${Math.floor(Math.random() * 900) + 100}`;
+        const refSuffix = (deal?.dealId || String(deal?._id || dealId || "000").slice(-6)).toString().toUpperCase();
+        const refNo = `BP/QTN/${new Date().getFullYear()}/${refSuffix}`;
         const prospectName = selectedLead?.fullName || selectedLead?.name || 'Titled Client';
         const projectName = deal?.projectName || 'Premium Development';
         const unitNo = deal?.unitNo || 'Standard';
@@ -208,7 +253,7 @@ export default function AddQuote() {
                         .amount { text-align: right; font-weight: 700; color: #0f172a; }
                         
                         .total-card { margin-top: 40px; background: #f8fafc; border-left: 6px solid #2563eb; padding: 30px; border-radius: 0 12px 12px 0; display: flex; justify-content: space-between; align-items: center; }
-                        .total-label-group { display: flex; flexDirection: column; }
+                        .total-label-group { display: flex; flex-direction: column; }
                         .total-label { font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 1px; }
                         .total-value { font-size: 32px; font-weight: 900; color: #2563eb; }
                         
@@ -316,33 +361,57 @@ export default function AddQuote() {
         `;
     };
 
-    const handleUploadToWeb = async (uri: string) => {
+    const handleUploadToWeb = async (uri: string): Promise<{ documentId: string; state: string } | null> => {
+        if (!uri || uri.length < 5 || !dealId) return null;
         try {
-            // Check if URI is valid blob or file path
-            if (!uri || uri.length < 5) return "";
-            
-            const fd = new FormData();
-            if (Platform.OS === 'web') {
-                // On web, uri might be a blob URL. We need the actual blob.
-                const response = await fetch(uri);
-                const blob = await response.blob();
-                fd.append('file', blob, `Quotation_${dealId}.pdf`);
-            } else {
-                fd.append('file', {
+            const uploaded = await uploadPhase11Document(
+                'Deal',
+                String(dealId),
+                {
                     uri,
-                    type: 'application/pdf',
+                    mimeType: 'application/pdf',
                     name: `Quotation_${dealId}.pdf`,
-                } as any);
-            }
-
-            const uploadRes = await api.post('/upload', fd, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-            });
-            return uploadRes.data?.url || uploadRes.data?.data?.url || "";
-        } catch (e) {
-            console.warn("PDF Upload failed:", e);
-            return "";
+                },
+                {
+                    docCategory: 'Quotation',
+                    docType: 'PDF',
+                    name: `Quotation_${dealId}.pdf`,
+                    existingDocumentId: pendingQuoteDocIdRef.current || undefined,
+                }
+            );
+            pendingQuoteDocIdRef.current = uploaded.documentId;
+            setQuoteDocumentId(uploaded.documentId);
+            setQuoteDocStatus(uploaded.isClean ? 'ready' : 'processing');
+            return { documentId: uploaded.documentId, state: uploaded.state };
+        } catch (e: any) {
+            console.warn("PDF Phase 11 Upload failed:", e?.message || e);
+            throw e;
         }
+    };
+
+    const resolveQuoteDownload = async (): Promise<string | null> => {
+        if (!dealId) return null;
+        const resolved = await getDealQuoteDocument(String(dealId));
+        if (resolved.status === 'ready' && resolved.downloadUrl) {
+            setQuoteDocStatus('ready');
+            return resolved.downloadUrl;
+        }
+        if (resolved.status === 'legacy' && resolved.legacyUrl) {
+            setQuoteDocStatus('legacy');
+            return resolved.legacyUrl;
+        }
+        if (resolved.status === 'processing') {
+            setQuoteDocStatus('processing');
+            Alert.alert("Security Scan Pending", resolved.error || "Quote PDF is still being scanned. Please try again shortly.");
+            return null;
+        }
+        if (resolved.status === 'rejected') {
+            setQuoteDocStatus('rejected');
+            Alert.alert("Quote Blocked", resolved.error || "Quote PDF failed security screening and cannot be downloaded.");
+            return null;
+        }
+        Alert.alert("Unavailable", resolved.error || "Quote PDF is not available yet.");
+        return null;
     };
 
     const handleSave = async (generatePDF = true) => {
@@ -350,58 +419,54 @@ export default function AddQuote() {
         setSaving(true);
         try {
             let pdfUri = "";
-            let publicUrl = "";
+            let uploadedQuoteDocId = quoteDocumentId;
 
             if (generatePDF) {
                 const html = generateHTML(calcs);
-                console.log("[DEBUG] Generating Professional Quote HTML...");
-                
                 try {
-                    // Expo Print Options
-                    const printOptions = {
+                    const result = await Print.printToFileAsync({
                         html,
                         base64: false,
-                    };
-                    
-                    const result = await Print.printToFileAsync(printOptions);
-                    
+                    });
+
                     if (!result || !result.uri) {
-                        // Fallback for Web if printToFileAsync is restricted
-                        if (Platform.OS === 'web') {
-                            console.warn("[DEBUG] PDF engine returned empty on Web. Attempting alternative...");
-                            // On Web, we can still save the deal data and trigger a print dialog
-                            // but we can't easily get a file for upload without a blob library.
-                            // We'll proceed with saving data and warn the user.
-                        } else {
+                        if (Platform.OS !== 'web') {
                             throw new Error("PDF engine returned an empty result.");
                         }
                     } else {
                         pdfUri = result.uri;
-                        console.log("[DEBUG] PDF Generated at:", pdfUri);
                         setGeneratedPdfUri(pdfUri);
-                        publicUrl = await handleUploadToWeb(pdfUri);
-                        setGeneratedPdfUrl(publicUrl);
+                        const uploaded = await handleUploadToWeb(pdfUri);
+                        if (uploaded?.documentId) {
+                            uploadedQuoteDocId = uploaded.documentId;
+                        }
                     }
                 } catch (pdfError: any) {
-                    console.error("[CRITICAL] PDF Generation Failed:", pdfError);
+                    console.error("[CRITICAL] PDF Generation/Upload Failed:", pdfError);
                     if (Platform.OS !== 'web') {
-                        throw new Error(`PDF Engine Error: ${pdfError.message || "Failed to initialize native print renderer"}`);
+                        throw new Error(pdfError?.message || "Failed to generate/upload quotation PDF.");
                     }
                 }
             }
 
-            const payload = {
+            const payload: any = {
                 associatedContact: selectedLead?._id || selectedLead?.id,
                 quotePrice: calcs.basePrice,
                 calculations: calcs,
                 stage: 'Quote',
-                quoteUrl: publicUrl || pdfUri || "Pending Sync",
                 tags: Array.from(new Set([...(deal?.tags || []), 'Mobile Quote Generated']))
             };
 
+            // Persist Phase 11 quoteDocumentId only; never persist temporary signed URLs
+            if (uploadedQuoteDocId) {
+                payload.quoteDocumentId = uploadedQuoteDocId;
+            } else {
+                payload.quoteUrl = generatedPdfUrl || "Pending Sync";
+            }
+
             const res = await api.put(`/deals/${dealId}`, payload);
-            if (res.data && (res.data.success || res.status === 200 || res.data._id)) {
-                if (generatePDF && (publicUrl || pdfUri)) {
+            if (res.status === 200 || (res.data && (res.data.success || res.data._id))) {
+                if (generatePDF && (uploadedQuoteDocId || pdfUri)) {
                     setShowShareModal(true);
                 } else {
                     Alert.alert("Success", "Quotation data saved. " + (generatePDF ? "PDF generation is pending sync." : ""));
@@ -411,8 +476,9 @@ export default function AddQuote() {
                 throw new Error(res.data?.error || "Failed to sync quotation data to server.");
             }
         } catch (error: any) {
-            console.error("[CRITICAL] Quotation Save Failure:", error.message);
-            Alert.alert("Save Failed", error.message || "Unknown error occurred while generating the quote.");
+            const msg = error?.response?.data?.message || error?.response?.data?.error || error?.message || "Unknown error occurred while generating the quote.";
+            console.error("[CRITICAL] Quotation Save Failure:", msg);
+            Alert.alert("Save Failed", msg);
         } finally {
             setSaving(false);
         }
@@ -423,238 +489,283 @@ export default function AddQuote() {
             Alert.alert("Error", "No mobile number for prospect.");
             return;
         }
-        const message = `Halo ${selectedLead.name},\n\nPlease find your property quotation for ${deal?.projectName}.\n\nView Document: ${generatedPdfUrl || 'Generating...'}\n\nThank you,\nBharat Properties`;
+        const freshUrl = quoteDocumentId ? await resolveQuoteDownload() : (generatedPdfUrl || null);
+        if (quoteDocumentId && !freshUrl) {
+            return;
+        }
+        const message = `Halo ${selectedLead.name},\n\nPlease find your property quotation for ${deal?.projectName}.\n\nView Document: ${freshUrl || 'Generating...'}\n\nThank you,\nBharat Properties`;
         const phone = selectedLead.mobile.replace(/[^\d]/g, "");
         const url = `whatsapp://send?phone=${phone.length === 10 ? "91" + phone : phone}&text=${encodeURIComponent(message)}`;
         try {
             if (await Linking.canOpenURL(url)) await Linking.openURL(url);
-            else await Share.share({ message });
+            else await shareContent({ title: "Property Quotation", message });
         } catch (e) {
-            await Share.share({ message });
+            await shareContent({ title: "Property Quotation", message });
         }
     };
 
     if (loading) {
         return (
-            <View style={[styles.loadingContainer, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.loadingContainer, { backgroundColor: ft.pageBg }]}>
+                <ActivityIndicator size="large" color={ft.accentBlue} />
             </View>
         );
     }
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="close" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Professional Quote</Text>
-                <TouchableOpacity onPress={() => handleSave(true)} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveText, { color: theme.primary }]}>SAVE</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Professional Quote"
+                subtitle={deal?.projectName || "Pricing & Tax Breakdown"}
+                badgeLabel="QUOTE"
+                onBack={() => router.back()}
+                rightActionLabel="SAVE"
+                onRightAction={() => handleSave(true)}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
 
             <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
                 {/* 1. Buyer & Pricing */}
-                <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <Text style={[styles.cardTitle, { color: theme.textSecondary }]}>BUYER & PRICING</Text>
+                <FormCard>
+                    <FormSectionHeader title="Buyer & Pricing" icon="person-outline" color="#2563EB" />
                     
                     {!selectedLead ? (
-                        <View style={{ marginBottom: 20 }}>
-                            <Text style={[styles.label, { color: theme.textSecondary }]}>Search Prospect</Text>
+                        <View style={{ marginBottom: 18 }}>
+                            <Text style={[styles.label, { color: ft.secondaryText }]}>Search Prospect</Text>
                             <TextInput
-                                style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text }]}
+                                style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]}
                                 value={leadSearch}
                                 onChangeText={setLeadSearch}
                                 placeholder="Name or Mobile..."
-                                placeholderTextColor={theme.textLight}
+                                placeholderTextColor={ft.mutedText}
                             />
-                            {isSearchingLeads && <ActivityIndicator size="small" style={{ marginTop: 10 }} />}
+                            {isSearchingLeads && <ActivityIndicator size="small" color={ft.accentBlue} style={{ marginTop: 10 }} />}
                             {leads.map(l => (
-                                <TouchableOpacity key={l._id} style={styles.leadResult} onPress={() => setSelectedLead(l)}>
-                                    <Text style={[styles.leadResultName, { color: theme.text }]}>
+                                <TouchableOpacity key={l._id} style={[styles.leadResult, { borderBottomColor: ft.cardBorder }]} onPress={() => setSelectedLead(l)}>
+                                    <Text style={[styles.leadResultName, { color: ft.primaryText }]}>
                                         {l.fullName || `${l.firstName || ""} ${l.lastName || ""}`.trim() || l.name || "Unknown Lead"}
                                     </Text>
-                                    <Text style={{ color: theme.textSecondary, fontSize: 13, marginTop: 2 }}>{l.mobile}</Text>
+                                    <Text style={{ color: ft.mutedText, fontSize: 13, marginTop: 2 }}>{l.mobile}</Text>
                                 </TouchableOpacity>
                             ))}
                         </View>
                     ) : (
-                        <View style={styles.selectedLead}>
-                            <Ionicons name="person-circle-outline" size={24} color={theme.primary} />
-                            <Text style={[styles.selectedLeadName, { color: theme.text }]}>{selectedLead.fullName || selectedLead.name}</Text>
-                            <TouchableOpacity onPress={() => setSelectedLead(null)}><Ionicons name="close-circle" size={20} color={theme.textLight} /></TouchableOpacity>
+                        <View style={[styles.selectedLead, { backgroundColor: ft.accentSoft, borderWidth: 1, borderColor: ft.accentBorder }]}>
+                            <Ionicons name="person-circle-outline" size={24} color={ft.accentBlue} />
+                            <Text style={[styles.selectedLeadName, { color: ft.primaryText }]}>{selectedLead.fullName || selectedLead.name}</Text>
+                            <TouchableOpacity onPress={() => setSelectedLead(null)}><Ionicons name="close-circle" size={20} color={ft.mutedText} /></TouchableOpacity>
                         </View>
                     )}
 
                     <View style={styles.field}>
-                        <Text style={[styles.label, { color: theme.textSecondary }]}>Negotiated Price (₹)</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Negotiated Price (₹)</Text>
                         <TextInput
-                            style={[styles.input, { backgroundColor: theme.background, borderColor: theme.border, color: theme.text, fontSize: 18, fontWeight: '800' }]}
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, fontSize: 18, fontWeight: '800' }]}
                             value={formData.customPrice}
                             onChangeText={(v) => setFormData({ ...formData, customPrice: v })}
                             keyboardType="numeric"
                         />
                     </View>
 
-                    <Text style={[styles.label, { color: theme.textSecondary, marginTop: 12 }]}>Buyer Category</Text>
+                    <Text style={[styles.label, { color: ft.secondaryText, marginTop: 12 }]}>Buyer Category</Text>
                     <View style={styles.tabRow}>
-                        {['Male', 'Female', 'Joint'].map(type => (
-                            <TouchableOpacity
-                                key={type}
-                                style={[styles.tab, { borderColor: theme.border }, formData.buyerType === type && { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                                onPress={() => setFormData({ ...formData, buyerType: type })}
-                            >
-                                <Text style={[styles.tabText, formData.buyerType === type && { color: '#fff' }]}>{type}</Text>
-                            </TouchableOpacity>
-                        ))}
+                        {['Male', 'Female', 'Joint'].map(type => {
+                            const selected = formData.buyerType === type;
+                            return (
+                                <TouchableOpacity
+                                    key={type}
+                                    style={[
+                                        styles.tab,
+                                        { borderColor: selected ? ft.accentBlueSolid : ft.cardBorder, backgroundColor: selected ? ft.accentSoft : ft.subBoxBg },
+                                    ]}
+                                    onPress={() => setFormData({ ...formData, buyerType: type })}
+                                >
+                                    <Text style={[styles.tabText, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{type}</Text>
+                                </TouchableOpacity>
+                            );
+                        })}
                     </View>
-                </View>
+                </FormCard>
 
                 {/* 2. Valuation Logic */}
-                <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <Text style={[styles.cardTitle, { color: theme.textSecondary }]}>VALUATION LOGIC</Text>
+                <FormCard>
+                    <FormSectionHeader title="Valuation Logic" icon="calculator-outline" color="#7C3AED" />
                     
                     <View style={styles.field}>
-                        <Text style={[styles.label, { color: theme.textSecondary }]}>Collector Rate (Area-Based)</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Collector Rate (Area-Based)</Text>
                         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 5 }}>
-                            {collectorRates.map(r => (
-                                <TouchableOpacity 
-                                    key={r._id} 
-                                    style={[styles.rateTag, { borderColor: theme.border }, formData.collectorRateId === r._id && { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                                    onPress={() => setFormData(prev => ({ ...prev, collectorRateId: r._id }))}
-                                >
-                                    <Text style={[styles.rateTagText, formData.collectorRateId === r._id && { color: '#fff' }]}>{r.name} (₹{r.rate})</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {collectorRates.map(r => {
+                                const selected = formData.collectorRateId === r._id;
+                                return (
+                                    <TouchableOpacity 
+                                        key={r._id} 
+                                        style={[
+                                            styles.rateTag,
+                                            { borderColor: selected ? ft.accentBlueSolid : ft.cardBorder, backgroundColor: selected ? ft.accentSoft : ft.subBoxBg },
+                                        ]}
+                                        onPress={() => setFormData(prev => ({ ...prev, collectorRateId: r._id }))}
+                                    >
+                                        <Text style={[styles.rateTagText, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{r.name} (₹{r.rate})</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </ScrollView>
                     </View>
 
                     <View style={[styles.field, { marginTop: 15 }]}>
-                        <Text style={[styles.label, { color: theme.textSecondary }]}>Revenue Configuration</Text>
+                        <Text style={[styles.label, { color: ft.secondaryText }]}>Revenue Configuration</Text>
                         <View style={{ gap: 8, marginTop: 5 }}>
-                            {revenueRules.map(rule => (
-                                <TouchableOpacity 
-                                    key={rule._id} 
-                                    style={[styles.ruleCard, { borderColor: theme.border }, formData.revenueRuleId === rule._id && { backgroundColor: theme.primary + '10', borderColor: theme.primary }]}
-                                    onPress={() => setFormData(prev => ({ ...prev, revenueRuleId: rule._id }))}
-                                >
-                                    <Text style={[styles.ruleName, { color: theme.text }]}>{rule.name}</Text>
-                                    <Text style={{ color: theme.textSecondary, fontSize: 10 }}>SD: {rule.value?.stampDutyMale}% (M) | {rule.value?.stampDutyFemale}% (F)</Text>
-                                </TouchableOpacity>
-                            ))}
+                            {revenueRules.map(rule => {
+                                const selected = formData.revenueRuleId === rule._id;
+                                return (
+                                    <TouchableOpacity 
+                                        key={rule._id} 
+                                        style={[
+                                            styles.ruleCard,
+                                            { borderColor: selected ? ft.accentBlueSolid : ft.cardBorder, backgroundColor: selected ? ft.accentSoft : ft.subBoxBg },
+                                        ]}
+                                        onPress={() => setFormData(prev => ({ ...prev, revenueRuleId: rule._id }))}
+                                    >
+                                        <Text style={[styles.ruleName, { color: ft.primaryText }]}>{rule.name}</Text>
+                                        <Text style={{ color: ft.mutedText, fontSize: 10 }}>SD: {rule.value?.stampDutyMale}% (M) | {rule.value?.stampDutyFemale}% (F)</Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
-                </View>
+                </FormCard>
 
                 {/* 3. Taxes & Duties */}
-                <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <Text style={[styles.cardTitle, { color: theme.textSecondary }]}>TAXES & COMPLIANCE</Text>
+                <FormCard>
+                    <FormSectionHeader title="Taxes & Compliance" icon="shield-checkmark-outline" color="#0EA5E9" />
                     
                     <View style={styles.switchRow}>
                         <View>
-                            <Text style={[styles.switchLabel, { color: theme.text }]}>Include GST ({formData.gstPercent}%)</Text>
-                            <Text style={[styles.switchSub, { color: theme.textSecondary }]}>Calculated on Negotiated Price</Text>
+                            <Text style={[styles.switchLabel, { color: ft.primaryText }]}>Include GST ({formData.gstPercent}%)</Text>
+                            <Text style={[styles.switchSub, { color: ft.mutedText }]}>Calculated on Negotiated Price</Text>
                         </View>
                         <Switch
                             value={formData.includeGst}
                             onValueChange={(v) => setFormData({ ...formData, includeGst: v })}
-                            trackColor={{ false: "#767577", true: theme.primary + '80' }}
-                            thumbColor={formData.includeGst ? theme.primary : "#f4f3f4"}
+                            trackColor={{ false: "#767577", true: "#2563EB80" }}
+                            thumbColor={formData.includeGst ? "#2563EB" : "#f4f3f4"}
                         />
                     </View>
 
                     <View style={styles.switchRow}>
                         <View>
-                            <Text style={[styles.switchLabel, { color: theme.text }]}>Professional Brokerage ({formData.brokeragePercent}%)</Text>
+                            <Text style={[styles.switchLabel, { color: ft.primaryText }]}>Deduct TDS ({formData.tdsPercent}%)</Text>
+                            <Text style={[styles.switchSub, { color: ft.mutedText }]}>Tax Deducted at Source</Text>
+                        </View>
+                        <Switch
+                            value={formData.includeTds}
+                            onValueChange={(v) => setFormData({ ...formData, includeTds: v })}
+                            trackColor={{ false: "#767577", true: "#2563EB80" }}
+                            thumbColor={formData.includeTds ? "#2563EB" : "#f4f3f4"}
+                        />
+                    </View>
+
+                    <View style={styles.switchRow}>
+                        <View>
+                            <Text style={[styles.switchLabel, { color: ft.primaryText }]}>Professional Brokerage ({formData.brokeragePercent}%)</Text>
                         </View>
                         <Switch
                             value={formData.includeBrokerage}
                             onValueChange={(v) => setFormData({ ...formData, includeBrokerage: v })}
-                            trackColor={{ false: "#767577", true: theme.primary + '80' }}
-                            thumbColor={formData.includeBrokerage ? theme.primary : "#f4f3f4"}
+                            trackColor={{ false: "#767577", true: "#2563EB80" }}
+                            thumbColor={formData.includeBrokerage ? "#2563EB" : "#f4f3f4"}
                         />
                     </View>
-                </View>
+                </FormCard>
 
                 {/* 4. Total Calculation Summary */}
-                <View style={[styles.summaryCard, { backgroundColor: theme.card, borderColor: theme.primary + '30' }]}>
+                <View style={[styles.summaryCard, { backgroundColor: ft.cardBg, borderColor: ft.accentBorder }]}>
                     <View style={styles.summaryHeader}>
-                        <Ionicons name="receipt-outline" size={24} color={theme.primary} />
-                        <Text style={[styles.summaryTitle, { color: theme.text }]}>Net Landed Cost</Text>
+                        <Ionicons name="receipt-outline" size={24} color={ft.accentBlue} />
+                        <Text style={[styles.summaryTitle, { color: ft.primaryText }]}>Net Landed Cost</Text>
                     </View>
 
                     <View style={styles.summaryRow}>
-                        <Text style={[styles.summaryLabel, { color: theme.textSecondary }]}>Negotiated Price</Text>
-                        <Text style={[styles.summaryValue, { color: theme.text }]}>₹{calcs?.basePrice.toLocaleString('en-IN')}</Text>
+                        <Text style={[styles.summaryLabel, { color: ft.secondaryText }]}>Negotiated Price</Text>
+                        <Text style={[styles.summaryValue, { color: ft.primaryText }]}>₹{calcs?.basePrice.toLocaleString('en-IN')}</Text>
                     </View>
 
                     <View style={styles.summaryRow}>
-                        <Text style={[styles.summaryLabel, { color: theme.textSecondary }]}>Stamp Duty ({calcs?.stampDutyPercent}%)</Text>
-                        <Text style={[styles.summaryValue, { color: theme.text }]}>₹{calcs?.stampDutyAmount.toLocaleString('en-IN')}</Text>
+                        <Text style={[styles.summaryLabel, { color: ft.secondaryText }]}>Stamp Duty ({calcs?.stampDutyPercent}%)</Text>
+                        <Text style={[styles.summaryValue, { color: ft.primaryText }]}>₹{calcs?.stampDutyAmount.toLocaleString('en-IN')}</Text>
                     </View>
 
                     <View style={styles.summaryRow}>
-                        <Text style={[styles.summaryLabel, { color: theme.textSecondary }]}>Govt Reg. & Legal</Text>
-                        <Text style={[styles.summaryValue, { color: theme.text }]}>₹{((calcs?.registrationAmount || 0) + (calcs?.legalFees || 0)).toLocaleString('en-IN')}</Text>
+                        <Text style={[styles.summaryLabel, { color: ft.secondaryText }]}>Govt Reg. & Legal</Text>
+                        <Text style={[styles.summaryValue, { color: ft.primaryText }]}>₹{((calcs?.registrationAmount || 0) + (calcs?.legalFees || 0)).toLocaleString('en-IN')}</Text>
                     </View>
 
-                    <View style={[styles.totalRow, { borderTopColor: theme.border }]}>
-                        <Text style={[styles.totalLabel, { color: theme.text }]}>TOTAL PAYABLE</Text>
-                        <Text style={[styles.totalValue, { color: theme.primary }]}>₹{calcs?.netPayable.toLocaleString('en-IN')}</Text>
+                    <View style={[styles.totalRow, { borderTopColor: ft.cardBorder }]}>
+                        <Text style={[styles.totalLabel, { color: ft.primaryText }]}>TOTAL PAYABLE</Text>
+                        <Text style={[styles.totalValue, { color: ft.accentBlue }]}>₹{calcs?.netPayable.toLocaleString('en-IN')}</Text>
                     </View>
                 </View>
 
                 <View style={{ height: 100 }} />
             </ScrollView>
 
-            <TouchableOpacity 
-                style={[styles.saveBtn, { backgroundColor: theme.primary }]} 
-                onPress={() => handleSave(true)}
-                disabled={saving || !selectedLead}
-            >
-                {saving ? <ActivityIndicator color="#fff" /> : (
-                    <>
-                        <Ionicons name="document-text-outline" size={20} color="#fff" />
-                        <Text style={styles.saveBtnText}>Save & Generate PDF</Text>
-                    </>
-                )}
-            </TouchableOpacity>
+            <FormStickyFooter
+                primaryLabel="Save & Generate PDF"
+                onPrimaryPress={() => handleSave(true)}
+                primaryLoading={saving}
+                primaryDisabled={saving || !selectedLead}
+                primaryIcon="document-text-outline"
+            />
             <Modal visible={showShareModal} transparent animationType="fade">
                 <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={[styles.successBadge, { backgroundColor: theme.success + '15' }]}>
-                            <Ionicons name="checkmark-done-circle" size={60} color={theme.success} />
+                    <View style={[styles.modalContent, { backgroundColor: ft.cardBg, borderWidth: 1, borderColor: ft.cardBorder }]}>
+                        <View style={[styles.successBadge, { backgroundColor: ft.success + '18' }]}>
+                            <Ionicons name="checkmark-done-circle" size={60} color={ft.success} />
                         </View>
-                        <Text style={[styles.modalTitle, { color: theme.text }]}>Quotation Ready!</Text>
-                        <Text style={[styles.modalSub, { color: theme.textSecondary }]}>The professional quotation has been generated and synced with the cloud.</Text>
+                        <Text style={[styles.modalTitle, { color: ft.primaryText }]}>
+                            {quoteDocStatus === 'processing' ? 'Quotation Saved (Scan Pending)' : 'Quotation Ready!'}
+                        </Text>
+                        <Text style={[styles.modalSub, { color: ft.secondaryText }]}>
+                            {quoteDocStatus === 'processing'
+                                ? 'The quotation PDF was uploaded and saved. Sharing unlocks once security scanning completes.'
+                                : 'The professional quotation has been generated and synced with the cloud.'}
+                        </Text>
 
                         <View style={styles.shareOptions}>
                             <TouchableOpacity style={styles.shareBtn} onPress={handleShareWhatsApp}>
                                 <View style={[styles.shareIcon, { backgroundColor: '#25D366' }]}>
                                     <Ionicons name="logo-whatsapp" size={24} color="#fff" />
                                 </View>
-                                <Text style={[styles.shareBtnText, { color: theme.text }]}>WhatsApp</Text>
+                                <Text style={[styles.shareBtnText, { color: ft.primaryText }]}>WhatsApp</Text>
                             </TouchableOpacity>
 
-                            <TouchableOpacity style={styles.shareBtn} onPress={() => Share.share({ url: generatedPdfUrl || generatedPdfUri, message: `Quotation for ${deal?.projectName}: ${generatedPdfUrl || 'See attachment'}` })}>
-                                <View style={[styles.shareIcon, { backgroundColor: theme.primary }]}>
+                            <TouchableOpacity style={styles.shareBtn} onPress={async () => {
+                                const freshUrl = quoteDocumentId ? await resolveQuoteDownload() : (generatedPdfUrl || generatedPdfUri);
+                                if (!freshUrl) return;
+                                await shareContent({
+                                    title: `Quotation for ${deal?.projectName || "Deal"}`,
+                                    url: freshUrl,
+                                    message: `Quotation for ${deal?.projectName}: ${freshUrl}`,
+                                });
+                            }}>
+                                <View style={[styles.shareIcon, { backgroundColor: '#2563EB' }]}>
                                     <Ionicons name="share-social" size={24} color="#fff" />
                                 </View>
-                                <Text style={[styles.shareBtnText, { color: theme.text }]}>Share / Email</Text>
+                                <Text style={[styles.shareBtnText, { color: ft.primaryText }]}>Share / Email</Text>
                             </TouchableOpacity>
 
                             <TouchableOpacity style={styles.shareBtn} onPress={() => { setShowShareModal(false); router.back(); }}>
-                                <View style={[styles.shareIcon, { backgroundColor: theme.textLight }]}>
+                                <View style={[styles.shareIcon, { backgroundColor: '#64748B' }]}>
                                     <Ionicons name="checkmark" size={24} color="#fff" />
                                 </View>
-                                <Text style={[styles.shareBtnText, { color: theme.text }]}>Done</Text>
+                                <Text style={[styles.shareBtnText, { color: ft.primaryText }]}>Done</Text>
                             </TouchableOpacity>
                         </View>
                     </View>
                 </View>
             </Modal>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -665,19 +776,19 @@ const styles = StyleSheet.create({
     backBtn: { width: 40, height: 40, justifyContent: 'center' },
     headerTitle: { fontSize: 18, fontWeight: '900', letterSpacing: -0.5 },
     saveText: { fontSize: 14, fontWeight: '800' },
-    scrollContent: { padding: 20 },
+    scrollContent: { padding: 16 },
     
-    sectionCard: { padding: 20, borderRadius: 24, borderWidth: 1, marginBottom: 16 },
-    cardTitle: { fontSize: 10, fontWeight: '800', marginBottom: 16, textTransform: 'uppercase', letterSpacing: 1 },
+    sectionCard: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 14 },
+    cardTitle: { fontSize: 11, fontWeight: '800', marginBottom: 14, textTransform: 'uppercase', letterSpacing: 0.8 },
     
     field: {},
     label: { fontSize: 12, fontWeight: '700', marginBottom: 8 },
-    input: { height: 50, borderRadius: 14, borderWidth: 1, paddingHorizontal: 16, fontSize: 15 },
+    input: { height: 48, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14, fontSize: 15 },
     
-    selectedLead: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 16, backgroundColor: 'rgba(37, 99, 235, 0.05)', marginBottom: 20 },
+    selectedLead: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, backgroundColor: 'rgba(37, 99, 235, 0.06)', marginBottom: 16 },
     selectedLeadName: { flex: 1, fontSize: 14, fontWeight: '700' },
     leadResult: { padding: 12, borderBottomWidth: 1, borderBottomColor: 'rgba(0,0,0,0.05)' },
-    leadResultName: { fontSize: 17, fontWeight: '700' },
+    leadResultName: { fontSize: 16, fontWeight: '700' },
 
     tabRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
     tab: { flex: 1, height: 42, borderRadius: 12, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
@@ -692,18 +803,18 @@ const styles = StyleSheet.create({
     switchLabel: { fontSize: 14, fontWeight: '700' },
     switchSub: { fontSize: 11, fontWeight: '500' },
 
-    summaryCard: { padding: 24, borderRadius: 24, borderWidth: 1, marginBottom: 20 },
-    summaryHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 },
-    summaryTitle: { fontSize: 18, fontWeight: '900' },
+    summaryCard: { padding: 18, borderRadius: 16, borderWidth: 1, marginBottom: 18 },
+    summaryHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 },
+    summaryTitle: { fontSize: 16, fontWeight: '900' },
     summaryRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 },
     summaryLabel: { fontSize: 14, fontWeight: '600' },
     summaryValue: { fontSize: 14, fontWeight: '800' },
-    totalRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 15, paddingTop: 15, borderTopWidth: 1, borderStyle: 'dashed' },
+    totalRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderStyle: 'dashed' },
     totalLabel: { fontSize: 15, fontWeight: '800' },
-    totalValue: { fontSize: 20, fontWeight: '900' },
+    totalValue: { fontSize: 19, fontWeight: '900' },
 
-    saveBtn: { position: 'absolute', bottom: 30, left: 20, right: 20, height: 60, borderRadius: 20, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, elevation: 8, shadowOpacity: 0.3, shadowRadius: 10 },
-    saveBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
+    saveBtn: { position: 'absolute', bottom: 24, left: 16, right: 16, height: 54, borderRadius: 14, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, elevation: 6, shadowOpacity: 0.2, shadowRadius: 8 },
+    saveBtnText: { color: '#fff', fontSize: 15, fontWeight: '800' },
 
     modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 20 },
     modalContent: { width: '100%', borderRadius: 32, padding: 30, alignItems: 'center' },

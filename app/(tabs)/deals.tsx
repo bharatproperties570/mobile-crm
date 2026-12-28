@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useState, useRef, useMemo, memo, Fragment } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity, ScrollView,
+    View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView,
     RefreshControl, ActivityIndicator, Alert, Linking, Modal, Pressable, Animated,
-    SafeAreaView, Dimensions, Vibration, Platform, UIManager
+    Dimensions, Vibration, Platform, UIManager, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable, GestureHandlerRootView } from 'react-native-gesture-handler';
-import { MapView, Marker, Callout } from '@/components/MapComponent';
+import DealsMapView from '@/components/DealsMapView';
+import HeroSearchActionControls from '@/components/common/HeroSearchActionControls';
 import { getDeals, type Deal, updateDeal } from "@/services/deals.service";
 import { getMatchingLeads } from "@/services/leads.service";
 import { safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
@@ -16,24 +19,29 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { useTheme } from "@/context/ThemeContext";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { useAuth } from "@/context/AuthContext";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import { seedDetailEntity } from "@/utils/detailCache";
+import DealFilterModal from "@/components/filter/DealFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    DealFilters,
+    EMPTY_DEAL_FILTERS,
+    buildDealApiParams,
+    countActiveDealFilters,
+} from "@/utils/dealFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { getDealScores } from "@/services/stageEngine.service";
 import { formatSize, formatPrice, getSizeLabel } from "@/utils/format.utils";
+import { LivePulseDot } from "@/components/common/LivePulseDot";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
 
 if (Platform.OS === 'android' && UIManager?.setLayoutAnimationEnabledExperimental) {
     try { UIManager.setLayoutAnimationEnabledExperimental(true); } catch (e) { }
 }
-
-const DEAL_FILTER_FIELDS: FilterField[] = [
-    { key: "stage", label: "Stage", type: "lookup", lookupType: "Stage" },
-    { key: "propertyType", label: "Property Type", type: "lookup", lookupType: "PropertyType" },
-    { key: "category", label: "Category", type: "lookup", lookupType: "Category" },
-    { key: "transactionType", label: "Transaction Type", type: "lookup", lookupType: "TransactionType" },
-    { key: "price", label: "Price Range", type: "range" },
-];
 
 const STAGE_COLORS_LIGHT: Record<string, string> = {
     open: "#6366F1",
@@ -107,7 +115,7 @@ function getDealTitle(deal: Deal | null, getLookupValue?: (type: string, val: an
 
 const DealScoreRing = memo(({ score, color = "#2563EB", size = 44 }: { score: number; color?: string; size?: number }) => {
     const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const strokeWidth = 3;
     const radius = (size - strokeWidth) / 2;
     const animatedValue = useRef(new Animated.Value(0)).current;
@@ -142,51 +150,103 @@ const SHORT_NAMES: Record<string, string> = {
     closed: "Closed"
 };
 
+const STAGE_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
+    open: "flag-outline",
+    quote: "calculator-outline",
+    negotiation: "people-outline",
+    booked: "bookmark-outline",
+    closed: "checkmark-circle-outline",
+};
+
 const ChevronSegment = memo(({
+    idx,
     label,
     count,
     percentage,
     color,
     isSelected,
-    isFirst = false,
-    isLast = false,
     onPress
 }: {
+    idx: number;
     label: string;
     count: number;
     percentage: number;
     color: string;
     isSelected: boolean;
-    isFirst?: boolean;
-    isLast?: boolean;
     onPress: () => void;
 }) => {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
     const shortLabel = SHORT_NAMES[label.toLowerCase()] || label;
-    const bgOpacity = isDark ? '25' : '15';
+    const iconName = STAGE_ICONS[label.toLowerCase()] || "ellipse-outline";
+    const arrowBg = isSelected ? color : "rgba(255, 255, 255, 0.13)";
+    const iconColor = isSelected ? "#FFFFFF" : color;
+    const labelColor = isSelected ? "#FFFFFF" : "#E2E8F0";
+    const metricColor = isSelected ? "rgba(255, 255, 255, 0.94)" : "#94A3B8";
+    const stepHeight = 42 + Math.min(idx, 4) * 2;
+    const halfHeight = stepHeight / 2;
 
     return (
         <TouchableOpacity
-            activeOpacity={0.9}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityState={{ selected: isSelected }}
             onPress={onPress}
             style={[
-                styles.chevronSegment,
-                { backgroundColor: isSelected ? color : color + bgOpacity },
-                isFirst && { borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
-                isLast && { borderTopRightRadius: 8, borderBottomRightRadius: 8 }
+                styles.arrowTouchable,
+                isSelected && {
+                    shadowColor: color,
+                    shadowOpacity: 0.55,
+                    shadowRadius: 8,
+                    shadowOffset: { width: 0, height: 2 },
+                    elevation: 4,
+                },
             ]}
         >
-            <View style={styles.chevronContent}>
-                <Text style={[styles.chevronLabel, { color: isSelected ? '#fff' : color }]}>{shortLabel}</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 2 }}>
-                    <Text style={[styles.chevronCount, { color: isSelected ? '#fff' : color }]}>{count}</Text>
-                    <Text style={[styles.chevronPercent, { color: isSelected ? '#ffffff90' : color + '90' }]}>{percentage}%</Text>
+            <View
+                style={[
+                    styles.arrowBody,
+                    {
+                        height: stepHeight,
+                        backgroundColor: arrowBg,
+                    },
+                ]}
+            >
+                <View
+                    pointerEvents="none"
+                    style={[
+                        styles.arrowBackNotch,
+                        {
+                            borderTopWidth: halfHeight,
+                            borderBottomWidth: halfHeight,
+                        },
+                    ]}
+                />
+                <View style={styles.arrowTopLine}>
+                    <Ionicons name={iconName} size={12} color={iconColor} />
+                    <Text
+                        style={[
+                            styles.arrowLabel,
+                            { color: labelColor, fontWeight: isSelected ? "800" : "700" },
+                        ]}
+                        numberOfLines={1}
+                    >
+                        {shortLabel}
+                    </Text>
+                    {isSelected && <View style={styles.arrowActiveDot} />}
                 </View>
+                <Text style={[styles.arrowMetric, { color: metricColor }]} numberOfLines={1}>
+                    {count} · {percentage}%
+                </Text>
             </View>
-            {!isLast && (
-                <View style={[styles.chevronArrow, { borderLeftColor: isSelected ? color : color + bgOpacity }]} />
-            )}
+            <View
+                style={[
+                    styles.arrowTip,
+                    {
+                        borderTopWidth: halfHeight,
+                        borderBottomWidth: halfHeight,
+                        borderLeftColor: arrowBg,
+                    },
+                ]}
+            />
         </TouchableOpacity>
     );
 });
@@ -200,26 +260,28 @@ const DealPipelineHorizontal = memo(({
     activeStage: string | null;
     onStagePress: (label: string | null) => void;
 }) => {
-    const { theme } = useTheme();
     const totalCount = stages.reduce((sum, s) => sum + s.count, 0) || 1;
 
     return (
-        <View style={[styles.horizontalPipelineWrapper, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-            <View style={styles.chevronContainer}>
+        <View style={styles.horizontalPipelineWrapper}>
+            <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chevronScroll}
+            >
                 {stages.map((s, idx) => (
                     <ChevronSegment
-                        key={idx}
+                        key={s.label || idx}
+                        idx={idx}
                         label={s.label}
                         count={s.count}
                         percentage={Math.round((s.count / totalCount) * 100)}
                         color={s.color}
                         isSelected={activeStage === s.label}
-                        isFirst={idx === 0}
-                        isLast={idx === stages.length - 1}
-                        onPress={() => onStagePress(s.label)}
+                        onPress={() => onStagePress(activeStage === s.label ? null : s.label)}
                     />
                 ))}
-            </View>
+            </ScrollView>
         </View>
     );
 });
@@ -245,20 +307,20 @@ const DealCard = memo(({
 }: {
     deal: Deal;
     idx: number;
-    onPress: () => void;
-    onLongPress: () => void;
-    onCall: () => void;
-    onWhatsApp: () => void;
-    onSMS: () => void;
-    onEmail: () => void;
-    onMenuPress: () => void;
+    onPress: (deal: Deal) => void;
+    onLongPress: (deal: Deal) => void;
+    onCall: (deal: Deal) => void;
+    onWhatsApp: (deal: Deal) => void;
+    onSMS: (deal: Deal) => void;
+    onEmail: (deal: Deal) => void;
+    onMenuPress: (deal: Deal) => void;
     getLookupValue: (type: string, id: any) => string;
     findUser?: (id: string) => any;
     liveScore?: { score: number; color: string; label: string };
     onSwipeWillOpen?: (ref: any) => void;
 }) => {
     const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const swipeableRef = useRef<any>(null);
     const stageStr = (resolveName(deal.stage, getLookupValue, findUser) || "open").toLowerCase();
     const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
@@ -270,19 +332,19 @@ const DealCard = memo(({
     const isWon = stageStr === 'closed won' || stageStr === 'won';
     const isClosed = stageStr.includes('closed') || stageStr === 'won' || stageStr === 'lost';
 
-    let cardBg = theme.card;
-    if (isBooked) cardBg = isDark ? '#450a0a' : '#fee2e2';
-    if (isWon) cardBg = isDark ? '#831843' : '#fce7f3';
+    let cardBg = isDark ? theme.card : "#FFFFFF";
+    if (isBooked) cardBg = isDark ? '#450a0a' : '#FEF2F2';
+    if (isWon) cardBg = isDark ? '#831843' : '#FDF2F8';
 
     const isNonActionable = isBooked || isClosed;
 
     const renderRightActions = () => (
         <View style={styles.rightActions}>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.primary }]} onPress={() => { swipeableRef.current?.close(); onCall(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.primary }]} onPress={() => { swipeableRef.current?.close(); onCall(deal); }}>
                 <Ionicons name="call" size={20} color="#fff" />
                 <Text style={styles.swipeLabel}>Call</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.textSecondary }]} onPress={() => { swipeableRef.current?.close(); onSMS(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.textSecondary }]} onPress={() => { swipeableRef.current?.close(); onSMS(deal); }}>
                 <Ionicons name="chatbubble" size={20} color="#fff" />
                 <Text style={styles.swipeLabel}>SMS</Text>
             </TouchableOpacity>
@@ -291,7 +353,7 @@ const DealCard = memo(({
 
     const renderLeftActions = () => (
         <View style={styles.leftActions}>
-            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.success }]} onPress={() => { swipeableRef.current?.close(); onWhatsApp(); }}>
+            <TouchableOpacity style={[styles.swipeAction, { backgroundColor: theme.success }]} onPress={() => { swipeableRef.current?.close(); onWhatsApp(deal); }}>
                 <Ionicons name="logo-whatsapp" size={22} color="#fff" />
                 <Text style={styles.swipeLabel}>WhatsApp</Text>
             </TouchableOpacity>
@@ -309,44 +371,59 @@ const DealCard = memo(({
         </View>
     );
 
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
-
     return (
         <Swipeable 
+            key={deal._id}
             ref={swipeableRef} 
             renderRightActions={isNonActionable ? undefined : renderRightActions} 
             renderLeftActions={isNonActionable ? undefined : renderLeftActions} 
             friction={2}
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
-            <Pressable 
-                delayPressIn={50}
-                onPressIn={() => !isNonActionable && animatePress(0.97)}
-                onPressOut={() => !isNonActionable && animatePress(1)}
-                onPress={onPress}
-                onLongPress={onLongPress}
+            <Pressable
+                unstable_pressDelay={50}
+                onPress={() => onPress(deal)}
+                onLongPress={() => onLongPress(deal)}
+                style={({ pressed }) => [
+                    styles.card,
+                    {
+                        backgroundColor: cardBg,
+                        borderColor: theme.border,
+                        opacity: isNonActionable ? 0.8 : pressed ? 0.9 : 1,
+                        transform: pressed && !isNonActionable ? [{ scale: 0.988 }] : [],
+                    },
+                ]}
             >
-                <Animated.View style={[
-                    styles.card, 
-                    { backgroundColor: cardBg, borderColor: theme.border, transform: [{ scale: scaleAnim }], opacity: isNonActionable ? 0.8 : 1 }
-                ]}>
-                <View style={[styles.cardAccent, { backgroundColor: color }]} />
-                <View style={styles.cardMain}>
-                    <View style={styles.cardHeader}>
-                        <View style={styles.cardIdentity}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 1 }}>
-                                <Text style={[styles.dealUnitNumber, { color: theme.text }]}>{deal.unitNo || deal.unitNumber || (typeof deal.inventoryId === 'object' ? (deal.inventoryId?.unitNo || deal.inventoryId?.unitNumber) : "") || "N/A"}</Text>
-                                <View style={[styles.typePill, { backgroundColor: color + (isDark ? '25' : '15') }]}>
-                                    <Text style={[styles.typePillText, { color: color }]}>
+                    <View style={styles.cardMain}>
+                        <View style={styles.cardHeader}>
+                            <View style={styles.headerLeftWrap}>
+                                <View
+                                    style={[
+                                        styles.dealUnitBox,
+                                        {
+                                            backgroundColor: color + (isDark ? "24" : "15"),
+                                            borderColor: color + (isDark ? "50" : "35"),
+                                        },
+                                    ]}
+                                >
+                                    <Text style={[styles.dealUnitBoxText, { color: theme.text }]} numberOfLines={1}>
+                                        {deal.unitNo || deal.unitNumber || (typeof deal.inventoryId === 'object' ? (deal.inventoryId?.unitNo || deal.inventoryId?.unitNumber) : "") || "N/A"}
+                                    </Text>
+                                    {Boolean(deal.isPublished) ? (
+                                        <LivePulseDot
+                                            size={10}
+                                            color="#10B981"
+                                            borderColor={isDark ? (theme.card || "#181818") : "#FFFFFF"}
+                                            style={styles.dealBadgeDot}
+                                            testID={`deal-live-dot-${deal._id}`}
+                                            accessibilityLabel={`Live on website for ${deal.unitNo || deal.unitNumber || 'deal'}`}
+                                        />
+                                    ) : (
+                                        <View style={[styles.dealBadgeDot, { backgroundColor: color, borderColor: isDark ? (theme.card || "#181818") : "#FFFFFF" }]} />
+                                    )}
+                                </View>
+                                <View style={[styles.typePill, { backgroundColor: color + (isDark ? '25' : '15'), flexShrink: 1 }]}>
+                                    <Text style={[styles.typePillText, { color: color }]} numberOfLines={1}>
                                         {[
                                             getLookupValue("UnitType", deal.unitType || (typeof deal.inventoryId === 'object' ? deal.inventoryId?.unitType : "")),
                                             getLookupValue("SubCategory", deal.subCategory || (typeof deal.inventoryId === 'object' ? deal.inventoryId?.subCategory : ""))
@@ -354,40 +431,79 @@ const DealCard = memo(({
                                     </Text>
                                 </View>
                             </View>
-                            <View style={styles.dealProjectContainer}>
-                                <Text numberOfLines={1}>
-                                    <Text style={[styles.dealProjectName, { color: theme.textSecondary }]}>{deal.projectName || (deal.projectId && typeof deal.projectId === 'object' ? (deal.projectId as any).name : "") || "Unnamed Project"}</Text>
-                                    <Text style={[styles.dealBlockName, { color: theme.textSecondary }]}> • {deal.block || (typeof deal.inventoryId === 'object' ? deal.inventoryId?.block : "") || "No Block"}</Text>
+
+                            <View style={styles.headerRight}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <View style={[styles.stagePill, { backgroundColor: color + "16" }]}>
+                                        <View style={[styles.stageDot, { backgroundColor: color }]} />
+                                        <Text style={[styles.stageText, { color }]}>{resolveName(deal.stage, getLookupValue, findUser)}</Text>
+                                    </View>
+                                    {(() => {
+                                        const scoreVal = liveScore ? liveScore.score : (deal.dealProbability || 0);
+                                        const getFallbackColor = (score: number) => {
+                                            if (score >= 80) return '#EF4444';
+                                            if (score >= 60) return '#F59E0B';
+                                            if (score >= 30) return '#3B82F6';
+                                            return '#94A3B8';
+                                        };
+                                        const ringColor = liveScore?.color || getFallbackColor(Number(scoreVal));
+                                        return <DealScoreRing score={Number(scoreVal)} color={ringColor} size={26} />;
+                                    })()}
+                                    <TouchableOpacity
+                                        style={styles.menuTrigger}
+                                        onPress={(e) => {
+                                            e?.stopPropagation?.();
+                                            onMenuPress(deal);
+                                        }}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Actions for ${deal.unitNo || deal.unitNumber || deal.dealId || 'deal'}`}
+                                    >
+                                        <Ionicons name="ellipsis-vertical" size={18} color={theme.textSecondary} />
+                                    </TouchableOpacity>
+                                </View>
+                                {(() => {
+                                    const matched = (deal as any).matched || 0;
+                                    if (matched > 0) {
+                                        return (
+                                            <View style={{ backgroundColor: '#EFF6FF', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5 }}>
+                                                <Text style={{ fontSize: 9.5, color: '#2563EB', fontWeight: '800' }}>{matched} MATCHES</Text>
+                                            </View>
+                                        );
+                                    }
+                                    return null;
+                                })()}
+                            </View>
+                        </View>
+
+                        <View style={styles.cardIdentityFull}>
+                            <View style={[styles.dealProjectContainer, { flexDirection: 'row', alignItems: 'center' }]}>
+                                <Text style={[styles.dealProjectName, { color: theme.text, flexShrink: 1 }]} numberOfLines={1}>
+                                    {deal.projectName || (deal.projectId && typeof deal.projectId === 'object' ? (deal.projectId as any).name : "") || "Unnamed Project"}
+                                </Text>
+                                <Text style={[styles.dealBlockName, { color: theme.textSecondary, flexShrink: 0 }]} numberOfLines={1}>
+                                    {"\u00A0•\u00A0"}{deal.block || (typeof deal.inventoryId === 'object' ? deal.inventoryId?.block : "") || "No Block"}
                                 </Text>
                             </View>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
                                 {(() => {
                                     const intent = resolveName(deal.intent, getLookupValue);
                                     if (!intent || intent === "—") return null;
-                                    
-                                    const intentColor = intent.toLowerCase().includes('rent') ? '#F59E0B' : 
-                                                       intent.toLowerCase().includes('lease') ? '#8B5CF6' : 
-                                                       '#6366F1'; // Default for Sell/Buy
-                                                       
+
+                                    const intentColor = intent.toLowerCase().includes('rent') ? '#F59E0B' :
+                                                       intent.toLowerCase().includes('lease') ? '#8B5CF6' :
+                                                       '#2563EB';
+
                                     return (
-                                        <View style={{ backgroundColor: intentColor + '15', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, borderWidth: 1, borderColor: intentColor + '30' }}>
-                                            <Text style={{ fontSize: 9, color: intentColor, fontWeight: '800' }}>{intent.toUpperCase()}</Text>
+                                        <View style={{ backgroundColor: intentColor + '15', paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 5, borderWidth: 1, borderColor: intentColor + '30' }}>
+                                            <Text style={{ fontSize: 9.5, color: intentColor, fontWeight: '800' }}>{intent.toUpperCase()}</Text>
                                         </View>
                                     );
                                 })()}
-                                
-                                {deal.isPublished && (
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: theme.success + '15', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 }}>
-                                        <Ionicons name="globe" size={10} color={theme.success} />
-                                        <Text style={{ fontSize: 9, color: theme.success, fontWeight: '800' }}>LIVE</Text>
-                                    </View>
-                                )}
+
                                 {(() => {
                                     const label = getSizeLabel(deal, getLookupValue);
                                     const hasSizeData = label && label !== "—";
-                                    
-                                    // Robust Fallback: Search in root deal fields if getSizeLabel failed 
-                                    // (happens if inventoryId population is delayed or partial)
+
                                     let finalLabel = hasSizeData ? label : null;
                                     if (!finalLabel || finalLabel === "—") {
                                         if (deal.sizeLabel && deal.sizeLabel !== "—") finalLabel = deal.sizeLabel;
@@ -397,9 +513,9 @@ const DealCard = memo(({
                                     if (!finalLabel || finalLabel === "—" || finalLabel.includes("[object Object]")) return null;
 
                                     return (
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9', paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 5 }}>
                                             <Ionicons name="expand-outline" size={10} color={theme.textSecondary} />
-                                            <Text style={{ fontSize: 11, color: theme.textSecondary, fontWeight: '700' }} numberOfLines={1}>
+                                            <Text style={{ fontSize: 10.5, color: theme.textSecondary, fontWeight: '700' }} numberOfLines={1}>
                                                 {finalLabel}
                                             </Text>
                                         </View>
@@ -409,9 +525,9 @@ const DealCard = memo(({
                                     const location = resolveName(deal.location, getLookupValue) || (deal as any).locArea || (deal as any).locCity;
                                     if (!location || location === "—") return null;
                                     return (
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                                            <Ionicons name="location-outline" size={10} color={theme.textSecondary} />
-                                            <Text style={{ fontSize: 11, color: theme.textSecondary, fontWeight: '700' }} numberOfLines={1}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9', paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 5 }}>
+                                            <Ionicons name="location-outline" size={10} color="#EF4444" />
+                                            <Text style={{ fontSize: 10.5, color: theme.textSecondary, fontWeight: '700' }} numberOfLines={1}>
                                                 {location}
                                             </Text>
                                         </View>
@@ -419,112 +535,81 @@ const DealCard = memo(({
                                 })()}
                             </View>
                         </View>
-                        <View style={styles.headerRight}>
-                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-                                {(() => {
-                                    const scoreVal = liveScore ? liveScore.score : (deal.dealProbability || 0);
-                                    const getFallbackColor = (score: number) => {
-                                        if (score >= 80) return '#EF4444'; // Super Hot
-                                        if (score >= 60) return '#F59E0B'; // Hot
-                                        if (score >= 30) return '#3B82F6'; // Active
-                                        return '#94A3B8'; // Cold
-                                    };
-                                    const ringColor = liveScore?.color || getFallbackColor(Number(scoreVal));
-                                    return <DealScoreRing score={Number(scoreVal)} color={ringColor} size={32} />;
-                                })()}
-                                <View style={[styles.stagePill, { backgroundColor: color + "15" }]}>
-                                    <View style={[styles.stageDot, { backgroundColor: color }]} />
-                                    <Text style={[styles.stageText, { color }]}>{resolveName(deal.stage, getLookupValue, findUser)}</Text>
+
+                        {/* Latest Activity Snippet */}
+                        {Boolean((deal as any).lastActivity) && (
+                            <View style={{ paddingHorizontal: 8, paddingVertical: 4, backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#EFF6FF', borderRadius: 8, marginTop: 5 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                    <Ionicons name="flash-outline" size={11} color="#2563EB" />
+                                    <Text style={{ fontSize: 10.5, color: theme.textSecondary, fontWeight: '700' }} numberOfLines={1}>
+                                        {(deal as any).lastActivity.type}: {(deal as any).lastActivity.content}
+                                    </Text>
                                 </View>
                             </View>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                {(() => {
-                                    const matched = (deal as any).matched || 0;
-                                    if (matched > 0) {
-                                        return (
-                                            <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 }}>
-                                                <Text style={{ fontSize: 9, color: '#6366F1', fontWeight: '800' }}>{matched} MATCHES</Text>
-                                            </View>
-                                        );
-                                    }
-                                    return null;
-                                })()}
-                                <TouchableOpacity style={styles.menuTrigger} onPress={onMenuPress}>
-                                    <Ionicons name="ellipsis-vertical" size={18} color={theme.textSecondary} />
-                                </TouchableOpacity>
+                        )}
+
+                        <View
+                            style={[
+                                styles.cardFooter,
+                                {
+                                    backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                    borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0',
+                                },
+                            ]}
+                        >
+                            {/* Owner/Associate Data */}
+                            <View style={{ flex: 1, gap: 2, paddingRight: 8 }}>
+                                <View style={styles.listMeta}>
+                                    <Ionicons name="home-outline" size={12.5} color={theme.success || '#10B981'} />
+                                    <Text style={[styles.listMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                        {(() => {
+                                            const owner = resolveName(deal.owner, getLookupValue, findUser);
+                                            return owner && owner !== "—" ? `Owner: ${owner}` : "No Owner";
+                                        })()}
+                                    </Text>
+                                </View>
+                                <View style={styles.listMeta}>
+                                    <Ionicons name="people-outline" size={12.5} color="#2563EB" />
+                                    <Text style={[styles.listMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                        {(() => {
+                                            const associate = resolveName(deal.associatedContact, getLookupValue, findUser);
+                                            return associate && associate !== "—" ? `Associate: ${associate}` : "No Associate";
+                                        })()}
+                                    </Text>
+                                </View>
+                            </View>
+
+                            <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                                <Text style={[styles.dealAmount, { color: isDark ? color : '#0B1E3D' }]}>{formatAmount(amount)}</Text>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <Text style={{ color: '#2563EB', fontWeight: '700', fontSize: 11 }}>{userName}</Text>
+                                    <Text style={{ color: '#64748B', fontSize: 10, fontWeight: '600' }}>{deal.createdAt ? new Date(deal.createdAt).toLocaleDateString("en-IN") : ""}</Text>
+                                </View>
                             </View>
                         </View>
                     </View>
-
-                    {/* Latest Activity Snippet */}
-                    {(deal as any).lastActivity && (
-                        <View style={{ paddingHorizontal: 10, paddingVertical: 4, backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : '#F8FAFC', marginHorizontal: 4, borderRadius: 8, marginBottom: 4 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                <Ionicons name="flash-outline" size={10} color={theme.primary} />
-                                <Text style={{ fontSize: 10, color: theme.textSecondary, fontWeight: '700' }} numberOfLines={1}>
-                                    {(deal as any).lastActivity.type}: {(deal as any).lastActivity.content}
-                                </Text>
-                            </View>
-                        </View>
-                    )}
-
-                    <View style={[styles.cardFooter, { borderTopColor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)' }]}>
-                        {/* Owner/Associate Data */}
-                        <View style={{ flex: 1, gap: 2 }}>
-                            <View style={styles.listMeta}>
-                                <Ionicons name="home-outline" size={12} color={theme.success} />
-                                <Text style={[styles.listMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
-                                    {(() => {
-                                        const owner = resolveName(deal.owner, getLookupValue, findUser);
-                                        return owner && owner !== "—" ? `Owner: ${owner}` : "No Owner";
-                                    })()}
-                                </Text>
-                            </View>
-                            <View style={styles.listMeta}>
-                                <Ionicons name="people-outline" size={12} color={theme.primary} />
-                                <Text style={[styles.listMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
-                                    {(() => {
-                                        const associate = resolveName(deal.associatedContact, getLookupValue, findUser);
-                                        return associate && associate !== "—" ? `Associate: ${associate}` : "No Associate";
-                                     })()}
-                                </Text>
-                            </View>
-                        </View>
-
-                        <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                            <Text style={[styles.dealAmount, { color: color }]}>{formatAmount(amount)}</Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                <Text style={[{ color: theme.primary, fontWeight: '700', fontSize: 11 }]}>{userName}</Text>
-                                <Text style={[{ color: '#64748B', fontSize: 10, fontWeight: '600' }]}>{deal.createdAt ? new Date(deal.createdAt).toLocaleDateString("en-IN") : ""}</Text>
-                            </View>
-                        </View>
-                    </View>
-                </View>
-            </Animated.View>
-        </Pressable>
+            </Pressable>
         </Swipeable>
     );
 });
 
 export default function DealsScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
-    const insets = useSafeAreaInsets();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const { trackCall } = useCallTracking();
     const router = useRouter();
     const { getLookupValue } = useLookup();
-    const { isAuthenticated } = useAuth();
-    const { users, loading: loadingUsers, findUser } = useUsers();
-    const [deals, setDeals] = useState<Deal[]>([]);
-    const [search, setSearch] = useState("");
+    const isAuthenticated = useAuth().isAuthenticated;
+    const userCtx = (useUsers() as any) || {};
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
+    const findUser = userCtx.findUser;
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [showSortModal, setShowSortModal] = useState(false);
     const [sortBy, setSortBy] = useState("newest");
-    const [filters, setFilters] = useState<any>({});
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
+    const [filters, setFilters] = useState<DealFilters>(EMPTY_DEAL_FILTERS);
     const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
     const activeRowRef = useRef<any>(null);
 
@@ -543,6 +628,7 @@ export default function DealsScreen() {
     const [showTagEditor, setShowTagEditor] = useState(false);
     // const [users, setUsers] = useState<any[]>([]);
     const [newTag, setNewTag] = useState("");
+    const [transferNote, setTransferNote] = useState("");
     const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
 
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -553,6 +639,7 @@ export default function DealsScreen() {
     const [pendingAction, setPendingAction] = useState<{ type: string; deal: Deal } | null>(null);
     const [activePipelineStage, setActivePipelineStage] = useState<string | null>(null);
     const [isPublishing, setIsPublishing] = useState(false);
+    const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
 
     // Match Centre States
     const [matchesVisible, setMatchesVisible] = useState(false);
@@ -560,223 +647,290 @@ export default function DealsScreen() {
     const [fetchingMatches, setFetchingMatches] = useState(false);
     const [matchesForDeal, setMatchesForDeal] = useState<Deal | null>(null);
 
+    const lastFetchTime = useRef<number>(0);
+
+    const {
+        items: deals,
+        setItems: setDeals,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        filtering,
+        revalidating,
+        refreshing,
+        loadingMore,
+        page,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadDeals,
+    } = usePaginatedSearch<Deal, { sortBy: string; filters: DealFilters; activePipelineStage: string | null }>({
+        initialFilters: { sortBy: "newest", filters: EMPTY_DEAL_FILTERS, activePipelineStage: null },
+        limit: 20,
+        debounceMs: 200,
+        cacheKey: "@cache_deals_list_default_v1",
+        enabled: isAuthenticated,
+        isDefaultFilterFn: (f) =>
+            f.sortBy === "newest" &&
+            !f.activePipelineStage &&
+            countActiveDealFilters(f.filters) === 0,
+        fetcher: (params, opts) => getDeals(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const sortField =
+                f.sortBy === 'newest' || f.sortBy === 'oldest'
+                    ? 'createdAt'
+                    : f.sortBy === 'amount-high' || f.sortBy === 'amount-low'
+                    ? 'price'
+                    : f.sortBy;
+            const sortOrder = f.sortBy === 'oldest' || f.sortBy === 'amount-low' ? '1' : '-1';
+            const apiFilters = buildDealApiParams(f.filters);
+            const params: Record<string, any> = {
+                ...apiFilters,
+                page: String(pg),
+                limit: String(lim),
+                view: 'compact',
+                sortBy: sortField,
+                sortOrder,
+            };
+            if (q) params.search = q;
+            if (f.activePipelineStage) params.stage = f.activePipelineStage;
+            return params;
+        },
+        onResponse: (res, meta) => {
+            if (meta.page === 1) {
+                if (!meta.isSearch) lastFetchTime.current = Date.now();
+                if (typeof res?.totalCount === 'number') setServerTotalCount(res.totalCount);
+                else if (typeof res?.total === 'number') setServerTotalCount(res.total);
+            }
+            const visibleIds = extractList(res)
+                .map((d: any) => String(d?._id || ""))
+                .filter(Boolean);
+            if (visibleIds.length > 0) {
+                getDealScores(visibleIds)
+                    .then((scores) => setDealScores((prev) => (meta.page === 1 ? scores : { ...prev, ...scores })))
+                    .catch(() => {});
+            } else if (meta.page === 1) {
+                setDealScores({});
+            }
+        },
+        onError: (err) => {
+            if (deals.length === 0) {
+                Alert.alert("Data Load Error", `Could not load deals:\n${err?.message || "Sync failed"}`, [
+                    { text: "Retry", onPress: () => reloadDeals(1) }
+                ]);
+            }
+        },
+    });
+
     const pipelineStats = useMemo(() => {
         const stats: Record<string, number> = {};
-        const stageColorMap = isDarkMode ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
+        const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
         
         deals.forEach(d => {
             let stage = (resolveName(d.stage, getLookupValue) || "open").toLowerCase();
-            // Map legacy and varied stages to the clean 5-stage array
             if (stage.includes('closed') || stage === 'won' || stage === 'lost') {
                 stage = 'closed';
             }
             stats[stage] = (stats[stage] || 0) + 1;
         });
 
-        // Strict 5-stage enterprise pipeline
         const order = ['open', 'quote', 'negotiation', 'booked', 'closed'];
         return order.map(s => ({
             label: s,
             count: stats[s] || 0,
             color: stageColorMap[s] || "#64748B"
         }));
-    }, [deals, theme.background, isDarkMode, getLookupValue]);
+    }, [deals, theme.background, isDark, getLookupValue]);
 
-    const lastFetchTime = useRef<number>(0);
-
-    const fetchDeals = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        if (!isAuthenticated) return;
-        // 1. Instant Cache Load (only on first page, non-append load)
-        if (pageNum === 1 && !shouldAppend && deals.length === 0) {
-            try {
-                const cached = await AsyncStorage.getItem("@cache_deals_list");
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        setDeals(parsed);
-                        setLoading(false); // Stop block loading spinner early!
-                    }
-                }
-            } catch (e) { console.warn("[Deals] Cache read failed", e); }
+    const didMountDealsFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountDealsFiltersRef.current) {
+            didMountDealsFiltersRef.current = true;
+            return;
         }
+        setHookFilters({ sortBy, filters, activePipelineStage });
+    }, [sortBy, filters, activePipelineStage, setHookFilters]);
 
-        // 2. Only show main spinner if we have NO deals at all
-        if (deals.length === 0) setLoading(true);
-        
-        const result = await safeApiCall<any>(() => getDeals({ 
-            page: String(pageNum), 
-            limit: "20",           // 🚀 SENIOR: Reduced from 50→20. Deal cards are heavier than leads.
-            view: 'compact',       // 🚀 SENIOR: Skips match counts, activity & inventory re-fetch
-            sortBy: sortBy === 'newest' ? 'createdAt' : (sortBy === 'oldest' ? 'createdAt' : sortBy),
-            sortOrder: sortBy === 'newest' ? '-1' : (sortBy === 'oldest' ? '1' : '1')
-        }));
-
-        if (result.error) {
-            if (deals.length === 0) { // Only alert if we have nothing at all
-                Alert.alert("Data Load Error", `Could not load deals:\n${result.error}`, [{ text: "Retry", onPress: () => fetchDeals(pageNum, shouldAppend) }]);
-            }
-        } else if (result.data) {
-            const newDeals = result.data;
-            
-            setDeals(prev => {
-                const combined = shouldAppend ? [...prev, ...newDeals] : newDeals;
-                // Deduplicate by _id
-                const seen = new Set();
-                const filtered = combined.filter((d: any) => {
-                    const id = d?._id || d?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-
-                // 3. Update Cache (only for first page)
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem("@cache_deals_list", JSON.stringify(filtered.slice(0, 20))).catch(() => {});
-                    lastFetchTime.current = Date.now();
-                }
-                
-                return filtered;
-            });
-            
-            setHasMore(newDeals.length === 20); // ✅ Synced with limit=20
-            setPage(pageNum);
-            // Fetch live deal scores from Stage Engine (fire-and-forget)
-            if (!shouldAppend) {
-                getDealScores().then(scores => setDealScores(scores)).catch(() => { });
-            }
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, [deals.length, isAuthenticated]);
-
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchDeals(1, false);
-    }, [fetchDeals]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchDeals(page + 1, true);
-        }
-    }, [loading, hasMore, page, fetchDeals]);
-
-    // Removed: Redundant, use `users` from `useUsers` context
-    // const loadUsers = async () => {
-    //     const res = await api.get("/users?limit=50");
-    //     setUsers(res.data?.data || []);
-    // };
+    const fetchDeals = useCallback(() => {
+        reloadDeals(1);
+    }, [reloadDeals]);
 
     useFocusEffect(
         useCallback(() => {
             const now = Date.now();
-            // Only re-fetch if cache is stale (> 2 mins) or empty
-            if (deals.length === 0 || (now - lastFetchTime.current > 120000)) {
-                if (isAuthenticated) fetchDeals(1, false);
+            if (isAuthenticated && lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+                reloadDeals(1);
             }
-        }, [fetchDeals, deals.length, isAuthenticated])
+        }, [reloadDeals, isAuthenticated])
     );
 
     const filteredDeals = useMemo(() => {
-        let result = deals.filter(deal => {
-            // Search filter
-            if (search && !getDealTitle(deal, getLookupValue, findUser).toLowerCase().includes(search.toLowerCase())) return false;
-            // Stage filter
-            if (filters.stage?.length > 0 && !filters.stage.includes(deal.stage)) return false;
-            // Range filters
-            if (filters.priceMin && (deal.price || 0) < Number(filters.priceMin)) return false;
-            if (filters.priceMax && (deal.price || 0) > Number(filters.priceMax)) return false;
-            // Lookup filters (category, etc)
-            if (filters.category?.length > 0 && !filters.category.includes(deal.category)) return false;
-            if (filters.propertyType?.length > 0 && !filters.propertyType.includes(deal.propertyType)) return false;
-            if (filters.transactionType?.length > 0 && !filters.transactionType.includes(deal.transactionType)) return false;
-
-            // Pipeline stage filter
-            if (activePipelineStage) {
-                let s = (resolveName(deal.stage, getLookupValue, findUser) || "open").toLowerCase();
-                if (s.includes('closed') || s === 'won' || s === 'lost') {
-                    s = 'closed';
-                }
-                if (s !== activePipelineStage.toLowerCase()) return false;
-            }
-
+        const seen = new Set<string>();
+        return deals.filter((d: any) => {
+            const id = d?._id || d?.id;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
             return true;
         });
+    }, [deals]);
 
-        // Apply Sorting
-        return [...result].sort((a, b) => {
-            if (sortBy === "newest") return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-            if (sortBy === "oldest") return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
-            if (sortBy === "amount-high") return (b.price || 0) - (a.price || 0);
-            if (sortBy === "amount-low") return (a.price || 0) - (b.price || 0);
-            if (sortBy === "stage") return String(a.stage || "").localeCompare(String(b.stage || ""));
-            return 0;
-        });
-    }, [deals, search, filters, activePipelineStage, findUser, sortBy]);
+    const filtersCount = useMemo(() => countActiveDealFilters(filters), [filters]);
 
-    const filtersCount = Object.keys(filters).filter(k => filters[k] && (Array.isArray(filters[k]) ? filters[k].length > 0 : true)).length;
+    const dealFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<DealFilters>(
+                filters,
+                EMPTY_DEAL_FILTERS,
+                {
+                    intent: 'Intent',
+                    stage: 'Stage',
+                    scoreBand: 'Score',
+                    activityFilter: 'Activity',
+                    hasLeads: 'Matched Leads',
+                    negotiable: 'Pricing',
+                    isPublished: 'Published',
+                    verificationStatus: 'Authority',
+                    assignedTo: 'Assigned',
+                    team: 'Team',
+                    category: 'Category',
+                    subCategory: 'Sub-Category',
+                    unitType: 'Unit Type',
+                    builtupType: 'Built-up',
+                    sizeType: 'Size',
+                    minSize: 'Min Size',
+                    maxSize: 'Max Size',
+                    project: 'Project',
+                    block: 'Block',
+                    location: 'Area',
+                    direction: 'Direction',
+                    roadWidth: 'Road Width',
+                    facing: 'Facing',
+                    minPrice: 'Min Price',
+                    maxPrice: 'Max Price',
+                    minRate: 'Min Rate',
+                    maxRate: 'Max Rate',
+                    dealType: 'Deal Type',
+                    transactionType: 'Txn Type',
+                    source: 'Source',
+                    tags: 'Tags',
+                    mandateType: 'Mandate',
+                    heartbeatStatus: 'Heartbeat',
+                    tenantType: 'Tenant Type',
+                    datePreset: 'Date',
+                    createdFrom: 'From',
+                    createdTo: 'To',
+                },
+                (key) => setFilters((prev) => ({ ...prev, [key]: EMPTY_DEAL_FILTERS[key] })),
+                (key, val) => {
+                    if (key === 'assignedTo' && Array.isArray(val)) {
+                        return val.map((id) => findUser?.(id)?.fullName || id).join(', ');
+                    }
+                    return '';
+                }
+            ),
+        [filters, findUser]
+    );
 
     const handleSearch = (text: string) => {
         setSearch(text);
     };
 
     const renderHeader = () => (
-        <View style={{ backgroundColor: theme.background, paddingTop: Math.max((insets?.top ?? 0) + 20, 55), paddingBottom: 16 }}>
-            <View style={[styles.header, { backgroundColor: theme.background }]}>
-                <TouchableOpacity
-                    activeOpacity={0.7}
-                    onPress={() => setActivePipelineStage(null)}
-                >
-                    <Text style={[styles.headerTitle, { color: theme.text }]}>Deals</Text>
-                    <Text style={[styles.headerSubtitle, { color: theme.textLight }]}>{filteredDeals.length} active opportunities</Text>
-                </TouchableOpacity>
-                <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
-                    <View style={{ flexDirection: 'row', backgroundColor: theme.card, borderRadius: 8, padding: 2 }}>
-                        <TouchableOpacity 
-                            onPress={() => setViewMode('list')}
-                            style={{ padding: 6, paddingHorizontal: 12, borderRadius: 6, backgroundColor: viewMode === 'list' ? theme.border : 'transparent' }}
+        <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+            <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
+
+                <View style={styles.header}>
+                    <TouchableOpacity
+                        activeOpacity={0.7}
+                        onPress={() => setActivePipelineStage(null)}
+                        style={{ flex: 1 }}
+                    >
+                        <View style={styles.headerTitleLine}>
+                            <Text style={styles.headerTitle}>Deals</Text>
+                            <View style={styles.whiteCountBadge}>
+                                <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{serverTotalCount ?? filteredDeals.length}</Text>
+                            </View>
+                        </View>
+                        <Text style={styles.headerSubtitle}>{serverTotalCount ?? filteredDeals.length} active opportunities</Text>
+                    </TouchableOpacity>
+
+                    <View style={styles.headerRightBtns}>
+                        <View style={styles.viewModeToggle}>
+                            <TouchableOpacity
+                                onPress={() => setViewMode('list')}
+                                style={[styles.viewToggleBtn, viewMode === 'list' && styles.viewToggleBtnActive]}
+                                accessibilityRole="button"
+                                accessibilityLabel="List view"
+                            >
+                                <Ionicons name="list" size={16} color={viewMode === 'list' ? accents.heroBg : '#CBD5E1'} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => setViewMode('map')}
+                                style={[styles.viewToggleBtn, viewMode === 'map' && styles.viewToggleBtnActive]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Map view"
+                            >
+                                <Ionicons name="map" size={16} color={viewMode === 'map' ? accents.heroBg : '#CBD5E1'} />
+                            </TouchableOpacity>
+                        </View>
+
+                        <TouchableOpacity
+                            style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
+                            onPress={() => router.push("/add-deal")}
+                            accessibilityRole="button"
+                            accessibilityLabel="Add deal"
                         >
-                            <Ionicons name="list" size={18} color={viewMode === 'list' ? theme.text : theme.textMuted} />
-                        </TouchableOpacity>
-                        <TouchableOpacity 
-                            onPress={() => setViewMode('map')}
-                            style={{ padding: 6, paddingHorizontal: 12, borderRadius: 6, backgroundColor: viewMode === 'map' ? theme.border : 'transparent' }}
-                        >
-                            <Ionicons name="map" size={18} color={viewMode === 'map' ? theme.text : theme.textMuted} />
+                            <Ionicons name="add" size={20} color="#fff" />
                         </TouchableOpacity>
                     </View>
-                    <TouchableOpacity style={[styles.addBtn, { backgroundColor: theme.primary }]} onPress={() => router.push("/add-deal")}>
-                        <Ionicons name="add" size={26} color="#fff" />
-                    </TouchableOpacity>
                 </View>
-            </View>
 
-            {pipelineStats.length > 0 && (
-                <DealPipelineHorizontal
-                    stages={pipelineStats}
-                    activeStage={activePipelineStage}
-                    onStagePress={setActivePipelineStage}
-                />
-            )}
+                <View style={styles.commandBar}>
+                    <Ionicons name="search" size={17} color="#94A3B8" />
+                    <TextInput
+                        style={styles.commandInput}
+                        placeholder="Search unit, project, block or location..."
+                        placeholderTextColor="#94A3B8"
+                        value={search}
+                        onChangeText={handleSearch}
+                        returnKeyType="search"
+                        accessibilityLabel="Search deals"
+                    />
+                    {(searching || filtering || revalidating || (loading && deals.length > 0)) && (
+                        <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
+                    )}
+                    {search.length > 0 && (
+                        <TouchableOpacity
+                            onPress={() => handleSearch("")}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Clear deal search"
+                        >
+                            <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                        </TouchableOpacity>
+                    )}
+                    <HeroSearchActionControls
+                        onPressSort={() => setShowSortModal(true)}
+                        onPressFilter={() => setShowFilterModal(true)}
+                        sortActive={sortBy !== 'newest'}
+                        filterCount={filtersCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort deals"
+                        filterAccessibilityLabel="Filter deals"
+                    />
+                </View>
 
-            <View style={[styles.commandBar, { backgroundColor: theme.border }]}>
-                <Ionicons name="search" size={20} color={theme.textMuted} />
-                <TextInput
-                    style={[styles.commandInput, { color: theme.text }]}
-                    placeholder="Search Deals or Properties..."
-                    placeholderTextColor={theme.textMuted}
-                    value={search}
-                    onChangeText={handleSearch}
-                />
-                
-                <TouchableOpacity onPress={() => setShowSortModal(true)} style={{ marginRight: 8 }}>
-                    <Ionicons name="swap-vertical" size={20} color={theme.primary} />
-                </TouchableOpacity>
-
-                <TouchableOpacity onPress={() => setShowFilterModal(true)} style={[styles.filterBtn, filtersCount > 0 && { backgroundColor: theme.primary + '15' }]}>
-                    <Ionicons name="filter" size={22} color={filtersCount > 0 ? theme.primary : theme.textLight} />
-                    {filtersCount > 0 && <View style={[styles.filterBadge, { backgroundColor: theme.primary }]}><Text style={styles.filterBadgeText}>{filtersCount}</Text></View>}
-                </TouchableOpacity>
-            </View>
+                {pipelineStats.length > 0 && (
+                    <DealPipelineHorizontal
+                        stages={pipelineStats}
+                        activeStage={activePipelineStage}
+                        onStagePress={setActivePipelineStage}
+                    />
+                )}
+            </SafeAreaView>
         </View>
     );
 
@@ -786,6 +940,7 @@ export default function DealsScreen() {
         setShowReassign(false);
         setShowStagePicker(false);
         setShowTagEditor(false);
+        setTransferNote("");
         Animated.spring(slideAnim, {
             toValue: 0,
             useNativeDriver: true,
@@ -812,7 +967,7 @@ export default function DealsScreen() {
         setFetchingMatches(true);
         setMatchingLeads([]);
 
-        const res = await safeApiCall(() => getMatchingLeads(deal._id));
+        const res = await safeApiCallSingle(() => getMatchingLeads(deal._id));
         if (!res.error && res.data) {
             const data = (res.data as any).matchingLeads || (Array.isArray((res.data as any)?.data) ? (res.data as any).data : (Array.isArray(res.data) ? res.data : []));
             setMatchingLeads(data);
@@ -889,7 +1044,7 @@ export default function DealsScreen() {
         const phone = rawPhone.replace(/[^0-9]/g, "");
         const email = contact.email || "";
 
-        console.log(`[Deal Action] Type: ${type}, Contact: ${contact.name}`);
+        console.log(`[Deal Action] Type: ${type}`);
 
         switch (type) {
             case 'CALL':
@@ -926,10 +1081,58 @@ export default function DealsScreen() {
         }
     };
 
-    const handleCall = (deal: Deal) => handleCommunicationAction(deal, 'CALL');
-    const handleWhatsApp = (deal: Deal) => handleCommunicationAction(deal, 'WHATSAPP');
-    const handleSMS = (deal: Deal) => handleCommunicationAction(deal, 'SMS');
-    const handleEmail = (deal: Deal) => handleCommunicationAction(deal, 'EMAIL');
+    const handleCall = useCallback((deal: Deal) => handleCommunicationAction(deal, 'CALL'), [handleCommunicationAction]);
+    const handleWhatsApp = useCallback((deal: Deal) => handleCommunicationAction(deal, 'WHATSAPP'), [handleCommunicationAction]);
+    const handleSMS = useCallback((deal: Deal) => handleCommunicationAction(deal, 'SMS'), [handleCommunicationAction]);
+    const handleEmail = useCallback((deal: Deal) => handleCommunicationAction(deal, 'EMAIL'), [handleCommunicationAction]);
+
+    const handleDealPress = useCallback((item: Deal) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        const unitNo = item.unitNo || item.unitNumber || (typeof item.inventoryId === 'object' ? (item.inventoryId?.unitNo || item.inventoryId?.unitNumber) : "") || "N/A";
+        const projectName = item.projectName || (item.projectId && typeof item.projectId === 'object' ? (item.projectId as any).name : "") || "Unnamed Project";
+        const stage = resolveName(item.stage, getLookupValue, findUser);
+        const amount = item.price || item.amount || 0;
+        const associate = resolveName(item.associatedContact, getLookupValue, findUser);
+
+        seedDetailEntity("deal", item._id, item);
+        router.push({
+            pathname: "/deal-detail",
+            params: {
+                id: item._id,
+                ghost_unitNo: unitNo,
+                ghost_projectName: projectName,
+                ghost_stage: stage,
+                ghost_amount: amount.toString(),
+                ghost_associate: associate
+            }
+        });
+    }, [getLookupValue, findUser, router]);
+
+    const handleDealMenuPress = useCallback((item: Deal) => {
+        openHub(item);
+    }, []);
+
+    const renderDealItem = useCallback(({ item, index }: { item: Deal; index: number }) => (
+        <DealCard
+            deal={item}
+            idx={index}
+            onPress={handleDealPress}
+            onLongPress={handleDealMenuPress}
+            onCall={handleCall}
+            onWhatsApp={handleWhatsApp}
+            onSMS={handleSMS}
+            onEmail={handleEmail}
+            onMenuPress={handleDealMenuPress}
+            getLookupValue={getLookupValue}
+            findUser={findUser}
+            liveScore={dealScores[item._id]}
+            onSwipeWillOpen={onSwipeableWillOpen}
+        />
+    ), [handleDealPress, handleDealMenuPress, handleCall, handleWhatsApp, handleSMS, handleEmail, getLookupValue, findUser, dealScores, onSwipeableWillOpen]);
 
     // Action Grid Handlers
     const handleReassign = async (userId: string) => {
@@ -944,11 +1147,12 @@ export default function DealsScreen() {
         setSelectedDeal(updatedDeal);
         closeHub();
 
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { assignedTo: userId }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { assignedTo: userId }));
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
-            Alert.alert("Update Failed", "Reverting reassignment.");
+            const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
+            Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting reassignment.");
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -966,11 +1170,12 @@ export default function DealsScreen() {
         setSelectedDeal(updatedDeal);
         closeHub();
 
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { stage }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { stage }));
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
-            Alert.alert("Update Failed", "Reverting stage change.");
+            const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
+            Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting stage change.");
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -988,11 +1193,12 @@ export default function DealsScreen() {
         setSelectedDeal(updatedDeal);
         closeHub();
 
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { status: "Dormant" }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { status: "Dormant" }));
         if (!res.error) {
             Vibration.vibrate(50);
         } else {
-            Alert.alert("Update Failed", "Reverting status.");
+            const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
+            Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting status.");
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -1046,7 +1252,7 @@ export default function DealsScreen() {
                 shareLocation
             }
         };
-        const res = await safeApiCall(() => updateDeal(dealToPublish._id, payload));
+        const res = await safeApiCallSingle(() => updateDeal(dealToPublish._id, payload));
         if (!res.error) {
             setDeals(prev => prev.map(d => d._id === dealToPublish._id ? { ...d, ...payload } : d));
             Alert.alert("Success", isPublished ? "Listing published to Website!" : "Listing removed from Website");
@@ -1118,7 +1324,7 @@ export default function DealsScreen() {
     const handleRemoveTag = async (tag: string) => {
         if (!selectedDeal) return;
         const tags = (selectedDeal.tags || []).filter((t: string) => t !== tag);
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { tags }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { tags }));
         if (!res.error) {
             const updated = { ...selectedDeal, tags };
             setSelectedDeal(updated);
@@ -1129,7 +1335,7 @@ export default function DealsScreen() {
     const handleAddTag = async () => {
         if (!selectedDeal || !newTag.trim()) return;
         const tags = [...(selectedDeal.tags || []), newTag.trim()];
-        const res = await safeApiCall(() => updateDeal(selectedDeal._id, { tags }));
+        const res = await safeApiCallSingle(() => updateDeal(selectedDeal._id, { tags }));
         if (!res.error) {
             const updated = { ...selectedDeal, tags };
             setSelectedDeal(updated);
@@ -1140,175 +1346,108 @@ export default function DealsScreen() {
 
     const totalValue = deals.reduce((sum: number, d: Deal) => sum + (Number(d.price) || Number(d.amount) || 0), 0);
 
+    const isDarkLayout = Boolean(isDark);
+
     return (
-        <GestureHandlerRootView style={[styles.container, { backgroundColor: theme.background }]}>
-            {loading && page === 1 ? (
-                <View style={styles.center}><ActivityIndicator color="#2563EB" size="large" /></View>
+        <GestureHandlerRootView style={[styles.container, { backgroundColor: isDarkLayout ? theme.background : '#F8FAFC' }]}>
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
+            {(loading || filtering) && deals.length === 0 ? (
+                <View style={{ flex: 1 }}>
+                    {renderHeader()}
+                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
+                    <ListSkeleton count={6} variant="card" />
+                </View>
             ) : viewMode === 'map' ? (
                 <View style={{ flex: 1 }}>
                     {renderHeader()}
-                    {Platform.OS === 'web' ? (
-                        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.card }}>
-                            <Ionicons name="map-outline" size={48} color={theme.textMuted} />
-                            <Text style={{ color: theme.textMuted, marginTop: 16 }}>Map View is only available on Android/iOS natively.</Text>
-                        </View>
-                    ) : (
-                    <MapView
-                        style={{ flex: 1 }}
-                        userInterfaceStyle={isDark ? "dark" : "light"}
-                        initialRegion={{
-                            latitude: 28.6139,
-                            longitude: 77.2090,
-                            latitudeDelta: 0.5,
-                            longitudeDelta: 0.5,
+                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
+                    <DealsMapView
+                        deals={filteredDeals}
+                        theme={theme}
+                        isDark={isDark}
+                        accentColor={accents.primary}
+                        resolveLabel={(val) => resolveName(val, getLookupValue, findUser)}
+                        onSwitchToList={() => setViewMode('list')}
+                        onOpenDeal={(deal, entry) => {
+                            router.push({
+                                pathname: "/deal-detail",
+                                params: {
+                                    id: deal._id,
+                                    ghost_unitNo: entry.unitNo,
+                                    ghost_projectName: entry.projectName,
+                                    ghost_stage: entry.stage,
+                                    ghost_amount: (deal.price || deal.amount || 0).toString(),
+                                    ghost_associate: resolveName(deal.associatedContact, getLookupValue, findUser),
+                                },
+                            });
                         }}
-                    >
-                        {filteredDeals.filter(d => ((d as any).location?.coordinates && (d as any).location.coordinates.length === 2) || ((d as any).latitude && (d as any).longitude) || (typeof d.inventoryId === 'object' && (d.inventoryId as any)?.location?.coordinates)).map(deal => {
-                            let lat, lng;
-                            if ((deal as any).location?.coordinates && (deal as any).location.coordinates.length === 2) {
-                                lng = (deal as any).location.coordinates[0];
-                                lat = (deal as any).location.coordinates[1];
-                            } else if ((deal as any).latitude && (deal as any).longitude) {
-                                lat = Number((deal as any).latitude);
-                                lng = Number((deal as any).longitude);
-                            } else if (typeof deal.inventoryId === 'object' && (deal.inventoryId as any)?.location?.coordinates) {
-                                lng = (deal.inventoryId as any).location.coordinates[0];
-                                lat = (deal.inventoryId as any).location.coordinates[1];
-                            }
-                            if (!lat || !lng) return null;
-                            
-                            const unitNo = deal.unitNo || deal.unitNumber || (typeof deal.inventoryId === 'object' ? (deal.inventoryId?.unitNo || deal.inventoryId?.unitNumber) : "") || "N/A";
-                            const projectName = deal.projectName || (deal.projectId && typeof deal.projectId === 'object' ? (deal.projectId as any).name : "") || "Unnamed Project";
-                            const priceStr = deal.price ? formatPrice(deal.price) : "";
-                            
-                            return (
-                                <Marker
-                                    key={deal._id}
-                                    coordinate={{ latitude: lat, longitude: lng }}
-                                >
-                                    <View style={{ backgroundColor: theme.primary, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: '#fff' }}>
-                                        <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>{priceStr || 'Details'}</Text>
-                                    </View>
-                                    <Callout onPress={() => {
-                                        router.push({
-                                            pathname: "/deal-detail",
-                                            params: { 
-                                                id: deal._id,
-                                                ghost_unitNo: unitNo,
-                                                ghost_projectName: projectName,
-                                                ghost_stage: resolveName(deal.stage, getLookupValue, findUser),
-                                                ghost_amount: (deal.price || deal.amount || 0).toString(),
-                                                ghost_associate: resolveName(deal.associatedContact, getLookupValue, findUser)
-                                            }
-                                        });
-                                    }}>
-                                        <View style={{ padding: 5, minWidth: 120 }}>
-                                            <Text style={{ fontWeight: 'bold', fontSize: 14 }}>{unitNo}</Text>
-                                            <Text style={{ fontSize: 12 }}>{projectName}</Text>
-                                            <Text style={{ fontSize: 12, color: theme.primary, marginTop: 4, fontWeight: '600' }}>{priceStr}</Text>
-                                        </View>
-                                    </Callout>
-                                </Marker>
-                            );
-                        })}
-                    </MapView>
-                    )}
+                    />
                 </View>
             ) : (
-                <FlatList
-                    data={filteredDeals}
-                    keyExtractor={(item) => item._id}
-                    ListHeaderComponent={renderHeader()}
-                    onScrollBeginDrag={() => {
-                        if (activeRowRef.current) {
-                            activeRowRef.current.close();
-                            activeRowRef.current = null;
+                <View style={{ flex: 1 }}>
+                    {renderHeader()}
+                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
+                    <FlashList
+                        data={filteredDeals}
+                        extraData={dealScores}
+                        keyExtractor={(item: any) => item._id}
+                        onScrollBeginDrag={() => {
+                            if (activeRowRef.current) {
+                                activeRowRef.current.close();
+                                activeRowRef.current = null;
+                            }
+                        }}
+                        renderItem={renderDealItem}
+                        contentContainerStyle={styles.list}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.5}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
+                        ListEmptyComponent={
+                            loading ? (
+                                <View style={styles.empty}>
+                                    <ActivityIndicator size="large" color={accents.primary} />
+                                    <Text style={[styles.emptyText, { color: theme.textLight }]}>Loading deals...</Text>
+                                </View>
+                            ) : (
+                                <View style={styles.empty}>
+                                    <Ionicons name="briefcase-outline" size={64} color="#CBD5E1" />
+                                    <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No matches found" : "Your pipeline is empty"}</Text>
+                                </View>
+                            )
                         }
-                    }}
-                    renderItem={({ item, index }) => (
-                        <DealCard
-                            deal={item}
-                            idx={index}
-                            onPress={() => {
-                                if (activeRowRef.current) { 
-                                    activeRowRef.current.close(); 
-                                    activeRowRef.current = null; 
-                                    return; 
-                                }
-                                const unitNo = item.unitNo || item.unitNumber || (typeof item.inventoryId === 'object' ? (item.inventoryId?.unitNo || item.inventoryId?.unitNumber) : "") || "N/A";
-                                const projectName = item.projectName || (item.projectId && typeof item.projectId === 'object' ? (item.projectId as any).name : "") || "Unnamed Project";
-                                const stage = resolveName(item.stage, getLookupValue, findUser);
-                                const amount = item.price || item.amount || 0;
-                                const associate = resolveName(item.associatedContact, getLookupValue, findUser);
-                                
-                                router.push({
-                                    pathname: "/deal-detail",
-                                    params: { 
-                                        id: item._id,
-                                        ghost_unitNo: unitNo,
-                                        ghost_projectName: projectName,
-                                        ghost_stage: stage,
-                                        ghost_amount: amount.toString(),
-                                        ghost_associate: associate
-                                    }
-                                });
-                            }}
-                            onLongPress={() => openHub(item)}
-                            onCall={() => {
-                                const contacts = getContactsForDeal(item);
-                                if (contacts.length > 0) {
-                                    trackCall(contacts[0].phone || "", item._id, "Deal", getDealTitle(item, getLookupValue, findUser));
-                                } else {
-                                    Alert.alert("No Contact", "No phone number linked to this deal.");
-                                }
-                            }}
-                            onWhatsApp={() => handleWhatsApp(item)}
-                            onSMS={() => handleSMS(item)}
-                            onEmail={() => handleEmail(item)}
-                            onMenuPress={() => openHub(item)}
-                            getLookupValue={getLookupValue}
-                            findUser={findUser}
-                            liveScore={dealScores[item._id]}
-                            onSwipeWillOpen={onSwipeableWillOpen}
-                        />
-                    )}
-                    contentContainerStyle={styles.list}
-                    initialNumToRender={8}
-                    maxToRenderPerBatch={10}
-                    windowSize={7}
-                    removeClippedSubviews={Platform.OS === 'android'}
-                    getItemLayout={(data, index) => ({
-                        length: 185, // Fixed height for DealCard
-                        offset: 185 * index,
-                        index,
-                    })}
-                    onEndReached={loadMore}
-                    onEndReachedThreshold={0.5}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#2563EB" />}
-                    ListFooterComponent={loading && page > 1 ? <ActivityIndicator color="#2563EB" style={{ marginVertical: 20 }} /> : null}
-                    ListHeaderComponentStyle={{ marginBottom: 12 }}
-                    ListEmptyComponent={
-                        <View style={styles.empty}>
-                            <Ionicons name="briefcase-outline" size={64} color="#E2E8F0" />
-                            <Text style={styles.emptyText}>{search ? "No matches found" : "Your pipeline is empty"}</Text>
-                        </View>
-                    }
-                />
+                    />
+                </View>
             )}
 
             {/* Contact Picker Modal */}
             <Modal transparent visible={contactPickerVisible} animationType="fade" onRequestClose={() => setContactPickerVisible(false)}>
-                <Pressable style={styles.modalOverlay} onPress={() => setContactPickerVisible(false)}>
-                    <View style={styles.contactPickerSheet}>
-                        <View style={styles.sheetHandle} />
-                        <Text style={styles.sheetTitle}>Select Contact</Text>
-                        <Text style={styles.sheetSub}>Choose who to {pendingAction?.type.toLowerCase()}</Text>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setContactPickerVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                                width: '100%',
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Select Contact"
+                            subtitle={`Choose who to ${pendingAction?.type.toLowerCase() || 'contact'}`}
+                            accentColor={accents.primary}
+                            icon="people"
+                            onClose={() => setContactPickerVisible(false)}
+                            accessibilityLabel="Close contact picker"
+                        />
 
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ padding: 18 }}>
                             {availableContacts.map((contact, idx) => (
                                 <TouchableOpacity
                                     key={idx}
-                                    style={styles.contactItem}
+                                    style={[styles.contactItem, { borderBottomColor: theme.border }]}
                                     onPress={() => {
                                         executeAction(contact, pendingAction!.type, pendingAction!.deal);
                                         setContactPickerVisible(false);
@@ -1323,11 +1462,11 @@ export default function DealsScreen() {
                                             />
                                         </View>
                                         <View>
-                                            <Text style={styles.contactName}>{contact.name}</Text>
-                                            <Text style={styles.contactRole}>{contact.type} • {contact.phone || contact.email || "No Details"}</Text>
+                                            <Text style={[styles.contactName, { color: theme.text }]}>{contact.name}</Text>
+                                            <Text style={[styles.contactRole, { color: theme.textLight }]}>{contact.type} • {contact.phone || contact.email || "No Details"}</Text>
                                         </View>
                                     </View>
-                                    <Ionicons name="chevron-forward" size={18} color="#CBD5E1" />
+                                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
                                 </TouchableOpacity>
                             ))}
                         </View>
@@ -1337,30 +1476,55 @@ export default function DealsScreen() {
 
             {/* Sort Modal */}
             <Modal transparent visible={showSortModal} animationType="slide" onRequestClose={() => setShowSortModal(false)}>
-                <Pressable style={styles.modalOverlay} onPress={() => setShowSortModal(false)}>
-                    <View style={[styles.contactPickerSheet, { backgroundColor: theme.card }]}>
-                        <View style={styles.sheetHandle} />
-                        <Text style={[styles.sheetTitle, { color: theme.text }]}>Sort Deals</Text>
-                        <Text style={[styles.sheetSub, { color: theme.textLight }]}>Arrange by specific metric</Text>
-                        
-                        <View style={{ marginTop: 10 }}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setShowSortModal(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                                width: '100%',
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Sort Deals"
+                            subtitle="Arrange by specific metric"
+                            accentColor={accents.primary}
+                            icon="swap-vertical"
+                            onClose={() => setShowSortModal(false)}
+                            accessibilityLabel="Close sort modal"
+                        />
+
+                        <View style={{ padding: 18, gap: 8 }}>
                             {[
                                 { id: 'newest', label: 'Newest First', icon: 'time' },
                                 { id: 'oldest', label: 'Oldest First', icon: 'hourglass' },
                                 { id: 'amount-high', label: 'Amount: High to Low', icon: 'trending-up' },
                                 { id: 'amount-low', label: 'Amount: Low to High', icon: 'trending-down' },
                                 { id: 'stage', label: 'By Current Stage', icon: 'layers' },
-                            ].map(option => (
-                                <TouchableOpacity 
-                                    key={option.id} 
-                                    style={[styles.sortItem, { borderColor: sortBy === option.id ? theme.primary : theme.border, marginBottom: 8 }]} 
-                                    onPress={() => { setSortBy(option.id); setShowSortModal(false); }}
-                                >
-                                    <Ionicons name={option.icon as any} size={20} color={sortBy === option.id ? theme.primary : theme.textLight} />
-                                    <Text style={{ fontSize: 14, fontWeight: '700', color: sortBy === option.id ? theme.primary : theme.text, marginLeft: 12 }}>{option.label}</Text>
-                                    {sortBy === option.id && <Ionicons name="checkmark-circle" size={20} color={theme.primary} style={{ marginLeft: 'auto' }} />}
-                                </TouchableOpacity>
-                            ))}
+                            ].map(option => {
+                                const selected = sortBy === option.id;
+                                const activeColor = accents.primary;
+                                return (
+                                    <TouchableOpacity
+                                        key={option.id}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: selected ? accents.primaryTint : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                borderColor: selected ? activeColor : theme.border,
+                                            },
+                                        ]}
+                                        onPress={() => { setSortBy(option.id); setShowSortModal(false); }}
+                                    >
+                                        <Ionicons name={option.icon as any} size={20} color={selected ? activeColor : theme.textLight} />
+                                        <Text style={{ fontSize: 14, fontWeight: selected ? '800' : '600', color: selected ? activeColor : theme.text, marginLeft: 12 }}>{option.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color={activeColor} style={{ marginLeft: 'auto' }} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
@@ -1368,133 +1532,132 @@ export default function DealsScreen() {
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={styles.modalOverlay} onPress={closeHub}>
-                    <Animated.View style={[styles.sheetContainer, { backgroundColor: isDark ? '#000000' : '#FFFFFF', transform: [{ translateY: slideAnim }] }]}>
-                        <Pressable onPress={() => {}} style={{ flex: 1 }}>
-                        <View style={styles.sheetHandle} />
-                        <ScrollView 
-                            showsVerticalScrollIndicator={false}
-                            contentContainerStyle={{ paddingBottom: 60 }}
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={closeHub}>
+                    {(() => {
+                        const dealStageStr = (resolveName(selectedDeal?.stage, getLookupValue, findUser) || "open").toLowerCase();
+                        const dealStageMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
+                        const selectedDealColor = dealStageMap[dealStageStr] || "#6366F1";
+
+                        return (
+                        <Animated.View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                    borderColor: theme.border,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                    transform: [{ translateY: slideAnim }],
+                                },
+                            ]}
                         >
-                            <View style={styles.sheetHeader}>
-                                <Text style={styles.sheetTitle}>{selectedDeal ? getDealTitle(selectedDeal) : "Deal Actions"}</Text>
-                                <Text style={styles.sheetSub}>{selectedDeal?.dealId || "Quick Actions"}</Text>
-                            </View>
-
-                            <View style={styles.actionGrid}>
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    router.push(`/add-deal?id=${selectedDeal?._id}`); closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(100, 116, 139, 0.1)' : "#F1F5F9" }]}>
-                                        <Ionicons name="create" size={24} color={isDark ? theme.textSecondary : "#64748B"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Edit</Text>
-                                </TouchableOpacity >
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                    if (selectedDeal) router.push(`/add-builtup-details?id=${selectedDeal._id}&type=Deal`);
-                                    closeHub();
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.1)' : "#FEF3C7" }]}>
-                                        <Ionicons name="business" size={24} color="#F59E0B" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Builtup</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => selectedDeal && handleRunMatch(selectedDeal)}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(219, 39, 119, 0.1)' : "#FDF2F8" }]}>
-                                        <Ionicons name="git-compare" size={24} color="#DB2777" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Match</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { router.push(`/add-offer?dealId=${selectedDeal?._id}`); closeHub(); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.15)' : "#FEF3C7" }]}>
-                                        <Ionicons name={"handshake-outline" as any} size={24} color="#F59E0B" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Offer</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { router.push(`/add-quote?dealId=${selectedDeal?._id}`); closeHub(); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.15)' : "#ECFDF5" }]}>
-                                        <Ionicons name="calculator" size={24} color="#10B981" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Quote</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { router.push(`/documents?dealId=${selectedDeal?._id}`); closeHub(); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(14, 165, 233, 0.1)' : "#F0F9FF" }]}>
-                                        <Ionicons name="document-attach" size={24} color="#0EA5E9" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Doc</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { router.push(`/add-booking?dealId=${selectedDeal?._id}`); closeHub(); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(220, 38, 38, 0.1)' : "#FEF2F2" }]}>
-                                        <Ionicons name="calendar" size={24} color="#DC2626" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Book</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { 
-                                    const invId = (selectedDeal?.inventoryId as any)?._id || selectedDeal?.inventoryId;
-                                    if (!invId || invId === "undefined") {
-                                        Alert.alert("Missing Connection", "This deal is not linked to any inventory item. Media cannot be uploaded.");
-                                        return;
-                                    }
-                                    router.push(`/upload-media?id=${invId}`); 
-                                    closeHub(); 
-                                }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(22, 163, 74, 0.1)' : "#F0FDF4" }]}>
-                                        <Ionicons name="cloud-upload" size={24} color="#16A34A" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Upload</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { router.push(`/add-activity?id=${selectedDeal?._id}&type=Deal`); closeHub(); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(234, 88, 12, 0.15)' : "#FFF7ED" }]}>
-                                        <Ionicons name="add-circle" size={24} color={isDark ? '#FB923C' : "#EA580C"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Activity</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { setShowStagePicker(!showStagePicker); setShowReassign(false); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(219, 39, 119, 0.1)' : "#FDF2F8" }]}>
-                                        <Ionicons name="git-network" size={24} color="#DB2777" />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Stage</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { setShowReassign(!showReassign); setShowStagePicker(false); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.15)' : "#F5F3FF" }]}>
-                                        <Ionicons name="person-add" size={24} color={isDark ? '#A78BFA' : "#7C3AED"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Assign</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity style={styles.actionItem} onPress={() => { setShowTagEditor(!showTagEditor); setShowStagePicker(false); setShowReassign(false); }}>
-                                    <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.15)' : "#EEF2FF" }]}>
-                                        <Ionicons name="pricetags" size={24} color={isDark ? '#818CF8' : "#4F46E5"} />
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>Tag</Text>
-                                </TouchableOpacity>
-
-
-
-                                <TouchableOpacity 
-                                    style={styles.actionItem} 
-                                    onPress={handleTogglePublish}
+                        <Pressable onPress={() => {}}>
+                        <ActionSheetHeader
+                            title={selectedDeal ? getDealTitle(selectedDeal) : "Deal Actions"}
+                            subtitle={selectedDeal?.dealId || "Quick Actions"}
+                            accentColor={selectedDealColor}
+                            icon="trending-up"
+                            onClose={closeHub}
+                            accessibilityLabel="Close deal actions"
+                        />
+                        <ScrollView
+                            showsVerticalScrollIndicator={false}
+                            contentContainerStyle={[actionSheetStyles.sheetBody, { paddingBottom: 40 }]}
+                        >
+                            <View style={actionSheetStyles.actionGrid}>
+                                <ActionGridTile
+                                    icon="create"
+                                    label="Edit"
+                                    color="#2563EB"
+                                    onPress={() => { router.push(`/add-deal?id=${selectedDeal?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="business"
+                                    label="Builtup"
+                                    color="#F59E0B"
+                                    onPress={() => {
+                                        if (selectedDeal) router.push(`/add-builtup-details?id=${selectedDeal._id}&type=Deal`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="git-compare"
+                                    label="Match"
+                                    color="#DB2777"
+                                    onPress={() => selectedDeal && handleRunMatch(selectedDeal)}
+                                />
+                                <ActionGridTile
+                                    icon="handshake-outline"
+                                    label="Offer"
+                                    color="#F59E0B"
+                                    onPress={() => { router.push(`/add-offer?dealId=${selectedDeal?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="calculator"
+                                    label="Quote"
+                                    color="#10B981"
+                                    onPress={() => { router.push(`/add-quote?dealId=${selectedDeal?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="document-attach"
+                                    label="Doc"
+                                    color="#0EA5E9"
+                                    onPress={() => { router.push(`/documents?dealId=${selectedDeal?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="calendar"
+                                    label="Book"
+                                    color="#DC2626"
+                                    onPress={() => { router.push(`/add-booking?dealId=${selectedDeal?._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="cloud-upload"
+                                    label="Upload"
+                                    color="#16A34A"
+                                    onPress={() => {
+                                        const invId = (selectedDeal?.inventoryId as any)?._id || selectedDeal?.inventoryId;
+                                        if (!invId || invId === "undefined") {
+                                            Alert.alert("Missing Connection", "This deal is not linked to any inventory item. Media cannot be uploaded.");
+                                            return;
+                                        }
+                                        router.push(`/upload-media?id=${invId}`);
+                                        closeHub();
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="add-circle"
+                                    label="Activity"
+                                    color="#EA580C"
+                                    onPress={() => { router.push(`/add-activity?id=${selectedDeal?._id}&type=Deal`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="git-network"
+                                    label="Stage"
+                                    color="#DB2777"
+                                    active={showStagePicker}
+                                    onPress={() => { setShowStagePicker(!showStagePicker); setShowReassign(false); }}
+                                />
+                                <ActionGridTile
+                                    icon="person-add"
+                                    label="Assign"
+                                    color="#7C3AED"
+                                    active={showReassign}
+                                    onPress={() => { setShowReassign(!showReassign); setShowStagePicker(false); }}
+                                />
+                                <ActionGridTile
+                                    icon="pricetags"
+                                    label="Tag"
+                                    color="#4F46E5"
+                                    active={showTagEditor}
+                                    onPress={() => { setShowTagEditor(!showTagEditor); setShowStagePicker(false); setShowReassign(false); }}
+                                />
+                                <ActionGridTile
+                                    icon={selectedDeal?.isPublished ? "globe" : "globe-outline"}
+                                    label={selectedDeal?.isPublished ? "Unpub." : "Publish"}
+                                    color={selectedDeal?.isPublished ? "#10B981" : "#0EA5E9"}
+                                    loading={isPublishing}
                                     disabled={isPublishing}
-                                >
-                                    <View style={[styles.actionIcon, { backgroundColor: selectedDeal?.isPublished ? (isDark ? 'rgba(16, 185, 129, 0.1)' : "#ECFDF5") : (isDark ? 'rgba(14, 165, 233, 0.1)' : "#F0F9FF") }]}>
-                                        {isPublishing ? (
-                                            <ActivityIndicator size="small" color={selectedDeal?.isPublished ? "#10B981" : "#0EA5E9"} />
-                                        ) : (
-                                            <Ionicons name={selectedDeal?.isPublished ? "globe" : "globe-outline"} size={24} color={selectedDeal?.isPublished ? "#10B981" : "#0EA5E9"} />
-                                        )}
-                                    </View>
-                                    <Text style={[styles.actionLabel, { color: theme.textSecondary }]}>{selectedDeal?.isPublished ? 'Unpub.' : 'Publish'}</Text>
-                                </TouchableOpacity>
+                                    onPress={handleTogglePublish}
+                                />
                             </View>
 
                             <View style={styles.dangerZone}>
@@ -1537,8 +1700,8 @@ export default function DealsScreen() {
                                         placeholder="Add transfer notes..."
                                         placeholderTextColor={theme.textMuted}
                                         multiline
-                                        value={newTag} // Re-using state for note or add dedicated
-                                        onChangeText={setNewTag}
+                                        value={transferNote}
+                                        onChangeText={setTransferNote}
                                     />
 
                                     <View style={styles.chipList}>
@@ -1555,13 +1718,13 @@ export default function DealsScreen() {
                                                         }
                                                     ]}
                                                     onPress={async () => {
-                                                        const res = await safeApiCall(() => updateDeal(selectedDeal!._id, { 
+                                                        const res = await safeApiCallSingle(() => updateDeal(selectedDeal!._id, { 
                                                             assignedTo: u._id, 
                                                             owner: u._id,
-                                                            assignmentNote: newTag.trim() || 'Direct transfer' 
+                                                            assignmentNote: transferNote.trim() || 'Direct transfer' 
                                                         } as any));
                                                         if (!res.error) {
-                                                            setNewTag("");
+                                                            setTransferNote("");
                                                             fetchDeals();
                                                             closeHub();
                                                             Vibration.vibrate(20);
@@ -1614,6 +1777,8 @@ export default function DealsScreen() {
                         </ScrollView>
                     </Pressable>
                 </Animated.View>
+                        );
+                    })()}
             </Pressable>
             </Modal>
 
@@ -1714,12 +1879,20 @@ export default function DealsScreen() {
                 <Ionicons name="add" size={32} color="#fff" />
             </TouchableOpacity>
 
-            <FilterModal
+            <DealFilterModal
                 visible={showFilterModal}
+                filters={filters}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setFilters(next);
+                    setShowFilterModal(false);
+                }}
+                onReset={() => {
+                    setFilters(EMPTY_DEAL_FILTERS);
+                    setShowFilterModal(false);
+                }}
                 onClose={() => setShowFilterModal(false)}
-                onApply={setFilters}
-                initialFilters={filters}
-                fields={DEAL_FILTER_FIELDS}
             />
         </GestureHandlerRootView>
     );
@@ -1730,10 +1903,42 @@ const styles = StyleSheet.create({
     safeArea: { backgroundColor: 'transparent' },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
 
-    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 20, paddingTop: 12, paddingBottom: 16 },
-    headerTitle: { fontSize: 28, fontWeight: "900", letterSpacing: -0.5 },
-    headerSubtitle: { fontSize: 13, fontWeight: "600", marginTop: 2 },
-    addBtn: { width: 44, height: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
+    header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    headerTitle: { fontSize: 22, fontWeight: "800", color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    headerSubtitle: { fontSize: 12, color: '#94A3B8', fontWeight: "600", marginTop: 2 },
+    headerRightBtns: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    heroIconBtn: {
+        width: 34, height: 34, borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        alignItems: 'center', justifyContent: 'center', position: 'relative'
+    },
+    viewModeToggle: {
+        flexDirection: 'row', backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        borderRadius: 10, padding: 2, borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.14)'
+    },
+    viewToggleBtn: { paddingVertical: 5, paddingHorizontal: 8, borderRadius: 8 },
+    viewToggleBtnActive: { backgroundColor: '#FFFFFF' },
 
     headerCard: {
         marginHorizontal: 20, marginBottom: 16, borderRadius: 24,
@@ -1749,48 +1954,61 @@ const styles = StyleSheet.create({
     statValue: { fontSize: 13, fontWeight: "800" },
 
     commandBar: {
-        flexDirection: "row", alignItems: "center", marginHorizontal: 8, marginBottom: 8,
-        paddingHorizontal: 16, height: 48,
-        borderRadius: 12, borderWidth: 1
+        flexDirection: "row", alignItems: "center",
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.15)',
+        paddingLeft: 12, paddingRight: 7, height: 42, borderRadius: 12
     },
-    commandInput: { flex: 1, marginLeft: 12, fontSize: 15, fontWeight: "600" },
+    commandInput: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
 
-    list: { paddingBottom: 100 },
+    list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110 },
 
     card: {
-        flexDirection: "row", backgroundColor: "#fff", marginHorizontal: 10, marginBottom: 6,
-        borderRadius: 24, overflow: "hidden", borderWidth: 1, borderColor: "#F1F5F9",
-        shadowColor: "#000", shadowOpacity: 0.03, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }
+        marginBottom: 6, borderRadius: 14, overflow: "hidden", borderWidth: 1,
     },
-    cardAccent: { width: 4 },
-    cardMain: { flex: 1, paddingHorizontal: 10, paddingVertical: 2 },
-    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 2 },
-    cardIdentity: { flex: 1 },
-    dealUnitNumber: { fontSize: 17, fontWeight: "900" },
-    typePill: { paddingHorizontal: 6, paddingVertical: 0, borderRadius: 6 },
-    typePillText: { fontSize: 9, fontWeight: "900", textTransform: 'uppercase' },
+    cardMain: { width: '100%', paddingHorizontal: 11, paddingVertical: 9 },
+    cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    headerLeftWrap: {
+        flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, paddingRight: 6,
+    },
+    dealUnitBox: {
+        minWidth: 60, maxWidth: 136, minHeight: 26,
+        paddingHorizontal: 8, paddingVertical: 3,
+        borderRadius: 8, borderWidth: 1,
+        justifyContent: 'center', alignItems: 'center', position: 'relative',
+    },
+    dealUnitBoxText: { fontSize: 12.5, fontWeight: "800", letterSpacing: -0.2 },
+    dealBadgeDot: {
+        position: 'absolute', bottom: -3, right: -3, width: 9, height: 9,
+        borderRadius: 4.5, borderWidth: 2, borderColor: '#FFFFFF'
+    },
+    cardIdentityFull: { marginTop: 5 },
+    typePill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
+    typePillText: { fontSize: 9, fontWeight: "800", textTransform: 'uppercase' },
     dealProjectContainer: { marginTop: 0 },
-    dealProjectName: { fontSize: 14, fontWeight: "800" },
-    dealBlockName: { fontSize: 10, fontWeight: "500" },
-    dealAmount: { fontSize: 17, fontWeight: "900" },
+    dealProjectName: { fontSize: 13.5, fontWeight: "800" },
+    dealBlockName: { fontSize: 12, fontWeight: "600" },
+    dealAmount: { fontSize: 15, fontWeight: "900" },
 
-    stagePill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, gap: 6 },
-    stageDot: { width: 6, height: 6, borderRadius: 3 },
-    stageText: { fontSize: 11, fontWeight: "800", textTransform: 'uppercase' },
+    stagePill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 7, gap: 4 },
+    stageDot: { width: 5.5, height: 5.5, borderRadius: 3 },
+    stageText: { fontSize: 10, fontWeight: "800", textTransform: 'uppercase' },
 
-    headerRight: { alignItems: 'flex-end', gap: 10 },
-    menuTrigger: { padding: 4, marginRight: -4 },
+    headerRight: { alignItems: 'flex-end', gap: 3 },
+    menuTrigger: { padding: 3, marginRight: -4 },
 
-    cardFooter: { 
-        flexDirection: 'row', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
-        marginTop: 2, 
-        paddingTop: 2, 
-        borderTopWidth: StyleSheet.hairlineWidth
+    cardFooter: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginTop: 6,
+        paddingHorizontal: 9,
+        paddingVertical: 5,
+        borderRadius: 10,
+        borderWidth: 1,
     },
-    listMeta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-    listMetaText: { fontSize: 12, fontWeight: "600" },
+    listMeta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+    listMetaText: { fontSize: 11.5, fontWeight: "600" },
     dateText: { fontSize: 10, fontWeight: "700", opacity: 0.5 },
 
     pipelineWrapper: { marginBottom: 12 },
@@ -1799,51 +2017,71 @@ const styles = StyleSheet.create({
     pipelineChipActive: { },
     pipelineChipText: { fontSize: 11, fontWeight: '800' },
     pipelineChipTextActive: { },
-    horizontalPipelineWrapper: { marginHorizontal: 8, marginBottom: 12 },
-    chevronContainer: {
+    horizontalPipelineWrapper: {
+        marginTop: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.06)',
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.10)',
+        paddingVertical: 8,
+    },
+    chevronScroll: {
+        paddingHorizontal: 10,
+        alignItems: 'center',
+    },
+    arrowTouchable: {
         flexDirection: 'row',
-        height: 64,
-        borderRadius: 8,
-        overflow: 'hidden',
-        borderWidth: 1
+        alignItems: 'center',
+        marginRight: -5,
     },
-    chevronSegment: {
-        flex: 1,
+    arrowBody: {
+        paddingLeft: 17,
+        paddingRight: 8,
         justifyContent: 'center',
-        alignItems: 'center',
-        paddingLeft: 4,
+        minWidth: 84,
         position: 'relative',
-        zIndex: 1
+        overflow: 'hidden',
     },
-    chevronContent: {
-        alignItems: 'center',
-        justifyContent: 'center'
-    },
-    chevronLabel: {
-        fontSize: 10,
-        fontWeight: '900',
-        letterSpacing: -0.2
-    },
-    chevronCount: {
-        fontSize: 12,
-        fontWeight: '900',
-    },
-    chevronPercent: {
-        fontSize: 8,
-        fontWeight: '700',
-    },
-    chevronArrow: {
+    arrowBackNotch: {
         position: 'absolute',
-        right: -10,
-        width: 20,
-        height: '100%',
-        backgroundColor: 'transparent',
+        left: 0,
+        top: 0,
+        width: 0,
+        height: 0,
+        borderStyle: 'solid',
         borderLeftWidth: 10,
-        borderTopWidth: 32,
-        borderBottomWidth: 32,
+        borderLeftColor: '#0B1E3D',
         borderTopColor: 'transparent',
         borderBottomColor: 'transparent',
-        zIndex: 2
+    },
+    arrowTopLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+    },
+    arrowLabel: {
+        fontSize: 11,
+    },
+    arrowActiveDot: {
+        width: 5,
+        height: 5,
+        borderRadius: 2.5,
+        backgroundColor: '#FFFFFF',
+        marginLeft: 2,
+    },
+    arrowMetric: {
+        fontSize: 9.5,
+        fontWeight: '600',
+        marginTop: 1,
+        paddingLeft: 17,
+    },
+    arrowTip: {
+        width: 0,
+        height: 0,
+        borderStyle: 'solid',
+        borderLeftWidth: 10,
+        borderTopColor: 'transparent',
+        borderBottomColor: 'transparent',
     },
     compactSubRow: {
         flexDirection: 'row',
@@ -1903,13 +2141,13 @@ const styles = StyleSheet.create({
     empty: { alignItems: "center", marginTop: 100 },
     emptyText: { marginTop: 16, fontSize: 15, fontWeight: "700" },
     filterBtn: { padding: 8, marginLeft: 8 },
-    filterBadge: { position: 'absolute', top: 4, right: 4, width: 14, height: 14, borderRadius: 7, justifyContent: 'center', alignItems: 'center' },
-    filterBadgeText: { color: '#fff', fontSize: 8, fontWeight: '900' },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
     fab: {
-        position: "absolute", bottom: 30, right: 20, width: 56, height: 56,
-        borderRadius: 28, justifyContent: "center",
+        position: "absolute", bottom: 30, right: 20, width: 54, height: 54,
+        borderRadius: 16, backgroundColor: "#0B1E3D", justifyContent: "center",
         alignItems: "center", elevation: 4,
-        shadowOpacity: 0.2, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }
+        shadowOpacity: 0.25, shadowRadius: 6, shadowOffset: { width: 0, height: 3 }
     },
 
     contactPickerSheet: { borderTopLeftRadius: 32, borderTopRightRadius: 32, paddingHorizontal: 20, paddingBottom: 60, width: '100%' },

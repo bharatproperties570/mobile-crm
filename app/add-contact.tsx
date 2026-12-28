@@ -1,180 +1,38 @@
 import React, { useState, useEffect, useRef } from "react";
 import {
     View, Text, TextInput, TouchableOpacity, StyleSheet,
-    ScrollView, ActivityIndicator, Alert, KeyboardAvoidingView, Platform, SafeAreaView,
+    ScrollView, ActivityIndicator, Alert, KeyboardAvoidingView, Platform,
     Animated, Pressable, Modal, FlatList
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Contacts from 'expo-contacts';
 import { Ionicons } from "@expo/vector-icons";
 import { Vibration } from "react-native";
-import api, { TUNNEL_URL, setApiBaseUrl } from "@/services/api";
+import api from "@/services/api";
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
 import { getTeams } from "@/services/teams.service";
-import { safeApiCall } from "@/services/api.helpers";
+import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import { useUsers } from "@/context/UserContext";
 import { validateWithFieldRules } from "@/services/field-rules.service";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import {
+    FormSectionHeader,
+    FormField,
+    FormInput,
+    FormChip,
+    FormSelectButton,
+    FormSelectTrigger,
+    FormSelectorModal,
+    FormStickyFooter,
+    useFormTheme,
+} from "@/components/form/FormPrimitives";
 
-
-// ─── Reusable Components ──────────────────────────────────────────────────────
-
-function SectionHeader({ title, icon, subtitle }: { title: string; icon: string; subtitle?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.sectionHeader}>
-            <View style={styles.sectionHeaderRow}>
-                <View style={[styles.sectionIconBox, { backgroundColor: theme.primary + '10' }]}>
-                    <Text style={styles.sectionIconText}>{icon}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                    <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>{title}</Text>
-                    {subtitle && <Text style={[styles.sectionSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>}
-                </View>
-            </View>
-            <View style={[styles.sectionSeparator, { backgroundColor: theme.border }]} />
-        </View>
-    );
-}
-
-function Field({ label, required, children, helperText }: { label?: string; required?: boolean; children: React.ReactNode; helperText?: string }) {
-    const { theme } = useTheme();
-    return (
-        <View style={styles.field}>
-            {label && (
-                <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>
-                    {label}
-                    {required && <Text style={{ color: theme.error }}> *</Text>}
-                </Text>
-            )}
-            {children}
-            {helperText && <Text style={[styles.helperText, { color: theme.textMuted }]}>{helperText}</Text>}
-        </View>
-    );
-}
-
-function Input({
-    value, onChangeText, placeholder, keyboardType, multiline, numberOfLines, editable = true, label, icon
-}: {
-    value: string; onChangeText: (t: string) => void; placeholder?: string; keyboardType?: any; multiline?: boolean; numberOfLines?: number; editable?: boolean; label?: string; icon?: string;
-}) {
-    const { theme } = useTheme();
-    const [isFocused, setIsFocused] = useState(false);
-    const labelAnim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-    useEffect(() => {
-        Animated.timing(labelAnim, {
-            toValue: (isFocused || value) ? 1 : 0,
-            duration: 200,
-            useNativeDriver: false,
-        }).start();
-    }, [isFocused, value]);
-
-    const labelStyle = {
-        position: 'absolute' as const,
-        left: 16,
-        top: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [18, -10],
-        }),
-        fontSize: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [15, 12],
-        }),
-        color: labelAnim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [theme.textMuted, theme.primary],
-        }),
-        backgroundColor: theme.cardBg,
-        paddingHorizontal: 4,
-        zIndex: 1,
-    };
-
-    return (
-        <View style={[
-            styles.inputWrapper,
-            { backgroundColor: theme.inputBg, borderColor: theme.border },
-            isFocused && { borderColor: theme.primary, backgroundColor: theme.cardBg },
-            !editable && { opacity: 0.6, backgroundColor: theme.border },
-            multiline && { height: 'auto', minHeight: 100 }
-        ]}>
-            {label && <Animated.Text style={labelStyle}>{label}</Animated.Text>}
-            <View style={styles.inputInner}>
-                {icon && <Ionicons name={icon as any} size={18} color={isFocused ? theme.primary : theme.textMuted} style={styles.inputIcon} />}
-                <TextInput
-                    style={[
-                        styles.input,
-                        { color: theme.textPrimary },
-                        multiline && { height: 100, textAlignVertical: 'top', paddingTop: 16 }
-                    ]}
-                    value={value}
-                    onChangeText={onChangeText}
-                    placeholder={isFocused ? "" : placeholder}
-                    placeholderTextColor={theme.textMuted}
-                    keyboardType={keyboardType}
-                    multiline={multiline}
-                    numberOfLines={numberOfLines}
-                    editable={editable}
-                    onFocus={() => setIsFocused(true)}
-                    onBlur={() => setIsFocused(false)}
-                />
-            </View>
-        </View>
-    );
-}
-
-function PressableChip({
-    label, isSelected, onSelect, icon
-}: {
-    label: string, isSelected: boolean, onSelect: () => void, icon?: string
-}) {
-    const { theme } = useTheme();
-    const scale = useRef(new Animated.Value(1)).current;
-
-    const onPressIn = () => Animated.spring(scale, { toValue: 0.95, useNativeDriver: true }).start();
-    const onPressOut = () => Animated.spring(scale, { toValue: 1, useNativeDriver: true }).start();
-
-    return (
-        <Pressable
-            onPressIn={onPressIn}
-            onPressOut={onPressOut}
-            onPress={onSelect}
-        >
-            <Animated.View style={[
-                styles.selectableChip,
-                { borderColor: theme.border, backgroundColor: theme.cardBg },
-                isSelected && { backgroundColor: theme.primary + '08', borderColor: theme.primary },
-                { transform: [{ scale }] }
-            ]}>
-                {icon && <Ionicons name={icon as any} size={16} color={isSelected ? theme.primary : theme.textSecondary} style={{ marginRight: 6 }} />}
-                <Text style={[styles.selectableChipText, { color: theme.textSecondary }, isSelected && { color: theme.primary }]}>{label}</Text>
-                {isSelected && <Ionicons name="checkmark-circle" size={16} color={theme.primary} style={{ marginLeft: 6 }} />}
-            </Animated.View>
-        </Pressable>
-    );
-}
-
-function SelectButton({
-    value, options, onSelect,
-}: {
-    value: string; options: { label: string, value: string }[]; onSelect: (v: string) => void;
-}) {
-    const { theme } = useTheme();
-    if (options.length === 0) return <Text style={{ color: theme.textSecondary, fontSize: 13, padding: 8 }}>No options available</Text>;
-
-    return (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chipRowContent}>
-            {options.map((opt, idx) => (
-                <PressableChip
-                    key={`${opt.value || idx}-${idx}`}
-                    label={opt.label}
-                    isSelected={value === opt.value}
-                    onSelect={() => onSelect(opt.value === value ? "" : opt.value)}
-                />
-            ))}
-        </ScrollView>
-    );
-}
+const SectionHeader = FormSectionHeader;
+const Field = FormField;
+const Input = FormInput;
+const PressableChip = FormChip;
+const SelectButton = FormSelectButton;
 
 import { useLookup } from "@/context/LookupContext";
 
@@ -228,46 +86,25 @@ function ModernPicker({
 }: {
     label: string; value: string; options: { label: string, value: string }[]; onSelect: (v: string) => void; placeholder?: string;
 }) {
-    const { theme } = useTheme();
     const [visible, setVisible] = useState(false);
     const selectedLabel = options.find(o => o.value === value)?.label || placeholder;
 
     return (
         <>
-            <TouchableOpacity
-                style={[styles.pickerTrigger, { backgroundColor: theme.inputBg, borderColor: theme.border }]}
+            <FormSelectTrigger
+                value={value ? selectedLabel : ""}
+                placeholder={placeholder || label}
                 onPress={() => setVisible(true)}
-            >
-                <Text style={[styles.fieldLabel, { marginBottom: 0, color: theme.textMuted, fontSize: 12 }]}>{label}</Text>
-                <View style={styles.pickerValueRow}>
-                    <Text style={[styles.pickerValue, { color: value ? theme.textPrimary : theme.textMuted }]}>{selectedLabel}</Text>
-                    <Ionicons name="chevron-down" size={18} color={theme.textMuted} />
-                </View>
-            </TouchableOpacity>
-
-            <Modal visible={visible} transparent animationType="slide">
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.cardBg }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>{label}</Text>
-                            <TouchableOpacity onPress={() => setVisible(false)}><Ionicons name="close" size={24} color={theme.textPrimary} /></TouchableOpacity>
-                        </View>
-                        <FlatList
-                            data={options}
-                            keyExtractor={item => item.value}
-                            renderItem={({ item }) => (
-                                <TouchableOpacity
-                                    style={[styles.optionItem, { borderBottomColor: theme.border + '50' }]}
-                                    onPress={() => { onSelect(item.value); setVisible(false); }}
-                                >
-                                    <Text style={[styles.optionLabel, { color: theme.textPrimary }, value === item.value && { color: theme.primary, fontWeight: '700' }]}>{item.label}</Text>
-                                    {value === item.value && <Ionicons name="checkmark" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            )}
-                        />
-                    </View>
-                </View>
-            </Modal>
+                icon="chevron-down-circle-outline"
+            />
+            <FormSelectorModal
+                visible={visible}
+                onClose={() => setVisible(false)}
+                title={label}
+                options={options}
+                selectedValue={value}
+                onSelect={onSelect}
+            />
         </>
     );
 }
@@ -285,7 +122,7 @@ export default function AddContactScreen() {
     const handleImportContact = async () => {
         const { status } = await Contacts.requestPermissionsAsync();
         if (status === 'granted') {
-            const { data } = await Contacts.presentContactPickerAsync();
+            const data = await Contacts.presentContactPickerAsync();
             if (data) {
                 const phone = data.phoneNumbers?.[0]?.number?.replace(/[^0-9+]/g, '') || '';
                 const email = data.emails?.[0]?.email || '';
@@ -319,48 +156,91 @@ export default function AddContactScreen() {
     const [localUsers, setLocalUsers] = useState<any[]>([]);
     // Address lookups handled by getLookupsByType
 
+    const extractId = (val: any): string => {
+        if (!val) return "";
+        if (typeof val === "object") return String(val._id || val.id || "");
+        return String(val);
+    };
+
+    const normalizeAddressState = (addr: any, fallback: ContactForm["personalAddress"]) => {
+        if (!addr || typeof addr !== "object") return fallback;
+        return {
+            ...fallback,
+            hNo: addr.hNo || "",
+            street: addr.street || "",
+            country: extractId(addr.country) || "India",
+            state: extractId(addr.state),
+            city: extractId(addr.city),
+            location: extractId(addr.location),
+            tehsil: extractId(addr.tehsil),
+            postOffice: extractId(addr.postOffice),
+            pinCode: extractId(addr.pincode || addr.pinCode),
+            area: addr.area || "",
+        };
+    };
+
+    // Load teams & users for both Create and Edit modes
+    const usersFallbackRef = useRef(users);
+    usersFallbackRef.current = users;
+
+    useEffect(() => {
+        let mounted = true;
+        const loadSystemLists = async () => {
+            try {
+                const [teamsRes, usersRes] = await Promise.all([
+                    getTeams().catch(() => ({ data: [] })),
+                    api.get("/users?limit=1000").catch(() => ({ data: { data: [] } })),
+                ]);
+                if (!mounted) return;
+                setLocalTeams(Array.isArray(teamsRes?.data) ? teamsRes.data : []);
+                const uList = usersRes?.data?.data || usersRes?.data?.records || usersFallbackRef.current || [];
+                setLocalUsers(Array.isArray(uList) ? uList : []);
+            } catch (e) {
+                console.warn("[ContactUI] System list load warning", e);
+            }
+        };
+        loadSystemLists();
+        return () => { mounted = false; };
+    }, []);
+
     useEffect(() => {
         if (id) {
             const fetchContact = async () => {
                 setLoadingContact(true);
                 try {
-                    const [res, teamsRes, usersRes] = await Promise.all([
-                        api.get(`/contacts/${id}`),
-                        getTeams(),
-                        api.get("/users?limit=1000")
-                    ]);
-                    
+                    const res = await api.get(`/contacts/${id}`);
                     const c = res.data?.data || res.data;
-                    setLocalTeams(teamsRes.data || []);
-                    setLocalUsers(usersRes.data?.data || []);
 
                     if (c) {
+                        const rawTeamList = Array.isArray(c.assignment?.team) && c.assignment.team.length > 0
+                            ? c.assignment.team
+                            : (Array.isArray(c.teams) && c.teams.length > 0 ? c.teams : (c.team ? [c.team] : []));
                         setForm({
                             ...INITIAL,
                             salutation: typeof c.title === 'object' ? c.title?.lookup_value : c.title || "Mr.",
-                            firstName: c.firstName || c.name?.split(' ')[0] || "",
-                            lastName: c.lastName || c.name?.split(' ').slice(1).join(' ') || "",
+                            firstName: c.firstName || c.name || "",
+                            lastName: c.lastName || c.surname || "",
                             fatherName: c.fatherName || "",
                             phones: Array.isArray(c.phones) && c.phones.length > 0 ? c.phones : [{ number: "", type: "Mobile" }],
                             emails: Array.isArray(c.emails) && c.emails.length > 0 ? c.emails : [{ address: "", type: "Personal" }],
                             description: c.description || "",
-                            professionCategory: typeof c.professionCategory === 'object' ? c.professionCategory?._id : c.professionCategory || "",
-                            professionSubCategory: typeof c.professionSubCategory === 'object' ? c.professionSubCategory?._id : c.professionSubCategory || "",
-                            designation: typeof c.designation === 'object' ? c.designation?._id : c.designation || "",
-                            company: typeof c.company === 'object' ? (c.company?._id || c.company?.id) : c.company || "",
-                            source: typeof c.source === 'object' ? c.source?._id : c.source || "",
-                            subSource: typeof c.subSource === 'object' ? c.subSource?._id : c.subSource || "",
+                            professionCategory: extractId(c.professionCategory),
+                            professionSubCategory: extractId(c.professionSubCategory),
+                            designation: extractId(c.designation),
+                            company: typeof c.company === 'object' ? (c.company?.name || c.company?._id || c.company?.id || "") : c.company || "",
+                            source: extractId(c.source),
+                            subSource: extractId(c.subSource),
                             tags: Array.isArray(c.tags) ? c.tags : [],
-                            team: typeof c.team === 'object' ? c.team?._id : c.team || "",
-                            teams: Array.isArray(c.teams) ? c.teams.map((t: any) => t._id || t) : (c.team ? [c.team._id || c.team] : []),
-                            owner: typeof c.owner === 'object' ? c.owner?._id : c.owner || "",
-                            visibleTo: c.visibleTo || "Everyone",
-                            personalAddress: c.addresses?.personal || INITIAL.personalAddress,
-                            correspondenceAddress: c.addresses?.correspondence || INITIAL.correspondenceAddress,
+                            team: extractId(c.team || rawTeamList[0]),
+                            teams: rawTeamList.map(extractId).filter(Boolean),
+                            owner: extractId(c.owner || c.assignedTo || c.assignment?.assignedTo),
+                            visibleTo: c.visibleTo || c.assignment?.visibleTo || "Everyone",
+                            personalAddress: normalizeAddressState(c.personalAddress || c.addresses?.personal, INITIAL.personalAddress),
+                            correspondenceAddress: normalizeAddressState(c.correspondenceAddress || c.addresses?.correspondence, INITIAL.correspondenceAddress),
                             gender: c.gender || "",
                             maritalStatus: c.maritalStatus || "",
-                            birthDate: c.birthDate || "",
-                            anniversaryDate: c.anniversaryDate || "",
+                            birthDate: c.birthDate ? String(c.birthDate).slice(0, 10) : "",
+                            anniversaryDate: c.anniversaryDate ? String(c.anniversaryDate).slice(0, 10) : "",
                         });
                     }
                 } catch (e) {
@@ -394,14 +274,25 @@ export default function AddContactScreen() {
             Alert.alert("Required", "Please enter the first name and primary mobile number.");
             return;
         }
+        const buildAddressPayload = (addr: ContactForm["personalAddress"]) => ({
+            hNo: addr.hNo || undefined,
+            street: addr.street || undefined,
+            city: addr.city || undefined,
+            state: addr.state || undefined,
+            pincode: addr.pinCode || undefined,
+            country: addr.country || undefined,
+            location: addr.location || undefined,
+            tehsil: addr.tehsil || undefined,
+            postOffice: addr.postOffice || undefined,
+        });
+
         setSaving(true);
         try {
             const payload = {
                 title: resolveId('Title', form.salutation),
-                firstName: form.firstName.trim(),
-                lastName: form.lastName.trim(),
-                name: `${form.firstName} ${form.lastName}`.trim(),
-                fatherName: form.fatherName.trim(),
+                name: form.firstName.trim(),
+                surname: form.lastName.trim() || undefined,
+                fatherName: form.fatherName.trim() || undefined,
                 phones: form.phones.filter(p => p.number),
                 emails: form.emails.filter(e => e.address),
                 description: form.description || undefined,
@@ -415,11 +306,14 @@ export default function AddContactScreen() {
                 team: form.teams[0] || form.team || undefined,
                 teams: form.teams.length > 0 ? form.teams : (form.team ? [form.team] : []),
                 owner: form.owner || undefined,
-                visibleTo: form.visibleTo || "Everyone",
-                addresses: {
-                    personal: form.personalAddress,
-                    correspondence: form.correspondenceAddress
+                assignment: {
+                    team: form.teams.length > 0 ? form.teams : (form.team ? [form.team] : []),
+                    assignedTo: form.owner || undefined,
+                    visibleTo: form.visibleTo || "Everyone",
                 },
+                visibleTo: form.visibleTo || "Everyone",
+                personalAddress: buildAddressPayload(form.personalAddress),
+                correspondenceAddress: buildAddressPayload(form.correspondenceAddress),
                 gender: form.gender || undefined,
                 maritalStatus: form.maritalStatus || undefined,
                 birthDate: form.birthDate || undefined,
@@ -442,15 +336,14 @@ export default function AddContactScreen() {
             }
 
             const res = id
-                ? await safeApiCall(() => api.put(`/contacts/${id}`, payload))
-                : await safeApiCall(() => api.post("/contacts", payload));
-
+                ? await safeApiCallSingle<any>(() => api.put(`/contacts/${id}`, payload))
+                : await safeApiCallSingle<any>(() => api.post("/contacts", payload));
 
             if (!res.error) {
                 if (dealId && !id) {
-                    const contactId = (res.data as any)?.[0]?._id || (res.data as any)?._id; 
+                    const contactId = res.data?._id || res.data?.id;
                     if (contactId) {
-                        await safeApiCall(() => api.put(`/deals/${dealId}`, {
+                        await safeApiCallSingle(() => api.put(`/deals/${dealId}`, {
                             associatedContact: contactId,
                             isAssociateSelected: true
                         }));
@@ -471,39 +364,34 @@ export default function AddContactScreen() {
         }
     };
 
-    return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-                <View style={[styles.header, { backgroundColor: theme.background }]}>
-                    <TouchableOpacity
-                        onPress={() => {
-                            const isDirty = JSON.stringify(form) !== JSON.stringify(INITIAL);
-                            if (isDirty) {
-                                Alert.alert("Discard Changes?", "You have unsaved changes. Are you sure you want to go back?", [
-                                    { text: "Keep Editing", style: "cancel" },
-                                    { text: "Discard", style: "destructive", onPress: () => router.canGoBack() ? router.back() : router.replace("/(tabs)/contacts") }
-                                ]);
-                            } else {
-                                if (router.canGoBack()) {
-                                    router.back();
-                                } else {
-                                    router.replace("/(tabs)/contacts");
-                                }
-                            }
-                        }}
-                        style={styles.backBtn}
-                        hitSlop={{ top: 20, bottom: 20, left: 20, right: 20 }}
-                    >
-                        <Ionicons name="close" size={28} color={theme.textPrimary} />
-                    </TouchableOpacity>
-                    <View style={styles.headerTitleContainer}>
-                        <Text style={[styles.headerTitle, { color: theme.textPrimary }]}>{id ? "Edit Contact" : "Create Contact"}</Text>
-                        <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>Individual Person</Text>
-                    </View>
-                    <View style={{ width: 28 }} />
-                </View>
+    const handleContactBack = () => {
+        const isDirty = JSON.stringify(form) !== JSON.stringify(INITIAL);
+        if (isDirty) {
+            Alert.alert("Discard Changes?", "You have unsaved changes. Are you sure you want to go back?", [
+                { text: "Keep Editing", style: "cancel" },
+                { text: "Discard", style: "destructive", onPress: () => router.canGoBack() ? router.back() : router.replace("/(tabs)/contacts") }
+            ]);
+        } else {
+            if (router.canGoBack()) {
+                router.back();
+            } else {
+                router.replace("/(tabs)/contacts");
+            }
+        }
+    };
 
-                <ScrollView style={styles.content} contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+    return (
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+                <FormHeroHeader
+                    title={id ? "Edit Contact" : "Create Contact"}
+                    subtitle="Individual Person"
+                    badgeLabel={id ? "Edit" : "New"}
+                    badgeColor={id ? "#D97706" : "#2563EB"}
+                    onBack={handleContactBack}
+                />
+
+                <ScrollView style={styles.content} contentContainerStyle={[styles.scroll, { paddingBottom: 110 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
                     <SectionHeader title="Basic Details" icon="👤" subtitle="Primary identity information" />
                     <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
                         
@@ -527,12 +415,16 @@ export default function AddContactScreen() {
                             </View>
                             <View style={{ flex: 1 }}>
                                 <Field label="First Name" required>
-                                    <Input value={form.firstName} onChangeText={set("firstName")} placeholder="John" />
+                                    <Input value={form.firstName} onChangeText={set("firstName")} placeholder="e.g. John" />
                                 </Field>
                             </View>
                         </View>
-                        <Input label="Last Name" value={form.lastName} onChangeText={set("lastName")} placeholder="Doe" />
-                        <Input label="Father's Name" value={form.fatherName} onChangeText={set("fatherName")} placeholder="Father's Name" />
+                        <Field label="Last Name">
+                            <Input value={form.lastName} onChangeText={set("lastName")} placeholder="e.g. Doe" />
+                        </Field>
+                        <Field label="Father's Name">
+                            <Input value={form.fatherName} onChangeText={set("fatherName")} placeholder="Enter father's name" />
+                        </Field>
                         
                         <Field label="Phone Numbers" required>
                             {form.phones.map((p, idx) => (
@@ -551,7 +443,7 @@ export default function AddContactScreen() {
                                 </View>
                             ))}
                             <TouchableOpacity onPress={() => setForm(f => ({ ...f, phones: [...f.phones, { number: "", type: "Mobile" }] }))}>
-                                <Text style={{ color: theme.primary, fontWeight: '700', marginLeft: 4 }}>+ Add Another Phone</Text>
+                                <Text style={{ color: '#2563EB', fontWeight: '700', marginLeft: 4 }}>+ Add Another Phone</Text>
                             </TouchableOpacity>
                         </Field>
 
@@ -572,12 +464,12 @@ export default function AddContactScreen() {
                                 </View>
                             ))}
                             <TouchableOpacity onPress={() => setForm(f => ({ ...f, emails: [...f.emails, { address: "", type: "Personal" }] }))}>
-                                <Text style={{ color: theme.primary, fontWeight: '700', marginLeft: 4 }}>+ Add Another Email</Text>
+                                <Text style={{ color: '#2563EB', fontWeight: '700', marginLeft: 4 }}>+ Add Another Email</Text>
                             </TouchableOpacity>
                         </Field>
 
-                        <Field>
-                            <Input label="Notes" value={form.description} onChangeText={set("description")} placeholder="Personal profile notes..." multiline numberOfLines={3} />
+                        <Field label="Notes">
+                            <Input value={form.description} onChangeText={set("description")} placeholder="Personal profile notes..." multiline numberOfLines={3} />
                         </Field>
                     </View>
 
@@ -594,19 +486,23 @@ export default function AddContactScreen() {
                             <SelectButton value={form.personalAddress.city} options={getLookupsByType('City', form.personalAddress.state).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, city: v, location: "", tehsil: "", postOffice: "", pinCode: "" } }))} />
                         </Field>
                         <Field label="Location/Area">
-                            <SelectButton value={form.personalAddress.location} options={getLookupsByType('Location', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, location: v } }))} />
+                            <SelectButton value={form.personalAddress.location || ""} options={getLookupsByType('Location', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, location: v } }))} />
                         </Field>
                         <Field label="Tehsil">
-                            <SelectButton value={form.personalAddress.tehsil} options={getLookupsByType('Tehsil', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, tehsil: v } }))} />
+                            <SelectButton value={form.personalAddress.tehsil || ""} options={getLookupsByType('Tehsil', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, tehsil: v } }))} />
                         </Field>
                         <Field label="Post Office">
-                            <SelectButton value={form.personalAddress.postOffice} options={getLookupsByType('PostOffice', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, postOffice: v, pinCode: "" } }))} />
+                            <SelectButton value={form.personalAddress.postOffice || ""} options={getLookupsByType('PostOffice', form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, postOffice: v, pinCode: "" } }))} />
                         </Field>
                         <Field label="Pin Code">
                             <SelectButton value={form.personalAddress.pinCode} options={getLookupsByType('Pincode', form.personalAddress.postOffice || form.personalAddress.city).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, pinCode: v } }))} />
                         </Field>
-                        <Input label="House No" value={form.personalAddress.hNo} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, hNo: v } }))} />
-                        <Input label="Street" value={form.personalAddress.street} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, street: v } }))} />
+                        <Field label="House No">
+                            <Input value={form.personalAddress.hNo} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, hNo: v } }))} placeholder="e.g. 124 / Plot 8" />
+                        </Field>
+                        <Field label="Street">
+                            <Input value={form.personalAddress.street} onChangeText={v => setForm(f => ({ ...f, personalAddress: { ...f.personalAddress, street: v } }))} placeholder="e.g. Sector 17 Market" />
+                        </Field>
                     </View>
 
                     <SectionHeader title="Professional Info" icon="💼" subtitle="Work and industry details" />
@@ -620,7 +516,9 @@ export default function AddContactScreen() {
                         <Field label="Designation">
                             <SelectButton value={form.designation} options={getLookupsByType('ProfessionalDesignation', form.professionSubCategory).map(l => ({ label: l.lookup_value, value: l._id }))} onSelect={set("designation")} />
                         </Field>
-                        <Input label="Company" value={form.company} onChangeText={set("company")} placeholder="e.g. Google" icon="business-outline" />
+                        <Field label="Company">
+                            <Input value={form.company} onChangeText={set("company")} placeholder="e.g. Bharat Properties" icon="business-outline" />
+                        </Field>
                     </View>
 
                     <SectionHeader title="Personal & System" icon="🛡️" subtitle="Internal system details" />
@@ -632,8 +530,16 @@ export default function AddContactScreen() {
                             <SelectButton value={form.maritalStatus} options={(leadMasterFields?.maritalStatuses || ["Single", "Married"]).map((v: string) => ({ label: v, value: v }))} onSelect={set("maritalStatus")} />
                         </Field>
                         <View style={styles.row}>
-                            <View style={{ flex: 1 }}><Input label="DOB" value={form.birthDate} onChangeText={set("birthDate")} placeholder="YYYY-MM-DD" /></View>
-                            <View style={{ flex: 1 }}><Input label="Anniversary" value={form.anniversaryDate} onChangeText={set("anniversaryDate")} placeholder="YYYY-MM-DD" /></View>
+                            <View style={{ flex: 1 }}>
+                                <Field label="DOB">
+                                    <Input value={form.birthDate} onChangeText={set("birthDate")} placeholder="YYYY-MM-DD" />
+                                </Field>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Field label="Anniversary">
+                                    <Input value={form.anniversaryDate} onChangeText={set("anniversaryDate")} placeholder="YYYY-MM-DD" />
+                                </Field>
+                            </View>
                         </View>
 
                         <Field label="Team Assignment">
@@ -667,21 +573,15 @@ export default function AddContactScreen() {
 
                     </View>
 
-                    <TouchableOpacity
-                        style={[styles.bottomSaveBtn, { backgroundColor: theme.primary, shadowColor: theme.primary }, saving && styles.saveBtnDisabled]}
-                        onPress={handleSave}
-                        disabled={saving}
-                    >
-                        {saving ? (
-                            <ActivityIndicator color="#fff" />
-                        ) : (
-                            <>
-                                <Ionicons name={id ? "save-outline" : "person-add-outline"} size={20} color="#fff" style={{ marginRight: 8 }} />
-                                <Text style={styles.bottomSaveBtnText}>{id ? "Update Contact Profile" : "Create Contact Profile"}</Text>
-                            </>
-                        )}
-                    </TouchableOpacity>
                 </ScrollView>
+
+                <FormStickyFooter
+                    primaryLabel={id ? "Update Contact Profile" : "Create Contact Profile"}
+                    onPrimaryPress={handleSave}
+                    primaryLoading={saving}
+                    primaryDisabled={saving}
+                    primaryIcon={id ? "save-outline" : "person-add-outline"}
+                />
 
                 <MultiSearchableDropdown
                     visible={activeDropdown === 'teams'}
@@ -696,7 +596,7 @@ export default function AddContactScreen() {
                     placeholder="Select Assigned Teams"
                 />
             </KeyboardAvoidingView>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -716,39 +616,34 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: "800", letterSpacing: -0.5 },
     headerSubtitle: { fontSize: 11, fontWeight: "600", marginTop: 2 },
     content: { flex: 1 },
-    scroll: { padding: SPACING.outer, paddingBottom: 40 },
-    sectionHeader: { marginTop: 8, marginBottom: 20 },
-    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 14 },
-    sectionIconBox: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-    sectionIconText: { fontSize: 20 },
-    sectionTitle: { fontSize: 17, fontWeight: "800", letterSpacing: -0.3 },
+    scroll: { padding: 16, paddingBottom: 40 },
+    sectionHeader: { marginTop: 6, marginBottom: 14 },
+    sectionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+    sectionIconBox: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+    sectionIconText: { fontSize: 17 },
+    sectionTitle: { fontSize: 15.5, fontWeight: "800", letterSpacing: -0.2 },
     sectionSubtitle: { fontSize: 12, marginTop: 2, fontWeight: '500' },
-    sectionSeparator: { height: 1, marginTop: 16, opacity: 0.5 },
+    sectionSeparator: { height: 1, marginTop: 12, opacity: 0.5 },
     card: {
-        borderRadius: 24,
-        padding: SPACING.card,
-        marginBottom: 24,
+        borderRadius: 16,
+        padding: 16,
+        marginBottom: 18,
         borderWidth: 1,
-        shadowColor: "#000",
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.04,
-        shadowRadius: 16,
-        elevation: 2,
     },
     field: { marginBottom: SPACING.field },
-    fieldLabel: { fontSize: 13, fontWeight: "700", marginBottom: 8, marginLeft: 4 },
+    fieldLabel: { fontSize: 12.5, fontWeight: "700", marginBottom: 7, marginLeft: 2 },
     helperText: { fontSize: 12, marginTop: 6, marginLeft: 4 },
     inputWrapper: {
         position: 'relative',
         height: SPACING.inputHeight,
-        borderRadius: 16,
-        borderWidth: 1.5,
+        borderRadius: 12,
+        borderWidth: 1,
         justifyContent: 'center',
     },
-    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 16 },
-    inputIcon: { marginRight: 12 },
+    inputInner: { flexDirection: 'row', alignItems: 'center', flex: 1, paddingHorizontal: 14 },
+    inputIcon: { marginRight: 10 },
     input: {
-        fontSize: 16,
+        fontSize: 15,
         height: '100%',
         fontWeight: '600',
         flex: 1,
@@ -756,27 +651,24 @@ const styles = StyleSheet.create({
     chipRow: { flexDirection: "row", marginTop: 4 },
     chipRowContent: { paddingRight: 20 },
     selectableChip: {
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        borderRadius: 14,
-        borderWidth: 1.5,
-        marginRight: 10,
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 10,
+        borderWidth: 1,
+        marginRight: 8,
         flexDirection: 'row',
         alignItems: 'center',
     },
-    selectableChipText: { fontSize: 14, fontWeight: "600" },
+    selectableChipText: { fontSize: 13.5, fontWeight: "600" },
     bottomSaveBtn: {
-        borderRadius: 18,
-        padding: 18,
+        borderRadius: 14,
+        padding: 16,
         alignItems: "center",
         flexDirection: 'row',
         justifyContent: 'center',
-        marginTop: 12,
-        marginBottom: 20,
-        shadowOffset: { width: 0, height: 8 },
-        shadowOpacity: 0.25,
-        shadowRadius: 16,
-        elevation: 6,
+        marginTop: 8,
+        marginBottom: 24,
+        elevation: 4,
     },
     bottomSaveBtnText: { color: "#fff", fontSize: 16, fontWeight: "800" },
     saveBtnDisabled: { opacity: 0.6 },

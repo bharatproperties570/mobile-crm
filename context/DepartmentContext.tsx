@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { storage } from "@/services/storage";
 
 export type Department = 'Sales' | 'Inventory' | 'Post-Sales';
@@ -14,8 +15,8 @@ interface DeptConfig {
 const DEPARTMENTS: Record<Department, DeptConfig> = {
     'Sales': {
         name: 'Sales',
-        color: '#1DB954', // Spotify Green
-        bg: 'rgba(29, 185, 84, 0.1)',
+        color: '#2563EB',
+        bg: 'rgba(37, 99, 235, 0.1)',
         icon: 'trending-up',
         tabs: [
             { name: 'index', label: 'Home', icon: 'home', route: '/(tabs)' },
@@ -27,26 +28,26 @@ const DEPARTMENTS: Record<Department, DeptConfig> = {
     },
     'Inventory': {
         name: 'Inventory',
-        color: '#FFD700', // Gold/Amber
-        bg: 'rgba(255, 215, 0, 0.1)',
+        color: '#D97706',
+        bg: 'rgba(217, 119, 6, 0.1)',
         icon: 'business',
         tabs: [
             { name: 'index', label: 'Home', icon: 'home', route: '/(tabs)' },
             { name: 'companies', label: 'Companies', icon: 'business', route: '/(tabs)/companies' },
-            { name: 'inventory', label: 'Units', icon: 'cube', route: '/inventory' },
+            { name: 'inventory', label: 'Units', icon: 'cube', route: '/(tabs)/inventory' },
             { name: 'contacts', label: 'Partners', icon: 'business', route: '/(tabs)/contacts' },
             { name: 'more', label: 'More', icon: 'grid', route: '/(tabs)/more' },
         ]
     },
     'Post-Sales': {
         name: 'Post-Sales',
-        color: '#1DB954', // Emerald/Spotify Green
-        bg: 'rgba(29, 185, 84, 0.1)',
+        color: '#10B981',
+        bg: 'rgba(16, 185, 129, 0.1)',
         icon: 'receipt',
         tabs: [
             { name: 'index', label: 'Home', icon: 'home', route: '/(tabs)' },
-            { name: 'bookings', label: 'Bookings', icon: 'document-text', route: '/bookings' },
-            { name: 'accounts', label: 'Accounts', icon: 'wallet', route: '/accounts' },
+            { name: 'bookings', label: 'Bookings', icon: 'document-text', route: '/(tabs)/bookings' },
+            { name: 'accounts', label: 'Accounts', icon: 'wallet', route: '/(tabs)/accounts' },
             { name: 'more', label: 'More', icon: 'grid', route: '/(tabs)/more' },
         ]
     }
@@ -68,7 +69,11 @@ export function DepartmentProvider({ children }: { children: React.ReactNode }) 
     }, []);
 
     const loadDept = async () => {
-        const saved = await storage.getItem("currentDepartment");
+        let saved = await AsyncStorage.getItem("currentDepartment").catch(() => null);
+        if (!saved) {
+            saved = await storage.getItem("currentDepartment").catch(() => null);
+            if (saved) AsyncStorage.setItem("currentDepartment", saved).catch(() => {});
+        }
         if (saved && (saved === 'Sales' || saved === 'Inventory' || saved === 'Post-Sales')) {
             setCurrentDept(saved as Department);
         }
@@ -76,7 +81,7 @@ export function DepartmentProvider({ children }: { children: React.ReactNode }) 
 
     const setDepartment = async (dept: Department) => {
         setCurrentDept(dept);
-        await storage.setItem("currentDepartment", dept);
+        await AsyncStorage.setItem("currentDepartment", dept).catch(() => {});
     };
 
     return (

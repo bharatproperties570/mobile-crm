@@ -1,18 +1,44 @@
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Animated, ActivityIndicator, Alert, Dimensions, RefreshControl, Modal, TextInput, KeyboardAvoidingView, Platform, Pressable } from "react-native";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Animated, ActivityIndicator, Alert, Dimensions, RefreshControl, Modal, TextInput, KeyboardAvoidingView, Platform, Pressable, StatusBar } from "react-native";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { marketingService } from "@/services/marketing.service";
-import { getLookups } from "@/services/lookups.service";
-import { getProjects } from "@/services/projects.service";
+import { useLookup } from "@/context/LookupContext";
+import { useProjects } from "@/context/ProjectContext";
 import { SafeAreaView } from "react-native-safe-area-context";
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as DocumentPicker from 'expo-document-picker';
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAppWidth } from "@/utils/responsive";
+import ListSkeleton from "@/components/common/ListSkeleton";
+
+const MARKETING_OVERVIEW_CACHE_KEY = "@cache_marketing_overview_v1";
+const REQUEST_TIMEOUT_MS = 8000;
+
+function withTimeout<T>(promise: Promise<T>, ms = REQUEST_TIMEOUT_MS): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Request timeout")), ms);
+        promise.then(
+            (val) => {
+                clearTimeout(timer);
+                resolve(val);
+            },
+            (err) => {
+                clearTimeout(timer);
+                reject(err);
+            }
+        );
+    });
+}
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 export default function MarketingScreen() {
-    const { theme, isDarkMode } = useTheme();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const appWidth = useAppWidth();
     
     // 🧠 SENIOR PROFESSIONAL: Universal Alert for Web & Native
     const universalAlert = (title: string, message: string) => {
@@ -22,8 +48,9 @@ export default function MarketingScreen() {
             Alert.alert(title, message);
         }
     };
-    const isDark = isDarkMode;
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const isDark = accents.isDark;
+    const fadeAnim = useRef(new Animated.Value(1)).current;
+    const [activeTab, setActiveTab] = useState<'overview' | 'reports' | 'scheduled'>('overview');
 
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -31,16 +58,24 @@ export default function MarketingScreen() {
     const [reports, setReports] = useState<any>(null);
     const [scheduled, setScheduled] = useState<any>({ delayed: [], repeatable: [] });
     const [smsStatus, setSmsStatus] = useState<any>({ connected: false, balance: "0", provider: "SMS" });
+    const [telemetry, setTelemetry] = useState<any>(null);
+    const [liveBroadcasts, setLiveBroadcasts] = useState<any[]>([]);
+    const [selectedCampaignDetail, setSelectedCampaignDetail] = useState<any>(null);
 
-    // Filter Data (Lookups)
-    const [lookups, setLookups] = useState<any>({
-        leadStatus: [],
-        leadSource: [],
-        dealStage: [],
-        professions: [],
-        inventoryStatus: []
-    });
-    const [projects, setProjects] = useState<any[]>([]);
+    const { getLookupsByType, getLookupValue } = useLookup();
+    const { projects: contextProjects } = useProjects();
+
+    // Filter Data (Lookups from shared cached LookupContext + ProjectContext)
+    const lookups = useMemo(() => ({
+        leadStatus: getLookupsByType('Status'),
+        leadSource: getLookupsByType('Source'),
+        dealStage: getLookupsByType('Stage'),
+        professions: getLookupsByType('Profession'),
+        inventoryStatus: getLookupsByType('InventoryStatus'),
+        categories: getLookupsByType('Category'),
+        subCategories: getLookupsByType('SubCategory'),
+    }), [getLookupsByType]);
+    const projects = contextProjects || [];
     const [templates, setTemplates] = useState<any[]>([]);
     const [isLoadingTemplates, setIsLoadingTemplates] = useState(false);
 
@@ -84,46 +119,159 @@ export default function MarketingScreen() {
 
     // 🧠 SENIOR PROFESSIONAL: Decouple heavy arrays from form state to prevent re-render jank
     const [tempRecipients, setTempRecipients] = useState<any[]>([]);
+    const [campaignSearch, setCampaignSearch] = useState('');
+    const [debouncedCampaignSearch, setDebouncedCampaignSearch] = useState('');
+    const [searchingCampaigns, setSearchingCampaigns] = useState(false);
+    const [campaignPage, setCampaignPage] = useState(1);
+    const [campaignHasMore, setCampaignHasMore] = useState(false);
+    const [loadingMoreCampaigns, setLoadingMoreCampaigns] = useState(false);
+    const [campaignsRegistry, setCampaignsRegistry] = useState<any[]>([]);
+    const campaignAbortRef = useRef<AbortController | null>(null);
+    const campaignReqIdRef = useRef<number>(0);
+    const didInitCampaignSearchRef = useRef(false);
 
     const [showDatePicker, setShowDatePicker] = useState(false);
 
-    const fetchData = useCallback(async () => {
+    useEffect(() => {
+        if (!didInitCampaignSearchRef.current) {
+            didInitCampaignSearchRef.current = true;
+            return;
+        }
+        setSearchingCampaigns(campaignSearch.trim().length > 0);
+        const timer = setTimeout(() => {
+            setDebouncedCampaignSearch(campaignSearch.trim());
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [campaignSearch]);
+
+    const fetchCampaignList = useCallback(async (targetPage = 1, shouldAppend = false) => {
+        if (typeof marketingService.getCampaigns !== 'function') return;
+        if (campaignAbortRef.current) campaignAbortRef.current.abort();
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        campaignAbortRef.current = controller;
+        const reqId = ++campaignReqIdRef.current;
+
+        if (shouldAppend) setLoadingMoreCampaigns(true);
         try {
-            const [statsRes, reportsRes, smsRes, scheduledRes, projectsRes, lStatusRes, lSourceRes, dStageRes, profRes, iStatusRes] = await Promise.allSettled([
-                marketingService.getStats(),
-                marketingService.getCampaignReports(),
-                marketingService.getSmsStatus(),
-                marketingService.getScheduledCampaigns(),
-                getProjects(),
-                getLookups('Status'),
-                getLookups('Source'),
-                getLookups('Deal-Stage'),
-                getLookups('Profession'),
-                getLookups('InventoryStatus')
-            ]);
+            const limit = 25;
+            const res = await marketingService.getCampaigns(
+                {
+                    page: String(targetPage),
+                    limit: String(limit),
+                    ...(debouncedCampaignSearch ? { search: debouncedCampaignSearch } : {}),
+                },
+                controller ? { signal: controller.signal } : undefined
+            );
+            if (reqId !== campaignReqIdRef.current) return;
+            const list = Array.isArray(res?.campaigns) ? res.campaigns : (Array.isArray(res?.data) ? res.data : []);
+            setCampaignsRegistry((prev) => (shouldAppend ? [...prev, ...list] : list));
+            const totalPages = Number(res?.totalPages || 1);
+            setCampaignPage(targetPage);
+            setCampaignHasMore(targetPage < totalPages && list.length >= limit);
+        } catch (err: any) {
+            if (err?.name !== 'AbortError' && err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+                // Non-fatal; campaign-runs reports remain available
+            }
+        } finally {
+            if (reqId === campaignReqIdRef.current) {
+                setSearchingCampaigns(false);
+                setLoadingMoreCampaigns(false);
+            }
+        }
+    }, [debouncedCampaignSearch]);
 
-            if (statsRes.status === 'fulfilled') setStats(statsRes.value.data || statsRes.value);
-            if (reportsRes.status === 'fulfilled') setReports(reportsRes.value.data || reportsRes.value);
-            if (smsRes.status === 'fulfilled' && smsRes.value.success) setSmsStatus(smsRes.value);
-            if (scheduledRes.status === 'fulfilled') setScheduled(scheduledRes.value.data || scheduledRes.value);
-            if (projectsRes.status === 'fulfilled') setProjects(projectsRes.value.data || []);
-            
-            const newLookups: any = {};
-            if (lStatusRes.status === 'fulfilled') newLookups.leadStatus = lStatusRes.value.data || [];
-            if (lSourceRes.status === 'fulfilled') newLookups.leadSource = lSourceRes.value.data || [];
-            if (dStageRes.status === 'fulfilled') newLookups.dealStage = dStageRes.value.data || [];
-            if (profRes.status === 'fulfilled') newLookups.professions = profRes.value.data || [];
-            if (iStatusRes.status === 'fulfilled') newLookups.inventoryStatus = iStatusRes.value.data || [];
-            setLookups(newLookups);
+    useEffect(() => {
+        fetchCampaignList(1, false);
+        return () => {
+            if (campaignAbortRef.current) campaignAbortRef.current.abort();
+        };
+    }, [fetchCampaignList]);
 
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
+    useEffect(() => {
+        let cancelled = false;
+        AsyncStorage.getItem(MARKETING_OVERVIEW_CACHE_KEY)
+            .then((raw) => {
+                if (cancelled || !raw) return;
+                const parsed = JSON.parse(raw);
+                if (parsed?.stats) setStats(parsed.stats);
+                if (parsed?.reports) setReports(parsed.reports);
+                if (parsed?.scheduled) setScheduled(parsed.scheduled);
+                if (parsed?.telemetry) setTelemetry(parsed.telemetry);
+                if (parsed?.stats || parsed?.reports) {
+                    setLoading(false);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const fetchData = useCallback(async () => {
+        const cacheSnapshot: Record<string, any> = {};
+        try {
+            // 1. Core fast summary unlocks UI immediately without waiting on secondary telemetry/lookups
+            const corePromise = Promise.allSettled([
+                withTimeout(marketingService.getStats()),
+                withTimeout(marketingService.getCampaignReports()),
+                withTimeout(marketingService.getScheduledCampaigns()),
+            ]).then(([statsRes, reportsRes, scheduledRes]) => {
+                if (statsRes.status === 'fulfilled') {
+                    const nextStats = statsRes.value.data || statsRes.value;
+                    setStats(nextStats);
+                    cacheSnapshot.stats = nextStats;
+                }
+                if (reportsRes.status === 'fulfilled') {
+                    const nextReports = reportsRes.value.data || reportsRes.value;
+                    setReports(nextReports);
+                    cacheSnapshot.reports = nextReports;
+                }
+                if (scheduledRes.status === 'fulfilled') {
+                    const nextScheduled = scheduledRes.value.data || scheduledRes.value;
+                    setScheduled(nextScheduled);
+                    cacheSnapshot.scheduled = nextScheduled;
+                }
+                setLoading(false);
+            });
+
+            // 2. Secondary feeds run in parallel (lookups & projects already served from cached contexts)
+            const secondaryPromise = Promise.allSettled([
+                withTimeout(marketingService.getSmsStatus()),
+                withTimeout(marketingService.getOmnichannelTelemetry()),
+                typeof marketingService.getLiveBroadcasts === 'function'
+                    ? withTimeout(marketingService.getLiveBroadcasts())
+                    : Promise.resolve({ data: [] }),
+            ]).then(([smsRes, telemetryRes, liveRes]) => {
+                if (smsRes.status === 'fulfilled' && smsRes.value?.success) {
+                    setSmsStatus(smsRes.value.data || smsRes.value);
+                } else if (smsRes.status === 'fulfilled' && smsRes.value) {
+                    setSmsStatus(smsRes.value);
+                }
+                if (telemetryRes.status === 'fulfilled' && telemetryRes.value?.telemetry) {
+                    setTelemetry(telemetryRes.value.telemetry);
+                    cacheSnapshot.telemetry = telemetryRes.value.telemetry;
+                }
+                if (liveRes.status === 'fulfilled') {
+                    const liveList = Array.isArray(liveRes.value?.data)
+                        ? liveRes.value.data
+                        : Array.isArray(liveRes.value?.broadcasts)
+                            ? liveRes.value.broadcasts
+                            : [];
+                    setLiveBroadcasts(liveList);
+                }
+            });
+
+            await Promise.allSettled([corePromise, secondaryPromise]);
+            if (Object.keys(cacheSnapshot).length > 0) {
+                AsyncStorage.setItem(MARKETING_OVERVIEW_CACHE_KEY, JSON.stringify(cacheSnapshot)).catch(() => {});
+            }
         } catch (error) {
             console.error("Marketing Fetch Error:", error);
         } finally {
             setLoading(false);
             setRefreshing(false);
         }
-    }, [fadeAnim]);
+    }, []);
 
     useEffect(() => {
         fetchData();
@@ -200,13 +348,16 @@ export default function MarketingScreen() {
             setIsImporting(true);
 
             const file = res.assets[0];
-            console.log("[MARKETING] DocumentPicker file:", file);
+            console.log("[MARKETING] DocumentPicker file selected", {
+                mimeType: file?.mimeType || 'unknown',
+                size: file?.size ?? null,
+            });
             const formData = new FormData();
             
             if (Platform.OS === 'web') {
                 // On Web, expo-document-picker provides the native File object in the 'file' property
                 const webFile = (file as any).file;
-                console.log("[MARKETING] Web File Object:", webFile);
+                console.log("[MARKETING] Web File Object attached:", Boolean(webFile));
                 if (webFile) {
                     formData.append('file', webFile);
                 } else {
@@ -346,148 +497,545 @@ export default function MarketingScreen() {
         ];
     }, [stats, theme.primary]);
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    const rawReportList = Array.isArray(reports)
+        ? reports
+        : Array.isArray(reports?.data)
+        ? reports.data
+        : [];
+    const reportList = debouncedCampaignSearch
+        ? campaignsRegistry.map((c: any) => ({
+              id: c._id || c.id,
+              name: c.name,
+              status: c.status || 'Active',
+              sent: c.metrics?.sent ?? 0,
+              delivered: c.metrics?.delivered ?? 0,
+              read: c.metrics?.read ?? 0,
+          }))
+        : rawReportList.length > 0
+        ? rawReportList
+        : campaignsRegistry.map((c: any) => ({
+              id: c._id || c.id,
+              name: c.name,
+              status: c.status || 'Active',
+              sent: c.metrics?.sent ?? 0,
+              delivered: c.metrics?.delivered ?? 0,
+              read: c.metrics?.read ?? 0,
+          }));
+    const scheduledList = [
+        ...(Array.isArray(scheduled?.delayed) ? scheduled.delayed : []),
+        ...(Array.isArray(scheduled?.repeatable) ? scheduled.repeatable : []),
+    ];
+    const smsDisplayStatus = (() => {
+        const rawBal = smsStatus?.balance;
+        if (rawBal !== null && rawBal !== undefined && rawBal !== '') {
+            if (typeof rawBal === 'object') {
+                return String(rawBal.Balance ?? rawBal.balance ?? smsStatus?.status ?? 'Connected');
+            }
+            return String(rawBal);
+        }
+        return String(smsStatus?.status || 'Connected');
+    })();
+
+    const isInitialSkeleton = loading && !stats && reportList.length === 0;
 
     return (
-        <View style={{ flex: 1, backgroundColor: theme.background }}>
-            <SafeAreaView edges={['top']} style={{ backgroundColor: theme.card }}>
-                <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                    <View>
-                        <Text style={[styles.title, { color: theme.text }]}>Marketing OS</Text>
-                        <Text style={[styles.subtitle, { color: theme.textSecondary }]}>Real-time AI Command Center</Text>
-                    </View>
-                    <TouchableOpacity 
-                        onPress={() => setShowForm(true)}
-                        style={[styles.neuralPulse, { backgroundColor: theme.primary, borderColor: theme.primary }]}
-                    >
-                        <Ionicons name="rocket" size={20} color="#fff" />
-                    </TouchableOpacity>
-                </View>
-            </SafeAreaView>
+        <View style={{ flex: 1, backgroundColor: isDark ? theme.background : '#F8FAFC' }}>
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
 
-            <ScrollView 
-                style={styles.container} 
-                contentContainerStyle={styles.content}
-                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-            >
-                <Animated.View style={{ opacity: fadeAnim }}>
-                    {/* Top Stats Ribbon */}
-                    <View style={styles.kpiGrid}>
-                        {kpis.map((kpi: any, i: number) => (
-                            <View key={i} style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <View style={[styles.kpiIconBox, { backgroundColor: kpi.color + '15' }]}>
-                                    <Ionicons name={kpi.icon as any} size={14} color={kpi.color} />
+            {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
+
+                    <View style={styles.headerTop}>
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.title}>Marketing OS</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{reportList.length}</Text>
                                 </View>
-                                <Text style={[styles.kpiLabel, { color: theme.textSecondary }]}>{kpi.label}</Text>
-                                <Text style={[styles.kpiVal, { color: theme.text }]}>{kpi.val}</Text>
-                                <Text style={[styles.kpiSub, { color: kpi.color }]}>{kpi.sub}</Text>
                             </View>
-                        ))}
+                            <Text style={styles.subtitle}>Real-time AI Command Center</Text>
+                        </View>
+
+                        <View style={styles.headerRightBtns}>
+                            <TouchableOpacity
+                                onPress={onRefresh}
+                                style={styles.heroIconBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Refresh marketing stats"
+                            >
+                                <Ionicons name="refresh-outline" size={18} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                onPress={() => setShowForm(true)}
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
+                                accessibilityRole="button"
+                                accessibilityLabel="Launch campaign"
+                            >
+                                <Ionicons name="rocket" size={18} color="#FFFFFF" />
+                            </TouchableOpacity>
+                        </View>
                     </View>
 
-                    {/* Quick Launch CTA */}
-                    <TouchableOpacity 
-                        style={[styles.launchBanner, { backgroundColor: theme.primary }]}
-                        onPress={() => setShowForm(true)}
-                    >
-                        <View style={styles.launchInfo}>
-                            <Text style={styles.launchTitle}>LAUNCH NEW CAMPAIGN</Text>
-                            <Text style={styles.launchSub}>Target leads via SMS, WhatsApp & Email</Text>
-                        </View>
-                        <Ionicons name="chevron-forward" size={24} color="#fff" />
-                    </TouchableOpacity>
-
-                    {/* Auto-Pilot Signal */}
-                    <View style={[styles.signalBar, { backgroundColor: isDark ? 'rgba(29, 185, 84, 0.05)' : '#ECFDF5', borderColor: '#1DB95430' }]}>
+                    {/* Hero AI Auto-Pilot Signal */}
+                    <View style={styles.heroSignalPill}>
                         <View style={styles.pulseDot} />
-                        <Text style={[styles.signalText, { color: '#1DB954' }]}>AI AUTO-PILOT IS ORCHESTRATING CAMPAIGNS</Text>
+                        <Text style={styles.heroSignalText}>AI AUTO-PILOT IS ORCHESTRATING CAMPAIGNS</Text>
                     </View>
 
-                    {/* Omnichannel Command Center */}
-                    <Text style={[styles.sectionTitle, { color: theme.text }]}>OMNICHANNEL COMMAND</Text>
-                    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                        <View style={styles.channelRow}>
-                            {[
-                                { n: 'WhatsApp', i: 'logo-whatsapp', c: '#1DB954', s: stats?.waMetrics ? `${((stats.waMetrics.read / (stats.waMetrics.sent || 1)) * 100).toFixed(0)}% Read` : 'Connected' },
-                                { n: 'SMS (DLT)', i: 'chatbubble-ellipses', c: '#3B82F6', s: smsStatus.balance || 'Connected' },
-                                { n: 'Email', i: 'mail', c: '#F59E0B', s: 'SMTP Active' },
-                                { n: 'RCS', i: 'flash', c: '#8B5CF6', s: 'Sandboxed' }
-                            ].map((ch, i) => (
-                                <View key={i} style={styles.channelItem}>
-                                    <View style={[styles.channelIcon, { backgroundColor: ch.c + '10' }]}>
-                                        <Ionicons name={ch.i as any} size={20} color={ch.c} />
-                                    </View>
-                                    <Text style={[styles.channelName, { color: theme.text }]}>{ch.n}</Text>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ch.c }} />
-                                        <Text style={[styles.channelStatus, { color: theme.textSecondary }]}>{ch.s}</Text>
-                                    </View>
-                                </View>
-                            ))}
-                        </View>
+                    <View style={styles.heroSearchBar}>
+                        <Ionicons name="search" size={16} color="#94A3B8" />
+                        <TextInput
+                            style={styles.heroSearchInput}
+                            placeholder="Search campaigns, templates, subjects..."
+                            placeholderTextColor="#94A3B8"
+                            value={campaignSearch}
+                            onChangeText={setCampaignSearch}
+                        />
+                        {searchingCampaigns && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
+                        {campaignSearch.length > 0 && (
+                            <TouchableOpacity onPress={() => setCampaignSearch('')} accessibilityLabel="Clear campaign search">
+                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
                     </View>
+                </SafeAreaView>
 
-                    {/* Campaign Performance Reports */}
-                    <Text style={[styles.sectionTitle, { color: theme.text }]}>RECENT CAMPAIGN PERFORMANCE</Text>
-                    {reports?.data?.map((camp: any) => {
-                        const unread = Math.max(0, (camp.delivered || 0) - (camp.read || 0));
-                        const readRate = camp.sent > 0 ? Math.round((camp.read / camp.sent) * 100) : 0;
-                        
-                        return (
-                            <TouchableOpacity key={camp.id} style={[styles.campCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <View style={styles.campHeader}>
-                                    <View style={{ flex: 1 }}>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                            <Text style={[styles.campName, { color: theme.text }]} numberOfLines={1}>{camp.name}</Text>
-                                            <View style={[styles.statusBadge, { backgroundColor: camp.status === 'Completed' ? '#1DB95420' : theme.border + '50' }]}>
-                                                <Text style={[styles.statusText, { color: camp.status === 'Completed' ? '#1DB954' : theme.textSecondary }]}>{camp.status?.toUpperCase()}</Text>
-                                            </View>
+                {/* Clean Underline Segment Tabs matching DetailHeroHeader */}
+                <View
+                    style={[
+                        styles.tabsSurface,
+                        {
+                            backgroundColor: isDark ? theme.card : '#FFFFFF',
+                            borderBottomColor: theme.border,
+                        },
+                    ]}
+                >
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsScroll}>
+                        {[
+                            { key: 'overview', label: 'Overview' },
+                            { key: 'reports', label: `Campaigns (${reportList.length})` },
+                            { key: 'scheduled', label: `Scheduled (${scheduledList.length})` },
+                        ].map((tab) => {
+                            const isActive = activeTab === tab.key;
+                            const activeColor = accents.primary;
+                            const inactiveColor = isDark ? theme.textSecondary : '#475569';
+                            return (
+                                <TouchableOpacity
+                                    key={tab.key}
+                                    style={[
+                                        styles.tabItem,
+                                        isActive && { borderBottomColor: activeColor },
+                                    ]}
+                                    onPress={() => setActiveTab(tab.key as any)}
+                                    activeOpacity={0.75}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.tabLabel,
+                                            { color: isActive ? activeColor : inactiveColor },
+                                            isActive && styles.tabLabelActive,
+                                        ]}
+                                    >
+                                        {tab.label}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </ScrollView>
+                </View>
+            </View>
+
+            <ScrollView
+                style={styles.container}
+                contentContainerStyle={styles.content}
+                refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+            >
+                {isInitialSkeleton ? (
+                    <ListSkeleton count={4} variant="card" />
+                ) : (
+                <Animated.View style={{ opacity: fadeAnim }}>
+                    {activeTab === 'overview' && (
+                        <>
+                            {/* Top Stats Ribbon */}
+                            <View style={styles.kpiGrid}>
+                                {kpis.map((kpi: any, i: number) => (
+                                    <View
+                                        key={i}
+                                        style={[
+                                            styles.kpiCard,
+                                            {
+                                                width: (appWidth - 30) / 2,
+                                                backgroundColor: isDark ? theme.card : '#FFFFFF',
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <View style={[styles.kpiIconBox, { backgroundColor: kpi.color + '15' }]}>
+                                            <Ionicons name={kpi.icon as any} size={15} color={kpi.color} />
                                         </View>
-                                        <Text style={[styles.campMeta, { color: theme.textSecondary }]}>
-                                            Sent: {camp.sent} • Del: {camp.delivered} • <Text style={{ color: theme.primary }}>Read: {camp.read}</Text> • <Text style={{ color: '#EF4444' }}>Unread: {unread}</Text>
-                                        </Text>
+                                        <Text style={[styles.kpiLabel, { color: theme.textSecondary }]}>{kpi.label}</Text>
+                                        <Text style={[styles.kpiVal, { color: theme.text }]}>{kpi.val}</Text>
+                                        <Text style={[styles.kpiSub, { color: kpi.color }]}>{kpi.sub}</Text>
                                     </View>
-                                    <View style={styles.convBox}>
-                                        <Text style={[styles.convVal, { color: theme.primary }]}>{readRate}%</Text>
-                                        <Text style={[styles.convLabel, { color: theme.textSecondary }]}>READ RATE</Text>
+                                ))}
+                            </View>
+
+                            {/* Quick Launch CTA */}
+                            <TouchableOpacity
+                                style={[styles.launchBanner, { backgroundColor: accents.heroBg, borderColor: accents.borderFocus }]}
+                                onPress={() => setShowForm(true)}
+                                activeOpacity={0.85}
+                            >
+                                <View style={styles.launchInfo}>
+                                    <View style={styles.launchBadge}>
+                                        <Ionicons name="flash" size={11} color={accents.primary} />
+                                        <Text style={styles.launchBadgeText}>OMNICHANNEL ENGINE</Text>
                                     </View>
+                                    <Text style={styles.launchTitle}>LAUNCH NEW CAMPAIGN</Text>
+                                    <Text style={styles.launchSub}>Target leads via SMS, WhatsApp & Email</Text>
                                 </View>
-                                <View style={[styles.progressBarBg, { backgroundColor: theme.border + '50' }]}>
-                                    <View style={[styles.progressBar, { width: `${readRate}%`, backgroundColor: theme.primary }]} />
+                                <View style={styles.launchArrowBtn}>
+                                    <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
                                 </View>
                             </TouchableOpacity>
-                        );
-                    })}
-                    {(!reports?.data || reports.data.length === 0) && (
-                        <View style={{ padding: 40, alignItems: 'center' }}>
-                            <Ionicons name="document-text-outline" size={40} color={theme.textSecondary + '40'} />
-                            <Text style={{ color: theme.textSecondary, marginTop: 10, fontSize: 13 }}>No campaign history found.</Text>
+
+                            {/* Omnichannel Command Center */}
+                            <View
+                                style={[
+                                    styles.card,
+                                    {
+                                        backgroundColor: isDark ? theme.card : '#FFFFFF',
+                                        borderColor: theme.border,
+                                    },
+                                ]}
+                            >
+                                <View style={styles.sectionHeaderRow}>
+                                    <View style={styles.sectionTitleGroup}>
+                                        <View style={[styles.sectionIconBadge, { backgroundColor: accents.primary + '15' }]}>
+                                            <Ionicons name="radio-outline" size={15} color={accents.primary} />
+                                        </View>
+                                        <Text style={[styles.sectionTitle, { color: theme.text }]}>Omnichannel Command</Text>
+                                    </View>
+                                </View>
+                                <View style={styles.channelRow}>
+                                    {[
+                                        {
+                                            n: 'WhatsApp',
+                                            i: 'logo-whatsapp',
+                                            c: '#1DB954',
+                                            s: stats?.waMetrics
+                                                ? `${((stats.waMetrics.read / (stats.waMetrics.sent || 1)) * 100).toFixed(0)}% Read`
+                                                : (telemetry?.channels?.find((ch: any) => String(ch.name || ch.id || '').toLowerCase().includes('whatsapp'))?.status || 'Disconnected')
+                                        },
+                                        {
+                                            n: 'SMS (DLT)',
+                                            i: 'chatbubble-ellipses',
+                                            c: '#3B82F6',
+                                            s: smsStatus?.success
+                                                ? smsDisplayStatus
+                                                : (telemetry?.smsHub?.credits != null ? `${telemetry.smsHub.credits} Credits` : smsDisplayStatus)
+                                        },
+                                        {
+                                            n: 'Email',
+                                            i: 'mail',
+                                            c: '#F59E0B',
+                                            s: telemetry?.emailHub?.verifiedSubscribers != null
+                                                ? `${telemetry.emailHub.verifiedSubscribers} Subscribers`
+                                                : (telemetry?.emailHub?.status || 'Checking...')
+                                        },
+                                        {
+                                            n: 'RCS',
+                                            i: 'flash',
+                                            c: '#8B5CF6',
+                                            s: telemetry?.rcsHub?.status || 'Unavailable'
+                                        }
+                                    ].map((ch, i) => (
+                                        <View
+                                            key={i}
+                                            style={[
+                                                styles.channelItem,
+                                                {
+                                                    backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                        >
+                                            <View style={[styles.channelIcon, { backgroundColor: ch.c + '15' }]}>
+                                                <Ionicons name={ch.i as any} size={18} color={ch.c} />
+                                            </View>
+                                            <Text style={[styles.channelName, { color: theme.text }]} numberOfLines={1}>{ch.n}</Text>
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ch.c }} />
+                                                <Text style={[styles.channelStatus, { color: theme.textSecondary }]} numberOfLines={1}>{ch.s}</Text>
+                                            </View>
+                                        </View>
+                                    ))}
+                                </View>
+                            </View>
+
+                            {liveBroadcasts.length > 0 && (
+                                <View style={[styles.card, { backgroundColor: isDark ? theme.card : '#FFFFFF', borderColor: theme.border }]}>
+                                    <View style={styles.sectionHeaderRow}>
+                                        <View style={styles.sectionTitleGroup}>
+                                            <View style={[styles.sectionIconBadge, { backgroundColor: '#22C55E15' }]}>
+                                                <Ionicons name="pulse" size={15} color="#22C55E" />
+                                            </View>
+                                            <Text style={[styles.sectionTitle, { color: theme.text }]}>Live Broadcast Queue</Text>
+                                            <Text style={[styles.sectionCount, { color: theme.textSecondary }]}>{liveBroadcasts.length}</Text>
+                                        </View>
+                                    </View>
+                                    {liveBroadcasts.slice(0, 4).map((b: any, i: number) => {
+                                        const cId = b.campaignId || b._id || b.id;
+                                        return (
+                                            <View key={cId || i} style={[styles.campCard, { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC', borderColor: theme.border }]}>
+                                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                                                    <Text style={[styles.campName, { color: theme.text, flex: 1 }]} numberOfLines={1}>
+                                                        {(() => {
+                                                            const raw = String(b.name || b.title || '').trim();
+                                                            if (!raw || /:\s*undefined$/i.test(raw) || /^undefined$/i.test(raw)) {
+                                                                return b.dealTitle || 'Omnichannel Broadcast';
+                                                            }
+                                                            return raw;
+                                                        })()}
+                                                    </Text>
+                                                    <Text style={{ fontSize: 10, fontWeight: '800', color: accents.primary }}>{String(b.status || 'ACTIVE').toUpperCase()}</Text>
+                                                </View>
+                                                <Text style={[styles.campMeta, { color: theme.textSecondary, marginBottom: 8 }]}>
+                                                    Sent: {b.sentCount ?? b.sent ?? 0}/{b.totalRecipients ?? b.total ?? 0} • Failed: {b.failedCount ?? 0}
+                                                </Text>
+                                                {cId && typeof marketingService.controlBroadcast === 'function' && (
+                                                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                                                        {(['pause', 'resume', 'retry-failed', 'cancel'] as const).map(act => (
+                                                            <TouchableOpacity
+                                                                key={act}
+                                                                onPress={async () => {
+                                                                    try {
+                                                                        await marketingService.controlBroadcast(String(cId), act);
+                                                                        fetchData();
+                                                                    } catch {
+                                                                        universalAlert('Action Failed', `Could not ${act} broadcast.`);
+                                                                    }
+                                                                }}
+                                                                style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: act === 'cancel' ? '#FEE2E2' : accents.primaryTint }}
+                                                            >
+                                                                <Text style={{ fontSize: 10, fontWeight: '800', color: act === 'cancel' ? '#DC2626' : accents.primary }}>{act.toUpperCase()}</Text>
+                                                            </TouchableOpacity>
+                                                        ))}
+                                                    </View>
+                                                )}
+                                            </View>
+                                        );
+                                    })}
+                                </View>
+                            )}
+                        </>
+                    )}
+
+                    {/* Campaign Performance Reports */}
+                    {(activeTab === 'overview' || activeTab === 'reports') && (
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : '#FFFFFF',
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <View style={styles.sectionHeaderRow}>
+                                <View style={styles.sectionTitleGroup}>
+                                    <View style={[styles.sectionIconBadge, { backgroundColor: '#10B98115' }]}>
+                                        <Ionicons name="bar-chart-outline" size={15} color="#10B981" />
+                                    </View>
+                                    <Text style={[styles.sectionTitle, { color: theme.text }]}>Recent Campaign Performance</Text>
+                                    <Text style={[styles.sectionCount, { color: theme.textSecondary }]}>{reportList.length}</Text>
+                                </View>
+                            </View>
+
+                            {reportList.map((camp: any) => {
+                                const unread = Math.max(0, (camp.delivered || 0) - (camp.read || 0));
+                                const readRate = camp.sent > 0 ? Math.round((camp.read / camp.sent) * 100) : 0;
+
+                                return (
+                                    <TouchableOpacity
+                                        key={camp.id}
+                                        onPress={async () => {
+                                            setSelectedCampaignDetail(camp);
+                                            const runId = String(camp?.id || "");
+                                            if (
+                                                !debouncedCampaignSearch &&
+                                                typeof marketingService.getCampaignRunMetrics === 'function' &&
+                                                /^[a-f\d]{24}$/i.test(runId)
+                                            ) {
+                                                try {
+                                                    const mRes = await marketingService.getCampaignRunMetrics(runId);
+                                                    if (mRes?.data || mRes?.metrics) {
+                                                        setSelectedCampaignDetail({ ...camp, metrics: mRes.data || mRes.metrics });
+                                                    }
+                                                } catch {
+                                                    // Keep summary card data
+                                                }
+                                            }
+                                        }}
+                                        style={[
+                                            styles.campCard,
+                                            {
+                                                backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <View style={styles.campHeader}>
+                                            <View style={{ flex: 1 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                                                    <Text style={[styles.campName, { color: theme.text }]} numberOfLines={1}>{camp.name}</Text>
+                                                    <View style={[styles.statusBadge, { backgroundColor: camp.status === 'Completed' ? '#10B98118' : accents.primaryTint }]}>
+                                                        <Text style={[styles.statusText, { color: camp.status === 'Completed' ? '#059669' : accents.primary }]}>
+                                                            {camp.status?.toUpperCase()}
+                                                        </Text>
+                                                    </View>
+                                                </View>
+                                                <Text style={[styles.campMeta, { color: theme.textSecondary }]}>
+                                                    Sent: {camp.sent} • Del: {camp.delivered} • <Text style={{ color: accents.primary, fontWeight: '700' }}>Read: {camp.read}</Text> • <Text style={{ color: '#EF4444', fontWeight: '700' }}>Unread: {unread}</Text>
+                                                </Text>
+                                            </View>
+                                            <View style={styles.convBox}>
+                                                <Text style={[styles.convVal, { color: isDark ? theme.text : accents.heroBg }]}>{readRate}%</Text>
+                                                <Text style={[styles.convLabel, { color: theme.textSecondary }]}>READ RATE</Text>
+                                            </View>
+                                        </View>
+                                        <View style={[styles.progressBarBg, { backgroundColor: theme.border }]}>
+                                            <View style={[styles.progressBar, { width: `${readRate}%`, backgroundColor: accents.primary }]} />
+                                        </View>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                            {reportList.length === 0 && (
+                                <View style={styles.emptyBox}>
+                                    <Ionicons name="document-text-outline" size={34} color={theme.textSecondary + '60'} />
+                                    <Text style={{ color: theme.textSecondary, marginTop: 8, fontSize: 13, fontWeight: '600' }}>No campaign history found.</Text>
+                                </View>
+                            )}
+                            {campaignHasMore && (
+                                <TouchableOpacity
+                                    onPress={() => fetchCampaignList(campaignPage + 1, true)}
+                                    disabled={loadingMoreCampaigns}
+                                    style={{
+                                        alignItems: 'center',
+                                        paddingVertical: 11,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: theme.border,
+                                        marginTop: 8,
+                                    }}
+                                >
+                                    {loadingMoreCampaigns ? (
+                                        <ActivityIndicator size="small" color={accents.primary} />
+                                    ) : (
+                                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: accents.primary }}>Load More Campaigns</Text>
+                                    )}
+                                </TouchableOpacity>
+                            )}
                         </View>
                     )}
 
                     {/* Scheduled Orchestrations */}
-                    {(scheduled?.delayed?.length > 0 || scheduled?.repeatable?.length > 0) && (
-                        <>
-                            <Text style={[styles.sectionTitle, { color: theme.text }]}>SCHEDULED ORCHESTRATIONS</Text>
-                            {[...(scheduled.delayed || []), ...(scheduled.repeatable || [])].map((s: any) => (
-                                <View key={s.id} style={[styles.scheduleCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                    <View style={styles.scheduleInfo}>
-                                        <Text style={[styles.scheduleName, { color: theme.text }]}>{s.name}</Text>
-                                        <Text style={[styles.scheduleMeta, { color: theme.textSecondary }]}>
-                                            {s.type === 'repeatable' ? `Cron: ${s.cron}` : `Time: ${new Date(s.scheduledAt).toLocaleString()}`}
-                                        </Text>
+                    {((activeTab === 'overview' && scheduledList.length > 0) || activeTab === 'scheduled') && (
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : '#FFFFFF',
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <View style={styles.sectionHeaderRow}>
+                                <View style={styles.sectionTitleGroup}>
+                                    <View style={[styles.sectionIconBadge, { backgroundColor: '#8B5CF615' }]}>
+                                        <Ionicons name="calendar-outline" size={15} color="#8B5CF6" />
                                     </View>
-                                    <View style={[styles.statusBadge, { backgroundColor: '#8B5CF620' }]}>
-                                        <Text style={[styles.statusText, { color: '#8B5CF6' }]}>{s.type === 'repeatable' ? 'RECURRING' : 'PENDING'}</Text>
-                                    </View>
+                                    <Text style={[styles.sectionTitle, { color: theme.text }]}>Scheduled Orchestrations</Text>
+                                    <Text style={[styles.sectionCount, { color: theme.textSecondary }]}>{scheduledList.length}</Text>
                                 </View>
-                            ))}
-                        </>
+                            </View>
+                            {scheduledList.length === 0 ? (
+                                <View style={styles.emptyBox}>
+                                    <Ionicons name="calendar-clear-outline" size={34} color={theme.textSecondary + '60'} />
+                                    <Text style={{ color: theme.textSecondary, marginTop: 8, fontSize: 13, fontWeight: '600' }}>No scheduled orchestrations.</Text>
+                                </View>
+                            ) : (
+                                scheduledList.map((s: any) => (
+                                    <View
+                                        key={s.id}
+                                        style={[
+                                            styles.scheduleCard,
+                                            {
+                                                backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC',
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <View style={styles.scheduleInfo}>
+                                            <Text style={[styles.scheduleName, { color: theme.text }]}>
+                                                {s.name && s.name !== 'Untitled' ? s.name : (s.subject || s.channel ? `${s.channel || 'Omnichannel'} Campaign` : 'Scheduled Campaign')}
+                                            </Text>
+                                            <Text style={[styles.scheduleMeta, { color: theme.textSecondary }]}>
+                                                {s.type === 'repeatable' ? `Cron: ${s.cron}` : `Time: ${new Date(s.scheduledAt).toLocaleString()}`}
+                                            </Text>
+                                        </View>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                            <View style={[styles.statusBadge, { backgroundColor: '#8B5CF618' }]}>
+                                                <Text style={[styles.statusText, { color: '#7C3AED' }]}>{s.type === 'repeatable' ? 'RECURRING' : 'PENDING'}</Text>
+                                            </View>
+                                            {typeof marketingService.cancelScheduledCampaign === 'function' && (
+                                                <TouchableOpacity
+                                                    onPress={async () => {
+                                                        try {
+                                                            await marketingService.cancelScheduledCampaign(String(s.id));
+                                                            fetchData();
+                                                        } catch {
+                                                            universalAlert('Error', 'Could not cancel scheduled item.');
+                                                        }
+                                                    }}
+                                                    style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: '#FEE2E2' }}
+                                                >
+                                                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#DC2626' }}>CANCEL</Text>
+                                                </TouchableOpacity>
+                                            )}
+                                        </View>
+                                    </View>
+                                ))
+                            )}
+                        </View>
                     )}
 
                     <View style={{ height: 100 }} />
                 </Animated.View>
+                )}
             </ScrollView>
+
+            {/* Campaign Run Metrics Drilldown Modal */}
+            <Modal visible={!!selectedCampaignDetail} transparent animationType="fade" onRequestClose={() => setSelectedCampaignDetail(null)}>
+                <Pressable style={styles.modalOverlay} onPress={() => setSelectedCampaignDetail(null)}>
+                    <View style={[styles.formSheet, { backgroundColor: theme.card, padding: 20 }]}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                            <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, flex: 1 }}>{selectedCampaignDetail?.name || 'Campaign Run'}</Text>
+                            <TouchableOpacity onPress={() => setSelectedCampaignDetail(null)}>
+                                <Ionicons name="close" size={22} color={theme.textSecondary} />
+                            </TouchableOpacity>
+                        </View>
+                        <Text style={{ fontSize: 13, color: theme.textSecondary, marginBottom: 8 }}>
+                            Status: {selectedCampaignDetail?.status || 'Completed'}
+                        </Text>
+                        <Text style={{ fontSize: 13, color: theme.text, fontWeight: '700' }}>
+                            Sent: {selectedCampaignDetail?.sent ?? 0} • Delivered: {selectedCampaignDetail?.delivered ?? 0} • Read: {selectedCampaignDetail?.read ?? 0}
+                        </Text>
+                    </View>
+                </Pressable>
+            </Modal>
 
             {/* SENIOR PROFESSIONAL CAMPAIGN ORCHESTRATION FORM */}
             <Modal
@@ -502,18 +1050,18 @@ export default function MarketingScreen() {
                 >
                     <Pressable style={styles.modalOverlay} onPress={() => setShowForm(false)}>
                         <Pressable style={[styles.formSheet, { backgroundColor: theme.card }]}>
-                            <View style={styles.sheetHeader}>
+                            <View style={[styles.sheetHeader, { backgroundColor: accents.primaryTint, borderBottomWidth: 1, borderBottomColor: accents.primary + '30' }]}>
                                 <View style={styles.sheetIndicatorRow}>
-                                    <View style={[styles.sheetIndicator, { backgroundColor: theme.border }]} />
-                                    <TouchableOpacity 
+                                    <View style={[styles.sheetIndicator, { backgroundColor: accents.primary + '40' }]} />
+                                    <TouchableOpacity
                                         onPress={() => setShowForm(false)}
-                                        style={styles.closeBtn}
+                                        style={[styles.closeBtn, { backgroundColor: accents.primary + '20' }]}
                                     >
-                                        <Ionicons name="close-circle" size={28} color={theme.textSecondary} />
+                                        <Ionicons name="close" size={20} color={accents.primary} />
                                     </TouchableOpacity>
                                 </View>
-                                <Text style={[styles.sheetTitle, { color: theme.text }]}>Campaign Engine v4.0</Text>
-                                <Text style={[styles.sheetSub, { color: theme.textSecondary }]}>360° CRM Orchestration • Meta Verified Ready</Text>
+                                <Text style={[styles.sheetTitle, { color: isDark ? '#FFFFFF' : '#0F172A' }]}>Campaign Engine v4.0</Text>
+                                <Text style={[styles.sheetSub, { color: isDark ? '#CBD5E1' : '#475569' }]}>360° CRM Orchestration • Meta Verified Ready</Text>
                             </View>
 
                             <ScrollView style={{ padding: 20 }} showsVerticalScrollIndicator={false}>
@@ -541,7 +1089,7 @@ export default function MarketingScreen() {
                                             key={s.id}
                                             style={[
                                                 styles.sourceChip, 
-                                                { backgroundColor: theme.background, borderColor: theme.border },
+                                                { width: (appWidth - 60) / 5, backgroundColor: theme.background, borderColor: theme.border },
                                                 form.source === s.id && { backgroundColor: theme.primary + '20', borderColor: theme.primary }
                                             ]}
                                             onPress={() => s.id === 'Excel' ? handleFileUpload() : setForm({...form, source: s.id})}
@@ -592,11 +1140,15 @@ export default function MarketingScreen() {
                                         <View style={styles.filterGrid}>
                                             <TouchableOpacity style={styles.filterPill} onPress={() => setActiveFilterModal('categories')}>
                                                 <Text style={[styles.filterPillText, { color: theme.textSecondary }]}>Category: </Text>
-                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>{form.filters.category === 'all' ? 'All' : 'Selected'}</Text>
+                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>
+                                                    {form.filters.category === 'all' ? 'All' : (getLookupValue('Category', form.filters.category) || 'Selected')}
+                                                </Text>
                                             </TouchableOpacity>
                                             <TouchableOpacity style={styles.filterPill} onPress={() => setActiveFilterModal('subCategories')}>
                                                 <Text style={[styles.filterPillText, { color: theme.textSecondary }]}>Sub: </Text>
-                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>{form.filters.subCategory === 'all' ? 'All' : 'Selected'}</Text>
+                                                <Text style={[styles.filterPillVal, { color: theme.text }]}>
+                                                    {form.filters.subCategory === 'all' ? 'All' : (getLookupValue('SubCategory', form.filters.subCategory) || 'Selected')}
+                                                </Text>
                                             </TouchableOpacity>
                                             <View style={{ width: '100%', flexDirection: 'row', gap: 10, marginTop: 5 }}>
                                                 <TextInput 
@@ -808,8 +1360,8 @@ export default function MarketingScreen() {
                                     />
                                 )}
 
-                                <TouchableOpacity 
-                                    style={[styles.submitBtn, { backgroundColor: theme.primary }]}
+                                <TouchableOpacity
+                                    style={[styles.submitBtn, { backgroundColor: accents.primary }]}
                                     onPress={handleLaunchCampaign}
                                     disabled={isSending}
                                 >
@@ -885,109 +1437,190 @@ export default function MarketingScreen() {
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
-    content: { padding: 20 },
+    content: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 110 },
     center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-    header: { 
-        paddingHorizontal: 20, 
-        paddingVertical: 15, 
-        flexDirection: 'row', 
-        justifyContent: 'space-between', 
-        alignItems: 'center',
-        borderBottomWidth: 1
-    },
-    title: { fontSize: 28, fontWeight: '900', letterSpacing: -1 },
-    subtitle: { fontSize: 13, fontWeight: '700' },
-    neuralPulse: { width: 44, height: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center', borderWidth: 1 },
-    
-    kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 20 },
-    kpiCard: { width: (SCREEN_WIDTH - 50) / 2, padding: 15, borderRadius: 24, borderWidth: 1 },
-    kpiIconBox: { width: 34, height: 34, borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginBottom: 10 },
-    kpiLabel: { fontSize: 10, fontWeight: '900', letterSpacing: 0.5, marginBottom: 4 },
-    kpiVal: { fontSize: 24, fontWeight: '900', marginBottom: 2 },
-    kpiSub: { fontSize: 10, fontWeight: '700' },
 
-    launchBanner: { 
-        flexDirection: 'row', 
-        alignItems: 'center', 
-        justifyContent: 'space-between', 
-        padding: 20, 
-        borderRadius: 24, 
-        marginBottom: 25,
-        shadowColor: '#1DB954',
-        shadowOpacity: 0.3,
-        shadowRadius: 15,
-        shadowOffset: { width: 0, height: 8 }
+    /* Lead-Style Navy Hero Header */
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroSearchBar: {
+        marginTop: 10,
+        height: 40,
+        borderRadius: 12,
+        borderWidth: 1,
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderColor: 'rgba(255, 255, 255, 0.15)',
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+    },
+    heroSearchInput: {
+        flex: 1,
+        marginLeft: 8,
+        fontSize: 13.5,
+        color: '#FFFFFF',
+        fontWeight: '500',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
+    headerTop: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 12,
+    },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    title: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: {
+        backgroundColor: '#FFFFFF',
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 7,
+    },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    subtitle: { fontSize: 12, fontWeight: '600', color: '#94A3B8', marginTop: 2 },
+    headerRightBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    heroSignalPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        backgroundColor: 'rgba(16, 185, 129, 0.12)',
+        borderWidth: 1,
+        borderColor: 'rgba(52, 211, 153, 0.25)',
+        borderRadius: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+    },
+    pulseDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#34D399' },
+    heroSignalText: { fontSize: 10, fontWeight: '800', color: '#6EE7B7', letterSpacing: 0.5 },
+
+    tabsSurface: { borderBottomWidth: 1 },
+    tabsScroll: { paddingHorizontal: 16, gap: 24 },
+    tabItem: { paddingVertical: 12, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+    tabLabel: { fontSize: 13.5, fontWeight: '600' },
+    tabLabelActive: { fontWeight: '700' },
+
+    kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 },
+    kpiCard: { width: (SCREEN_WIDTH - 42) / 2, padding: 14, borderRadius: 16, borderWidth: 1 },
+    kpiIconBox: { width: 32, height: 32, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginBottom: 8 },
+    kpiLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 0.5, marginBottom: 3 },
+    kpiVal: { fontSize: 21, fontWeight: '900', marginBottom: 2 },
+    kpiSub: { fontSize: 10.5, fontWeight: '700' },
+
+    launchBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: 16,
+        borderRadius: 16,
+        borderWidth: 1,
+        marginBottom: 14,
     },
     launchInfo: { flex: 1 },
-    launchTitle: { color: '#fff', fontSize: 16, fontWeight: '900', letterSpacing: 0.5 },
-    launchSub: { color: 'rgba(255,255,255,0.8)', fontSize: 12, fontWeight: '600', marginTop: 4 },
+    launchBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 },
+    launchBadgeText: { fontSize: 9.5, fontWeight: '800', color: '#93C5FD', letterSpacing: 0.6 },
+    launchTitle: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '800', letterSpacing: 0.2 },
+    launchSub: { color: '#CBD5E1', fontSize: 12, fontWeight: '500', marginTop: 2 },
+    launchArrowBtn: {
+        width: 34,
+        height: 34,
+        borderRadius: 10,
+        backgroundColor: '#2563EB',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
 
-    signalBar: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 12, borderWidth: 1, gap: 10, marginBottom: 25 },
-    pulseDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#1DB954' },
-    signalText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.5 },
+    card: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 14 },
+    sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+    sectionTitleGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    sectionIconBadge: { width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+    sectionTitle: { fontSize: 14.5, fontWeight: '800', letterSpacing: -0.2 },
+    sectionCount: { fontSize: 12.5, fontWeight: '700' },
 
-    sectionTitle: { fontSize: 14, fontWeight: '900', letterSpacing: 1, marginBottom: 15, marginTop: 10 },
-    card: { padding: 20, borderRadius: 24, borderWidth: 1, marginBottom: 25 },
-    channelRow: { flexDirection: 'row', justifyContent: 'space-between' },
-    channelItem: { alignItems: 'center', flex: 1 },
-    channelIcon: { width: 48, height: 48, borderRadius: 16, justifyContent: 'center', alignItems: 'center', marginBottom: 8 },
-    channelName: { fontSize: 12, fontWeight: '800', marginBottom: 4 },
-    channelStatus: { fontSize: 10, fontWeight: '700' },
+    channelRow: { flexDirection: 'row', gap: 8 },
+    channelItem: { alignItems: 'center', flex: 1, paddingVertical: 10, paddingHorizontal: 4, borderRadius: 12, borderWidth: 1 },
+    channelIcon: { width: 38, height: 38, borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginBottom: 6 },
+    channelName: { fontSize: 11, fontWeight: '800', marginBottom: 3 },
+    channelStatus: { fontSize: 9.5, fontWeight: '700' },
 
-    campCard: { padding: 18, borderRadius: 24, borderWidth: 1, marginBottom: 12 },
-    campHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-    campName: { fontSize: 16, fontWeight: '800' },
-    campMeta: { fontSize: 12, fontWeight: '600', marginTop: 2 },
-    convBox: { alignItems: 'flex-end' },
-    convVal: { fontSize: 18, fontWeight: '900' },
-    convLabel: { fontSize: 10, fontWeight: '900' },
-    progressBarBg: { height: 8, borderRadius: 4, overflow: 'hidden' },
-    progressBar: { height: '100%', borderRadius: 4 },
-    statusBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 8 },
-    statusText: { fontSize: 10, fontWeight: '900' },
+    campCard: { padding: 14, borderRadius: 14, borderWidth: 1, marginBottom: 6 },
+    campHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+    campName: { fontSize: 15, fontWeight: '800', flexShrink: 1 },
+    campMeta: { fontSize: 11.5, fontWeight: '600', marginTop: 2 },
+    convBox: { alignItems: 'flex-end', marginLeft: 8 },
+    convVal: { fontSize: 17, fontWeight: '900' },
+    convLabel: { fontSize: 9, fontWeight: '800', letterSpacing: 0.4 },
+    progressBarBg: { height: 6, borderRadius: 3, overflow: 'hidden' },
+    progressBar: { height: '100%', borderRadius: 3 },
+    statusBadge: { paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 6 },
+    statusText: { fontSize: 9.5, fontWeight: '800' },
 
-    scheduleCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, borderRadius: 20, borderWidth: 1, marginBottom: 10 },
-    scheduleInfo: { flex: 1 },
+    emptyBox: { padding: 28, alignItems: 'center' },
+
+    scheduleCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 13, borderRadius: 14, borderWidth: 1, marginBottom: 6 },
+    scheduleInfo: { flex: 1, paddingRight: 10 },
     scheduleName: { fontSize: 14, fontWeight: '800', marginBottom: 2 },
-    scheduleMeta: { fontSize: 11, fontWeight: '600' },
+    scheduleMeta: { fontSize: 11.5, fontWeight: '600' },
 
-    // Modal Styles
-    modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
-    formSheet: { borderTopLeftRadius: 32, borderTopRightRadius: 32, maxHeight: '95%' },
-    sheetHeader: { alignItems: 'center', padding: 20, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)' },
-    sheetIndicatorRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', width: '100%', marginBottom: 10 },
-    sheetIndicator: { width: 40, height: 4, borderRadius: 2 },
+    // Modal Styles matching Lead Details Navy Hero
+    modalOverlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' },
+    formSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '94%', overflow: 'hidden' },
+    sheetHeader: { alignItems: 'center', padding: 18, backgroundColor: '#0B1E3D' },
+    sheetIndicatorRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', width: '100%', marginBottom: 8 },
+    sheetIndicator: { width: 40, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.25)' },
     closeBtn: { position: 'absolute', right: 0 },
-    sheetTitle: { fontSize: 22, fontWeight: '900' },
-    sheetSub: { fontSize: 11, fontWeight: '700', marginTop: 4 },
+    sheetTitle: { fontSize: 19, fontWeight: '800', color: '#FFFFFF' },
+    sheetSub: { fontSize: 11.5, fontWeight: '600', marginTop: 3, color: '#94A3B8' },
 
-    inputLabel: { fontSize: 10, fontWeight: '900', letterSpacing: 1, marginTop: 20, marginBottom: 10 },
-    textInput: { borderRadius: 16, borderWidth: 1, padding: 16, fontSize: 15, fontWeight: '600' },
-    formGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 5 },
-    typeChip: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14, borderWidth: 1 },
-    sourceChip: { padding: 12, borderRadius: 16, borderWidth: 1, width: (SCREEN_WIDTH - 70) / 5, alignItems: 'center', gap: 4 },
-    typeChipText: { fontSize: 10, fontWeight: '800' },
-    miniInput: { flex: 1, borderRadius: 10, borderWidth: 1, padding: 8, fontSize: 12, fontWeight: '600' },
-    
-    filterContainer: { padding: 15, borderRadius: 20, borderWidth: 1 },
+    inputLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8, marginTop: 16, marginBottom: 8 },
+    textInput: { borderRadius: 12, borderWidth: 1, padding: 14, fontSize: 14.5, fontWeight: '600' },
+    formGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
+    typeChip: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, borderWidth: 1 },
+    sourceChip: { padding: 10, borderRadius: 12, borderWidth: 1, width: (SCREEN_WIDTH - 72) / 5, alignItems: 'center', gap: 4 },
+    typeChipText: { fontSize: 11, fontWeight: '800' },
+    miniInput: { flex: 1, borderRadius: 10, borderWidth: 1, padding: 10, fontSize: 12.5, fontWeight: '600' },
+
+    filterContainer: { padding: 14, borderRadius: 16, borderWidth: 1 },
     filterGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    filterPill: { flexDirection: 'row', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
-    filterPillText: { fontSize: 10, fontWeight: '700' },
-    filterPillVal: { fontSize: 10, fontWeight: '900' },
-    audiencePill: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, alignSelf: 'flex-start' },
-    
-    templateChip: { padding: 12, borderRadius: 14, borderWidth: 1, width: 160, marginRight: 10 },
-    
-    scheduleContainer: { padding: 16, borderRadius: 20, borderWidth: 1, marginTop: 20 },
-    toggle: { width: 36, height: 18, borderRadius: 10, padding: 2 },
-    toggleDot: { width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff' },
+    filterPill: { flexDirection: 'row', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(37,99,235,0.06)', borderWidth: 1, borderColor: 'rgba(148,163,184,0.25)' },
+    filterPillText: { fontSize: 11, fontWeight: '700' },
+    filterPillVal: { fontSize: 11, fontWeight: '800' },
+    audiencePill: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1, alignSelf: 'flex-start' },
+
+    templateChip: { padding: 12, borderRadius: 12, borderWidth: 1, width: 165, marginRight: 10 },
+
+    scheduleContainer: { padding: 14, borderRadius: 14, borderWidth: 1, marginTop: 16 },
+    toggle: { width: 38, height: 20, borderRadius: 10, padding: 2 },
+    toggleDot: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#fff' },
     datePickerBtn: { flex: 1, padding: 10, borderRadius: 10, borderWidth: 1, alignItems: 'center' },
 
-    submitBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, paddingVertical: 18, borderRadius: 20, marginTop: 30 },
-    submitBtnText: { color: '#fff', fontSize: 16, fontWeight: '900' },
+    submitBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 16, borderRadius: 14, marginTop: 24 },
+    submitBtnText: { color: '#fff', fontSize: 15, fontWeight: '800' },
 
-    filterModalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 30 },
-    filterListSheet: { width: '100%', maxHeight: '70%', borderRadius: 24, padding: 20 },
-    filterSheetTitle: { fontSize: 18, fontWeight: '900', marginBottom: 20 },
-    filterItem: { paddingVertical: 15, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)' }
+    filterModalOverlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+    filterListSheet: { width: '100%', maxHeight: '70%', borderRadius: 18, padding: 18 },
+    filterSheetTitle: { fontSize: 17, fontWeight: '800', marginBottom: 14 },
+    filterItem: { paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: 'rgba(148,163,184,0.18)' }
 });

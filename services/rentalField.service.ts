@@ -2,10 +2,11 @@ import { Platform } from 'react-native';
 import api from './api';
 import {
     createIdempotencyKey,
-    enqueueOfflineAction,
+    enqueueOfflineMutation,
     isNetworkOfflineError,
-} from './offlineOutbox.service';
-import type { MobileCapabilities } from './rbac';
+} from './offlineQueue.service';
+import { validateUploadAsset } from '@/utils/uploadPolicy';
+import { createDocument, deleteDocument, uploadContent } from './documents.service';
 
 export interface GeoCaptureResult {
     latitude: number;
@@ -15,7 +16,7 @@ export interface GeoCaptureResult {
 }
 
 export interface MobileFieldSummaryPayload {
-    capabilities: MobileCapabilities;
+    capabilities: Record<string, any>;
     maskContacts: boolean;
     pendingInspections: any[];
     mandatesForConsentAndHeartbeat: any[];
@@ -66,12 +67,24 @@ export async function getCurrentPositionBestEffort(): Promise<GeoCaptureResult |
 }
 
 export async function uploadRentalEvidencePhoto(
-    asset: { uri: string; fileName?: string | null; name?: string | null; mimeType?: string | null },
+    asset: {
+        uri: string;
+        fileName?: string | null;
+        name?: string | null;
+        mimeType?: string | null;
+        size?: number | null;
+        fileSize?: number | null;
+    },
     meta: { entityType?: string; entityName?: string; docCategory?: string; docType?: string } = {}
 ): Promise<string> {
+    const check = validateUploadAsset(asset, { imagesOnly: true });
+    if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+        throw new Error(check.message || 'Unsupported rental evidence image.');
+    }
+
     const formData = new FormData();
-    const filename = asset.fileName || asset.name || `rental_evidence_${Date.now()}.jpg`;
-    const mimeType = asset.mimeType || 'image/jpeg';
+    const filename = check.normalizedFileName;
+    const mimeType = check.normalizedMimeType;
 
     if (Platform.OS === 'web') {
         const resp = await fetch(asset.uri);
@@ -99,9 +112,165 @@ export async function uploadRentalEvidencePhoto(
         res.data?.url ||
         res.data?.data?.url ||
         res.data?.fileUrl ||
-        res.data?.data?.fileUrl ||
-        asset.uri;
+        res.data?.data?.fileUrl;
+    if (!url) {
+        throw new Error('Upload succeeded without a remote URL');
+    }
     return String(url);
+}
+
+export interface RentalInspectionDocumentUploadResult {
+    documentId: string;
+    state: string;
+    versionId: string | null;
+    mimeType: string;
+    fileName: string;
+    isClean: boolean;
+    isScanPending: boolean;
+    /** Private Phase 11 logical reference — never a permanent public storage URL */
+    reference: string;
+}
+
+const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
+const SCAN_PENDING_STATES = new Set([
+    'PENDING',
+    'UPLOADING',
+    'PROCESSING',
+    'CONTENT_VALIDATION',
+    'MALWARE_POLICY',
+]);
+
+export type Phase11RentalEntityType =
+    | 'RentalInspection'
+    | 'RentalHandover'
+    | 'RentalMandate';
+
+/**
+ * Unified Phase 11 secure upload flow for supported Rental entities
+ * (`RentalInspection`, `RentalHandover`, `RentalMandate`).
+ * Requires backend M16-R2.33 / M16-R2.35 entity enum + `rentals` RBAC contract.
+ * - Enforces image-only JPEG/PNG validation and 25 MB limit via `validateUploadAsset`.
+ * - Prevents duplicate Document creation on retry when `existingDocumentId` is provided.
+ * - Attempts orphaned PENDING cleanup if byte upload fails.
+ * - Never reports a document as clean (`isClean`) unless server state is strictly `ACTIVE`.
+ */
+export async function uploadRentalEntityDocument(
+    entityType: Phase11RentalEntityType,
+    asset: {
+        uri: string;
+        fileName?: string | null;
+        name?: string | null;
+        mimeType?: string | null;
+        size?: number | null;
+        fileSize?: number | null;
+    },
+    entityId: string,
+    meta: {
+        entityName?: string;
+        docCategory?: string;
+        docType?: string;
+        existingDocumentId?: string | null;
+    } = {}
+): Promise<RentalInspectionDocumentUploadResult> {
+    const cleanEntityId = String(entityId || '').trim();
+    if (!OBJECT_ID_HEX_RE.test(cleanEntityId)) {
+        throw new Error(`Valid ${entityType} ID is required for Phase 11 document upload.`);
+    }
+
+    const check = validateUploadAsset(asset, { imagesOnly: true });
+    if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+        throw new Error(check.message || 'Unsupported rental evidence image.');
+    }
+
+    let documentId = String(meta.existingDocumentId || '').trim();
+    if (!documentId) {
+        const createRes = await createDocument({
+            entityType,
+            entityId: cleanEntityId,
+            metadata: {
+                documentCategory: meta.docCategory || 'Evidence',
+                documentType: meta.docType || 'Image',
+                documentName: check.normalizedFileName,
+                name: meta.entityName || `${entityType} Evidence`,
+            },
+        });
+        if (createRes.error || !createRes.data?.document?.documentId) {
+            throw new Error(createRes.error || `Failed to initialize ${entityType} document record.`);
+        }
+        documentId = createRes.data.document.documentId;
+    }
+
+    const formData = new FormData();
+    if (Platform.OS === 'web') {
+        const resp = await fetch(asset.uri);
+        const blob = await resp.blob();
+        formData.append('file', blob, check.normalizedFileName);
+    } else {
+        const fileUri = Platform.OS === 'android' ? asset.uri : asset.uri.replace('file://', '');
+        formData.append('file', {
+            uri: fileUri,
+            name: check.normalizedFileName,
+            type: check.normalizedMimeType,
+        } as any);
+    }
+
+    const uploadRes = await uploadContent(documentId, formData);
+    if (uploadRes.error || !uploadRes.data?.document) {
+        let cleanupNote = '';
+        if (!meta.existingDocumentId) {
+            try {
+                const delRes = await deleteDocument(documentId);
+                if (delRes.error) {
+                    cleanupNote = ` (pending record ${documentId} retained for retry)`;
+                }
+            } catch {
+                cleanupNote = ` (pending record ${documentId} retained for retry)`;
+            }
+        }
+        const err: any = new Error(
+            (uploadRes.error || `${entityType} photo byte upload failed.`) + cleanupNote
+        );
+        err.documentId = documentId;
+        throw err;
+    }
+
+    const uploadedDoc = uploadRes.data.document;
+    const state = String(uploadedDoc.state || 'MALWARE_POLICY').toUpperCase();
+    return {
+        documentId: uploadedDoc.documentId || documentId,
+        state,
+        versionId: uploadRes.data.version?.versionId || uploadedDoc.currentVersion || null,
+        mimeType: check.normalizedMimeType,
+        fileName: check.normalizedFileName,
+        isClean: state === 'ACTIVE',
+        isScanPending: SCAN_PENDING_STATES.has(state),
+        reference: `document:${uploadedDoc.documentId || documentId}`,
+    };
+}
+
+export async function uploadRentalInspectionDocument(
+    asset: {
+        uri: string;
+        fileName?: string | null;
+        name?: string | null;
+        mimeType?: string | null;
+        size?: number | null;
+        fileSize?: number | null;
+    },
+    inspectionId: string,
+    meta: {
+        entityName?: string;
+        docCategory?: string;
+        docType?: string;
+        existingDocumentId?: string | null;
+    } = {}
+): Promise<RentalInspectionDocumentUploadResult> {
+    return uploadRentalEntityDocument('RentalInspection', asset, inspectionId, {
+        entityName: meta.entityName || 'Inspection Evidence',
+        docCategory: meta.docCategory || 'InspectionPhoto',
+        docType: meta.docType || 'Image',
+        existingDocumentId: meta.existingDocumentId,
+    });
 }
 
 export async function getFieldCommandSummary(): Promise<MobileFieldSummaryPayload> {
@@ -167,13 +336,15 @@ export async function completeInspection(
     const endpoint = `/rental/inspections/${inspectionId}/complete`;
 
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'COMPLETE_INSPECTION',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -198,13 +369,15 @@ export async function failInspection(
     };
     const endpoint = `/rental/inspections/${inspectionId}/fail`;
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'FAIL_INSPECTION',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -249,13 +422,15 @@ export async function updateVisitStop(
     };
     const endpoint = `/rental/visit-batches/${batchId}/visits/${visitId}`;
     try {
-        const res = await api.put(endpoint, body);
+        const res = await api.put(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'UPDATE_VISIT_STOP',
-                endpoint,
+                url: endpoint,
                 method: 'PUT',
                 payload: body,
                 entityLabel,
@@ -323,13 +498,15 @@ export async function saveMoveInHandover(
     };
     const endpoint = '/rental/handovers/move-in';
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'MOVE_IN_HANDOVER',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -362,13 +539,15 @@ export async function recordMoveOutInspection(
     };
     const endpoint = `/rental/handovers/${handoverId}/move-out`;
     try {
-        const res = await api.post(endpoint, body);
+        const res = await api.post(endpoint, body, {
+            headers: { 'X-Idempotency-Key': idempotencyKey },
+        });
         return { queuedOffline: false, data: res.data?.data };
     } catch (err: any) {
         if (isNetworkOfflineError(err)) {
-            const outboxItem = await enqueueOfflineAction({
+            const outboxItem = await enqueueOfflineMutation({
                 actionType: 'MOVE_OUT_HANDOVER',
-                endpoint,
+                url: endpoint,
                 method: 'POST',
                 payload: body,
                 entityLabel,
@@ -382,11 +561,304 @@ export async function recordMoveOutInspection(
 
 // ─── Incentives Wallet ─────────────────────────────────────────────────────
 export async function getMyIncentives(params: Record<string, any> = {}) {
+    const query: Record<string, any> = { ...params };
+    if (query.scope === 'team') {
+        delete query.employeeId;
+        delete query.scope;
+    } else if (!query.employeeId) {
+        query.employeeId = 'me';
+    }
     const res = await api.get('/rental/incentives', {
-        params: { employeeId: 'me', ...params },
+        params: query,
     });
     return {
         items: res.data?.data || [],
         summary: res.data?.employeeSummary || [],
     };
+}
+
+// ─── Field Collections, KYC & Maintenance ──────────────────────────────────
+export async function getRentObligations(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/obligations', { params });
+    return res.data?.data || [];
+}
+
+export async function recordManualRentalPayment(payload: {
+    tenancyId: string;
+    obligationId?: string;
+    expectedAmount?: number;
+    amount?: number;
+    purpose?: string;
+    paymentMode?: string;
+    receiptReference: string;
+    evidenceRef: string;
+    idempotencyKey?: string;
+    remarks?: string;
+}) {
+    const res = await api.post('/rental/payments/manual', {
+        ...payload,
+        expectedAmount: payload.expectedAmount ?? payload.amount ?? 0,
+    });
+    return res.data;
+}
+
+export async function getKycCases(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/kyc', { params });
+    return res.data?.data || [];
+}
+
+type KycDocUploadOpts = {
+    partyRole?: 'Tenant' | 'Owner' | 'Co-Applicant' | 'Guarantor';
+    partyName?: string;
+    docCategory?: 'Identity' | 'Address' | 'IncomeProof' | 'OwnershipTitle' | 'AuthorityNOC' | 'GuaranteeDeed' | 'Other';
+    title?: string;
+    uploadRemarks?: string;
+};
+
+export async function uploadRentalKycDocument(
+    kycId: string,
+    fileUri: string,
+    fileName: string,
+    mimeType = 'image/jpeg',
+    opts: KycDocUploadOpts | string = {}
+) {
+    const normalized: KycDocUploadOpts = typeof opts === 'string' ? { docCategory: opts as KycDocUploadOpts['docCategory'] } : opts;
+    const formData = new FormData();
+    formData.append('partyRole', normalized.partyRole || 'Tenant');
+    formData.append('docCategory', normalized.docCategory || 'Identity');
+    formData.append('title', normalized.title || fileName || 'KYC Document');
+    if (normalized.partyName) formData.append('partyName', normalized.partyName);
+    if (normalized.uploadRemarks) formData.append('uploadRemarks', normalized.uploadRemarks);
+    if (Platform.OS === 'web' && typeof fetch === 'function') {
+        try {
+            const resp = await fetch(fileUri);
+            const blob = await resp.blob();
+            const f = typeof File !== 'undefined' ? new File([blob], fileName, { type: mimeType || blob.type }) : blob;
+            formData.append('file', f as any);
+        } catch {
+            formData.append('file', { uri: fileUri, name: fileName, type: mimeType } as any);
+        }
+    } else {
+        formData.append('file', { uri: fileUri, name: fileName, type: mimeType } as any);
+    }
+    const res = await api.post(`/rental/kyc/${encodeURIComponent(kycId)}/documents`, formData, { timeout: 60000 });
+    return res.data;
+}
+
+export async function getMaintenanceRequests(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/maintenance', { params });
+    return res.data?.data || [];
+}
+
+export async function createMaintenanceRequest(payload: Record<string, any>) {
+    const res = await api.post('/rental/maintenance', payload);
+    return res.data;
+}
+
+export async function authorizeMaintenanceWork(id: string, payload: Record<string, any> = {}) {
+    const res = await api.post(`/rental/maintenance/${encodeURIComponent(id)}/authorize`, payload);
+    return res.data;
+}
+
+export async function completeMaintenanceWork(id: string, payload: Record<string, any> = {}) {
+    const res = await api.post(`/rental/maintenance/${encodeURIComponent(id)}/complete`, payload);
+    return res.data;
+}
+
+// ─── Rental Parity: Search, Matching, Tenancies, Settlements, Agreements & Police ──
+export async function searchRentalProperties(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/search', { params });
+    return res.data?.data || [];
+}
+
+export async function getRentalTenantLeads(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/tenant-leads', { params });
+    return res.data?.data || [];
+}
+
+export async function matchPropertiesForTenantLead(leadId: string) {
+    const res = await api.get(`/rental/match/lead/${encodeURIComponent(leadId)}`);
+    return res.data?.data || { lead: null, matches: [], shortlistedPropertyIds: [] };
+}
+
+export async function compareRentalProperties(ids: string[]) {
+    const res = await api.get('/rental/compare', { params: { ids: ids.join(',') } });
+    return res.data?.data || [];
+}
+
+export async function shortlistRentalProperty(leadId: string, propertyId: string, notes = '') {
+    const res = await api.post(`/rental/shortlist/${encodeURIComponent(leadId)}`, { propertyId, notes });
+    return res.data?.data;
+}
+
+export async function removeShortlistedRentalProperty(leadId: string, propertyId: string) {
+    const res = await api.delete(`/rental/shortlist/${encodeURIComponent(leadId)}/${encodeURIComponent(propertyId)}`);
+    return res.data?.data;
+}
+
+export async function getAvailableRentalRms() {
+    const res = await api.get('/rental/visit-batches/rms');
+    return res.data?.data || [];
+}
+
+export async function createRentalVisitBatch(payload: {
+    tenantLeadId: string;
+    rmId?: string;
+    scheduledDate: string;
+    timeSlot?: string;
+    propertyIds: string[];
+    optimizeRoute?: boolean;
+}) {
+    const res = await api.post('/rental/visit-batches', payload);
+    return res.data?.data || res.data;
+}
+
+export async function createRentalTenancyBooking(payload: Record<string, any>) {
+    const res = await api.post('/rental/tenancies', payload);
+    return res.data?.data || res.data;
+}
+
+export async function activateRentalTenancy(tenancyId: string) {
+    const res = await api.post(`/rental/tenancies/${encodeURIComponent(tenancyId)}/activate`, {});
+    return res.data?.data || res.data;
+}
+
+export async function terminateRentalTenancy(tenancyId: string, payload: Record<string, any> = {}) {
+    const res = await api.post(`/rental/tenancies/${encodeURIComponent(tenancyId)}/terminate`, payload);
+    return res.data?.data || res.data;
+}
+
+export async function getRentalTenancyLedger(tenancyId: string) {
+    const res = await api.get(`/rental/tenancies/${encodeURIComponent(tenancyId)}/ledger`);
+    return res.data?.data || null;
+}
+
+export async function generateRentObligations(horizonMonths = 1) {
+    const res = await api.post('/rental/obligations/generate', { horizonMonths });
+    return res.data?.data || res.data;
+}
+
+export async function getRentalSettlements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/settlements', { params });
+    return res.data?.data || [];
+}
+
+export async function getRentalSettlementEligibility(tenancyId: string) {
+    const res = await api.get(`/rental/settlements/eligibility/${encodeURIComponent(tenancyId)}`);
+    return res.data?.data || null;
+}
+
+export async function createRentalSettlement(payload: Record<string, any>) {
+    const res = await api.post('/rental/settlements', payload);
+    return res.data?.data || res.data;
+}
+
+export async function approveRentalSettlement(settlementId: string, checkerRemarks = 'Approved via Mobile CRM') {
+    const res = await api.post(`/rental/settlements/${encodeURIComponent(settlementId)}/approve`, { checkerRemarks });
+    return res.data?.data || res.data;
+}
+
+export async function rejectRentalSettlement(settlementId: string, reason: string) {
+    const res = await api.post(`/rental/settlements/${encodeURIComponent(settlementId)}/reject`, { reason });
+    return res.data?.data || res.data;
+}
+
+export async function disburseRentalSettlement(settlementId: string, bankTransferRef: string) {
+    const res = await api.post(`/rental/settlements/${encodeURIComponent(settlementId)}/disburse`, { bankTransferRef });
+    return res.data?.data || res.data;
+}
+
+export async function settleMaintenanceVendorPayable(payload: {
+    tenancyId: string;
+    amount: number;
+    vendorName?: string;
+    bankTransferRef: string;
+}) {
+    const res = await api.post('/rental/settlements/vendor-payable', payload);
+    return res.data?.data || res.data;
+}
+
+export async function getRentalOwnerStatements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/statements', { params });
+    return res.data?.data || [];
+}
+
+export async function generateRentalOwnerStatement(tenancyId: string, periodKey: string) {
+    const res = await api.post('/rental/statements/generate', { tenancyId, periodKey });
+    return res.data?.data || res.data;
+}
+
+export async function approveRentalOwnerStatement(statementId: string) {
+    const res = await api.post(`/rental/statements/${encodeURIComponent(statementId)}/approve`, {
+        remarks: 'Verified against RentalLedger',
+    });
+    return res.data?.data || res.data;
+}
+
+export async function getRentalAgreements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/agreements', { params });
+    return res.data?.data || [];
+}
+
+export async function createRentalAgreement(payload: Record<string, any>) {
+    const res = await api.post('/rental/agreements', payload);
+    return res.data?.data || res.data;
+}
+
+export async function transitionRentalAgreement(
+    agreementId: string,
+    action: 'approve' | 'send-for-signature' | 'sign' | 'execute' | 'registration' | 'revise',
+    payload: Record<string, any> = {}
+) {
+    const res = await api.post(`/rental/agreements/${encodeURIComponent(agreementId)}/${action}`, payload);
+    return res.data?.data || res.data;
+}
+
+export async function reviewRentalKycCaseDecision(
+    kycId: string,
+    decision: 'Verified' | 'Rejected',
+    reviewerRemarks: string
+) {
+    const res = await api.post(`/rental/kyc/${encodeURIComponent(kycId)}/decision`, { decision, reviewerRemarks });
+    return res.data?.data || res.data;
+}
+
+export async function getRentalPoliceVerifications(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/police-verifications', { params });
+    return res.data?.data || [];
+}
+
+export async function createRentalPoliceVerification(payload: {
+    tenancyId: string;
+    district?: string;
+    policeStationName: string;
+    submissionChannel?: string;
+}) {
+    const res = await api.post('/rental/police-verifications', payload);
+    return res.data?.data || res.data;
+}
+
+export async function submitRentalPoliceVerification(id: string, payload: {
+    haryanaPoliceRefNo: string;
+    acknowledgementRef?: string;
+}) {
+    const res = await api.post(`/rental/police-verifications/${encodeURIComponent(id)}/submit`, {
+        ...payload,
+        submittedDate: new Date().toISOString(),
+    });
+    return res.data?.data || res.data;
+}
+
+export async function decideRentalPoliceVerification(
+    id: string,
+    decision: 'Verified' | 'Rejected' | 'Not Required',
+    notes: string
+) {
+    const res = await api.post(`/rental/police-verifications/${encodeURIComponent(id)}/decision`, {
+        decision,
+        rejectionReason: decision === 'Rejected' ? notes : undefined,
+        exemptionReason: decision === 'Not Required' ? notes : undefined,
+        followUpNotes: notes,
+    });
+    return res.data?.data || res.data;
 }

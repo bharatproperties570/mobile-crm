@@ -14,7 +14,7 @@ import {
     getTenancies,
     recordMoveOutInspection,
     saveMoveInHandover,
-    uploadRentalEvidencePhoto,
+    uploadRentalEntityDocument,
 } from '@/services/rentalField.service';
 
 const CONDITIONS = ['Excellent', 'Good', 'Fair', 'Needs Repair', 'Damaged', 'Missing'] as const;
@@ -43,12 +43,12 @@ export default function RentalHandoverScreen() {
             cleanlinessCondition: 'Good',
         }))
     );
-    const [elecReading, setElecReading] = useState('0');
-    const [waterReading, setWaterReading] = useState('0');
-    const [mainKeys, setMainKeys] = useState('2');
-    const [roomKeys, setRoomKeys] = useState('2');
-    const [accessCards, setAccessCards] = useState('1');
-    const [furnitureNotes, setFurnitureNotes] = useState('AC Split x2, Geyser x2, Ceiling Fan x4');
+    const [elecReading, setElecReading] = useState('');
+    const [waterReading, setWaterReading] = useState('');
+    const [mainKeys, setMainKeys] = useState('');
+    const [roomKeys, setRoomKeys] = useState('');
+    const [accessCards, setAccessCards] = useState('');
+    const [furnitureNotes, setFurnitureNotes] = useState('');
     const [photos, setPhotos] = useState<Array<{ roomOrCategory: string; url: string; caption?: string }>>([]);
 
     const loadData = useCallback(async () => {
@@ -88,6 +88,58 @@ export default function RentalHandoverScreen() {
 
     const activeHandover = handovers.find((h) => h._id === selectedHandoverId) ||
         handovers.find((h) => String(h.tenancyId?._id || h.tenancyId) === selectedTenancyId);
+
+    // Hydrate checklist, utility meters, keys & furniture from saved handover baseline (never hardcode synthetic readings/conditions)
+    useEffect(() => {
+        if (!activeHandover) {
+            setElecReading('');
+            setWaterReading('');
+            setMainKeys('');
+            setRoomKeys('');
+            setAccessCards('');
+            setFurnitureNotes('');
+            return;
+        }
+        const sourcePhase = phase === 'moveOut' && activeHandover.moveOut?.recordedAt
+            ? activeHandover.moveOut
+            : activeHandover.moveIn;
+        if (Array.isArray(sourcePhase?.roomChecklist) && sourcePhase.roomChecklist.length > 0) {
+            setRooms(sourcePhase.roomChecklist.map((r: any) => ({
+                roomName: r.roomName,
+                wallsCondition: r.wallsCondition || 'Good',
+                flooringCondition: r.flooringCondition || 'Good',
+                electricalCondition: r.electricalCondition || 'Good',
+                plumbingCondition: r.plumbingCondition || 'Good',
+                fixturesCondition: r.fixturesCondition || 'Good',
+                cleanlinessCondition: r.cleanlinessCondition || 'Good',
+            })));
+        } else {
+            setRooms(DEFAULT_ROOMS.map((roomName) => ({
+                roomName,
+                wallsCondition: 'Good',
+                flooringCondition: 'Good',
+                electricalCondition: 'Good',
+                plumbingCondition: 'Good',
+                fixturesCondition: 'Good',
+                cleanlinessCondition: 'Good',
+            })));
+        }
+        const meters = sourcePhase?.meterReadings || activeHandover.moveIn?.meterReadings;
+        setElecReading(meters?.electricityReadingKwh !== undefined && meters?.electricityReadingKwh !== null ? String(meters.electricityReadingKwh) : '');
+        setWaterReading(meters?.waterReadingKl !== undefined && meters?.waterReadingKl !== null ? String(meters.waterReadingKl) : '');
+
+        const keys = phase === 'moveOut'
+            ? (activeHandover.moveOut?.keysReturned || activeHandover.moveIn?.keysAndAccess)
+            : activeHandover.moveIn?.keysAndAccess;
+        setMainKeys(keys?.mainDoorKeysCount !== undefined && keys?.mainDoorKeysCount !== null ? String(keys.mainDoorKeysCount) : '');
+        setRoomKeys(keys?.roomKeysCount !== undefined && keys?.roomKeysCount !== null ? String(keys.roomKeysCount) : '');
+        setAccessCards(keys?.accessCardsCount !== undefined && keys?.accessCardsCount !== null ? String(keys.accessCardsCount) : '');
+
+        const furnList = Array.isArray(sourcePhase?.furnitureApplianceInventory)
+            ? sourcePhase.furnitureApplianceInventory
+            : (Array.isArray(activeHandover.moveIn?.furnitureApplianceInventory) ? activeHandover.moveIn.furnitureApplianceInventory : []);
+        setFurnitureNotes(furnList.map((f: any) => f.itemName).filter(Boolean).join(', '));
+    }, [activeHandover?._id, phase]);
 
     const cycleRoomCondition = (idx: number) => {
         setRooms((prev) =>
@@ -129,24 +181,48 @@ export default function RentalHandoverScreen() {
 
             if (result.canceled || !result.assets?.[0]) return;
             const asset = result.assets[0];
-            let finalUrl = asset.uri;
+            let finalUrl = '';
             try {
-                finalUrl = await uploadRentalEvidencePhoto(asset, {
-                    entityType: 'RentalHandover',
-                    entityName: activeHandover?.handoverNumber || 'MoveInOut',
-                    docCategory: 'HandoverEvidence',
-                });
-            } catch {
-                // Offline fallback retains local URI until synced
+                if (activeHandover?._id) {
+                    const uploaded = await uploadRentalEntityDocument(
+                        'RentalHandover',
+                        asset,
+                        activeHandover._id,
+                        {
+                            entityName: activeHandover?.handoverNumber || 'MoveInOut',
+                            docCategory: 'HandoverEvidence',
+                        }
+                    );
+                    finalUrl = uploaded.reference;
+                    setPhotos((prev) => [
+                        ...prev,
+                        { roomOrCategory: phase === 'moveIn' ? 'Move-In Baseline' : 'Move-Out Condition', url: finalUrl, previewUri: asset.uri },
+                    ]);
+                    if (uploaded.isScanPending) {
+                        Alert.alert(
+                            'Security Scan Pending',
+                            'Handover photo uploaded and queued for malware scanning.'
+                        );
+                    }
+                } else {
+                    Alert.alert('Save Handover First', 'Please save the initial Move-In baseline before uploading photos so we can attach them to the handover record.');
+                    return;
+                }
+            } catch (uploadErr: any) {
+                Alert.alert('Upload Failed', uploadErr?.message || 'Photo could not be uploaded right now. Please retry when online.');
+                return;
             }
-            setPhotos((prev) => [
-                ...prev,
-                { roomOrCategory: phase === 'moveIn' ? 'Move-In Baseline' : 'Move-Out Condition', url: finalUrl },
-            ]);
         } catch (err: any) {
             Alert.alert('Photo Error', err?.message || 'Unable to capture photo');
         }
     };
+
+    const baselineFurnitureByName = new Map<string, string>(
+        (Array.isArray(activeHandover?.moveIn?.furnitureApplianceInventory)
+            ? activeHandover.moveIn.furnitureApplianceInventory
+            : []
+        ).map((f: any) => [String(f.itemName || '').trim().toLowerCase(), f.condition || 'Good'])
+    );
 
     const parsedFurniture = furnitureNotes
         .split(',')
@@ -156,7 +232,7 @@ export default function RentalHandoverScreen() {
             itemName,
             category: 'Appliance',
             quantity: 1,
-            condition: phase === 'moveOut' ? 'Fair' : 'Good',
+            condition: baselineFurnitureByName.get(itemName.toLowerCase()) || 'Good',
         }));
 
     const handleSubmit = async () => {
@@ -182,7 +258,7 @@ export default function RentalHandoverScreen() {
                             roomKeysCount: Number(roomKeys) || 0,
                             accessCardsCount: Number(accessCards) || 0,
                         },
-                        evidencePhotos: photos,
+                        evidencePhotos: photos.map(({ previewUri, ...rest }: any) => rest),
                     },
                     `Move-In Handover (${tid.slice(-6)})`
                 );
@@ -221,7 +297,7 @@ export default function RentalHandoverScreen() {
                             roomKeysCount: Number(roomKeys) || 0,
                             accessCardsCount: Number(accessCards) || 0,
                         },
-                        evidencePhotos: photos,
+                        evidencePhotos: photos.map(({ previewUri, ...rest }: any) => rest),
                     },
                     `Move-Out (${activeHandover.handoverNumber || activeHandover._id.slice(-6)})`
                 );
@@ -274,7 +350,7 @@ export default function RentalHandoverScreen() {
                                 key={p}
                                 style={[
                                     styles.phaseBtn,
-                                    phase === p && { backgroundColor: p === 'moveIn' ? '#D97706' : '#0F766E' },
+                                    phase === p && { backgroundColor: p === 'moveIn' ? '#D97706' : '#2563EB' },
                                 ]}
                                 onPress={() => setPhase(p)}
                             >
@@ -330,8 +406,8 @@ export default function RentalHandoverScreen() {
                                         onPress={() => cycleRoomCondition(idx)}
                                     >
                                         <Text style={{ fontSize: 14, fontWeight: '700', color: theme.text }}>{room.roomName}</Text>
-                                        <View style={[styles.condPill, { backgroundColor: '#0F766E18' }]}>
-                                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F766E' }}>{room.wallsCondition}</Text>
+                                        <View style={[styles.condPill, { backgroundColor: '#2563EB18' }]}>
+                                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#2563EB' }}>{room.wallsCondition}</Text>
                                         </View>
                                     </TouchableOpacity>
                                 ))}
@@ -403,11 +479,11 @@ export default function RentalHandoverScreen() {
                                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
                                     {Platform.OS !== 'web' ? (
                                         <TouchableOpacity
-                                            style={[styles.photoBtn, { backgroundColor: '#0F766E18', flex: 1 }]}
+                                            style={[styles.photoBtn, { backgroundColor: '#2563EB18', flex: 1 }]}
                                             onPress={() => pickEvidencePhoto(true)}
                                         >
-                                            <Ionicons name="camera-outline" size={18} color="#0F766E" />
-                                            <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Camera</Text>
+                                            <Ionicons name="camera-outline" size={18} color="#2563EB" />
+                                            <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Camera</Text>
                                         </TouchableOpacity>
                                     ) : null}
                                     <TouchableOpacity
@@ -420,15 +496,15 @@ export default function RentalHandoverScreen() {
                                 </View>
                                 {photos.length > 0 ? (
                                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
-                                        {photos.map((p, idx) => (
-                                            <Image key={idx} source={{ uri: p.url }} style={styles.thumb} />
+                                        {photos.map((p: any, idx) => (
+                                            <Image key={idx} source={{ uri: p.previewUri || p.url }} style={styles.thumb} />
                                         ))}
                                     </ScrollView>
                                 ) : null}
                             </View>
 
                             <TouchableOpacity
-                                style={[styles.submitBtn, { backgroundColor: phase === 'moveIn' ? '#D97706' : '#0F766E' }]}
+                                style={[styles.submitBtn, { backgroundColor: phase === 'moveIn' ? '#D97706' : '#2563EB' }]}
                                 onPress={handleSubmit}
                                 disabled={submitting}
                             >
@@ -450,10 +526,10 @@ export default function RentalHandoverScreen() {
                                         <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Tenant Acknowledge</Text>
                                     </TouchableOpacity>
                                     <TouchableOpacity
-                                        style={[styles.ackBtn, { borderColor: '#0F766E' }]}
+                                        style={[styles.ackBtn, { borderColor: '#2563EB' }]}
                                         onPress={() => handleAcknowledge('Owner')}
                                     >
-                                        <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Owner Acknowledge</Text>
+                                        <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Owner Acknowledge</Text>
                                     </TouchableOpacity>
                                 </View>
                             ) : null}

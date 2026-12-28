@@ -12,8 +12,8 @@ export const marketingService = {
     try {
       const { data } = await api.get("/marketing/stats");
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch stats", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch stats", error?.message || error);
       return { success: false, totalCaptured: 0, hotLeads: 0, totalPipelineValue: "₹0" };
     }
   },
@@ -25,8 +25,8 @@ export const marketingService = {
     try {
       const { data } = await api.get("/sms-gateway/status");
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch SMS status", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: SMS status unavailable, using fallback", error?.message || error);
       return { success: false, status: "DISCONNECTED", balance: "0" };
     }
   },
@@ -34,40 +34,56 @@ export const marketingService = {
   /**
    * Fetch Omnichannel Campaign Reports (Professional feature)
    */
-  getCampaignReports: async () => {
+  getCampaignReports: async (params: Record<string, any> = {}, options?: { signal?: AbortSignal }) => {
     try {
-      const { data } = await api.get("/marketing/campaign-runs");
+      const { data } = await api.get("/marketing/campaign-runs", { params, signal: options?.signal });
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch campaign reports", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch campaign reports", error?.message || error);
       return { success: false, data: [] };
     }
   },
 
   /**
-   * Fetch Automated Marketing Engine Status
+   * Fetch Campaigns Registry (with server search & pagination)
+   */
+  getCampaigns: async (params: Record<string, any> = {}, options?: { signal?: AbortSignal }) => {
+    const { data } = await api.get("/marketing/campaigns", { params, signal: options?.signal });
+    return data;
+  },
+
+  /**
+   * Fetch Automated Marketing Engine Configuration / Autopilot Status
    */
   getAutoPilotStatus: async () => {
     try {
-      const { data } = await api.get("/marketing/autopilot-status");
+      const { data } = await api.get("/marketing/autopilot-config");
       return data;
-    } catch (error) {
-      return { success: true, isActive: true, syncLabel: "Neural Sync: Connected" };
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch autopilot config", error?.message || error);
+      return { success: false, isActive: false, error: error?.response?.data?.error || error?.message || "Failed to fetch autopilot status" };
     }
   },
 
   /**
    * Trigger AI Visual Generation (Designer Studio)
    */
-  generateDesignerMedia: async (params: { format: string; location: string }) => {
+  generateDesignerMedia: async (params: {
+    dealId?: string;
+    format?: string;
+    location?: string;
+    type?: "image" | "video";
+    entityType?: "Deal" | "Project" | "Inventory";
+    customPrompt?: string;
+  }) => {
     try {
-      const { data } = await api.post("/marketing/designer-gen", params);
+      const { data } = await api.post("/marketing/generate-visual", params);
       return data;
-    } catch (error) {
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to generate visual media", error?.message || error);
       return {
-        success: true,
-        previewUrl: "https://bharatproperties.co/assets/ai_preview_reel.jpg",
-        type: params.format.includes("Reel") ? "video" : "image"
+        success: false,
+        error: error?.response?.data?.message || error?.response?.data?.error || "Visual generation unavailable",
       };
     }
   },
@@ -79,7 +95,7 @@ export const marketingService = {
       const { data } = await api.post("/marketing/send-campaign", payload);
       return data;
     } catch (error: any) {
-      console.error("[MARKETING SERVICE]: Failed to send campaign", error);
+      console.warn("[MARKETING SERVICE]: Failed to send campaign", error?.message || error);
       return { success: false, error: error.response?.data?.error || "Dispatch failed" };
     }
   },
@@ -91,9 +107,9 @@ export const marketingService = {
     try {
       const { data } = await api.get("/marketing/scheduled");
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch scheduled campaigns", error);
-      return { success: true, delayed: [], repeatable: [] };
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch scheduled campaigns", error?.message || error);
+      return { success: false, delayed: [], repeatable: [], error: error?.response?.data?.error || "Failed to fetch scheduled campaigns" };
     }
   },
 
@@ -111,8 +127,8 @@ export const marketingService = {
       
       const { data } = await api.get(endpoint);
       return data;
-    } catch (error) {
-      console.error(`[MARKETING SERVICE]: Failed to fetch ${channel} templates`, error);
+    } catch (error: any) {
+      console.warn(`[MARKETING SERVICE]: Failed to fetch ${channel} templates`, error?.message || error);
       return { success: false, templates: [] };
     }
   },
@@ -124,9 +140,9 @@ export const marketingService = {
     try {
       const { data } = await api.post("/marketing/audience-count", params);
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to fetch audience count", error);
-      return { success: true, count: 0 };
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to fetch audience count", error?.message || error);
+      return { success: false, count: 0, error: error?.response?.data?.error || "Audience count failed" };
     }
   },
 
@@ -142,9 +158,74 @@ export const marketingService = {
         }
       });
       return data;
-    } catch (error) {
-      console.error("[MARKETING SERVICE]: Failed to import audience", error);
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Failed to import audience", error?.message || error);
       return { success: false, error: "File parsing failed" };
+    }
+  },
+
+  /**
+   * Fetch Live Active WhatsApp / Omnichannel Broadcasts
+   */
+  getLiveBroadcasts: async (params: { dealId?: string; projectId?: string; limit?: number } = {}) => {
+    try {
+      const { data } = await api.get("/marketing/broadcast/live", { params });
+      return data;
+    } catch {
+      return { success: false, data: [] };
+    }
+  },
+
+  /**
+   * Refresh & Sanitize Deal Broadcast Metadata
+   */
+  sanitizeDealBroadcast: async (dealId: string) => {
+    const { data } = await api.post(`/deals/${encodeURIComponent(dealId)}/sanitize`);
+    return data;
+  },
+
+  /**
+   * Launch BNA / Omnichannel Deal or Project Broadcast
+   */
+  launchBnaBroadcast: async (payload: Record<string, any>) => {
+    const { data } = await api.post("/marketing/broadcast/bna", payload);
+    return data;
+  },
+
+  /**
+   * Pause / Resume / Cancel / Retry-Failed on live broadcast
+   */
+  controlBroadcast: async (campaignId: string, action: "pause" | "resume" | "cancel" | "retry-failed") => {
+    const { data } = await api.post(`/marketing/broadcast/${encodeURIComponent(campaignId)}/${action}`);
+    return data;
+  },
+
+  /**
+   * Fetch single campaign run metrics
+   */
+  getCampaignRunMetrics: async (runId: string) => {
+    const { data } = await api.get(`/marketing/campaign-runs/${encodeURIComponent(runId)}/metrics`);
+    return data;
+  },
+
+  /**
+   * Cancel a scheduled orchestration
+   */
+  cancelScheduledCampaign: async (id: string) => {
+    const { data } = await api.delete(`/marketing/scheduled/${encodeURIComponent(id)}`);
+    return data;
+  },
+
+  /**
+   * Fetch Omnichannel Telemetry (Email, RCS, SMS credits, Groups)
+   */
+  getOmnichannelTelemetry: async () => {
+    try {
+      const { data } = await api.get("/marketing/omnichannel/telemetry");
+      return data;
+    } catch (error: any) {
+      console.warn("[MARKETING SERVICE]: Omnichannel telemetry unavailable", error?.message || error);
+      return { success: false, telemetry: null };
     }
   }
 };

@@ -80,11 +80,35 @@ export interface Deal {
     category?: string;
     propertyType?: string;
     score?: number;
+    closingDetails?: {
+        isClosed?: boolean;
+        closingDate?: string;
+        lostAt?: string;
+        lostDate?: string;
+        lossReasons?: string[];
+        lostReason?: string;
+        competitorName?: string;
+        lostPrice?: number;
+        remarks?: string;
+        revivedAt?: string;
+        revivalCount?: number;
+        revivalReason?: string;
+    };
 }
 
-export const getDeals = async (params?: Record<string, string>) => {
-    const res = await api.get("/deals", { params });
+export const getDeals = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/deals", { params, signal: options?.signal });
     return res.data;
+};
+
+export const getDealBlocks = async (projects: string[] | string): Promise<string[]> => {
+    const list = Array.isArray(projects) ? projects : [projects];
+    const clean = list.map((p) => String(p || "").trim()).filter(Boolean);
+    if (clean.length === 0) return [];
+    const res = await api.get("/deals/blocks", { params: { project: clean.join(",") } });
+    const raw = res.data?.blocks || res.data?.data || [];
+    if (!Array.isArray(raw)) return [];
+    return raw.map((b: any) => String(typeof b === "object" ? b.name || b.lookup_value || b._id : b)).filter(Boolean);
 };
 
 export const getDealById = async (id: string) => {
@@ -102,8 +126,22 @@ export const updateDeal = async (id: string, data: Partial<Deal>) => {
     return res.data;
 };
 
-export const getMatchingDeals = async (leadId: string) => {
-    const res = await api.get("/deals/match", { params: { leadId } });
+export interface DealMatchTuneParams {
+    budgetFlexibility?: number;
+    sizeFlexibility?: number;
+    showOtherCities?: boolean;
+    weights?: Record<string, number>;
+}
+
+export const getMatchingDeals = async (leadId: string, tune?: DealMatchTuneParams) => {
+    const params: Record<string, any> = { leadId };
+    if (tune) {
+        if (tune.budgetFlexibility !== undefined) params.budgetFlexibility = tune.budgetFlexibility;
+        if (tune.sizeFlexibility !== undefined) params.sizeFlexibility = tune.sizeFlexibility;
+        if (tune.showOtherCities !== undefined) params.showOtherCities = String(tune.showOtherCities);
+        if (tune.weights) params.weights = JSON.stringify(tune.weights);
+    }
+    const res = await api.get("/deals/match", { params });
     return res.data;
 };
 
@@ -119,6 +157,65 @@ export const sanitizeDeal = async (id: string) => {
 
 export const getDealAnalytics = async (id: string) => {
     const res = await api.get(`/marketing/broadcast/analytics/${id}`);
+    return res.data;
+};
+
+export const closeDeal = async (id: string, payload: {
+    closingDate?: string;
+    checklist?: {
+        noc?: boolean;
+        originalDocuments?: boolean;
+        keysHandedOver?: boolean;
+        finalPaymentReceived?: boolean;
+    };
+    remarks?: string;
+    newOwnerId?: string;
+}) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/close`, payload);
+    return res.data;
+};
+
+export const verifyDeal = async (id: string) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/verify`);
+    return res.data;
+};
+
+export const addDealOffer = async (id: string, payload: Record<string, any>) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/offers`, payload);
+    return res.data;
+};
+
+export const getPriceSuggestion = async (inventoryId: string) => {
+    const res = await api.get("/pricing/suggest", { params: { inventoryId } });
+    return res.data;
+};
+
+export const getCollectorRates = async (params: Record<string, any> = {}) => {
+    const res = await api.get("/collector-rates", { params });
+    return res.data;
+};
+
+export const syncDealRentalMandate = async (dealId: string) => {
+    const res = await api.post(`/rental/deals/${encodeURIComponent(dealId)}/sync-mandate`);
+    return res.data;
+};
+
+export interface MarkDealLostPayload {
+    lossReasons?: string[];
+    lostReason?: string;
+    competitorName?: string;
+    lostPrice?: number;
+    lostDate?: string;
+    remarks?: string;
+}
+
+export const markDealAsLost = async (id: string, payload: MarkDealLostPayload) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/mark-lost`, payload);
+    return res.data;
+};
+
+export const reviveDeal = async (id: string, payload: { targetStage?: string; reason?: string } = {}) => {
+    const res = await api.post(`/deals/${encodeURIComponent(id)}/revive`, payload);
     return res.data;
 };
 

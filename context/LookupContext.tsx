@@ -1,7 +1,63 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { InteractionManager } from 'react-native';
 import api from "@/services/api";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
+import {
+    PILOT_LOOKUP_CACHE_SPECS,
+    PilotCacheSessionInput,
+    markPilotCacheLogoutOrSwitch,
+    readPilotCacheJson,
+    writePilotCacheJson,
+} from "@/services/encryptedCacheAdapter";
+
+const CORE_LOOKUP_TYPES = [
+    'UnitType', 'Category', 'SubCategory', 'PropertyType', 'BuiltupType', 'Facing', 'RoadWidth',
+    'Direction', 'Relation', 'CompanyType', 'Industry', 'Size',
+    'Status', 'State', 'City', 'Tehsil', 'Country',
+    'CountryCode', 'Country-Code', 'ZoneName',
+    'Source', 'Stage', 'Title', 'Requirement', 'SubRequirement', 'SubType', 'Sub Type',
+    'Budget', 'Campaign', 'SubSource', 'Sub-Source', 'Intent',
+    'TransactionType', 'FundingType', 'FurnishingStatus', 'FurnishType', 'Timeline',
+    'PossessionStatus', 'BookingStatus', 'RentalStatus',
+    'DocumentCategory', 'Document-Category', 'DocumentType', 'Document-Type', 'LeadStage', 'Lead Status',
+    'ProfessionalCategory', 'ProfessionalSubCategory', 'ProfessionalDesignation', 'Designation',
+    'ProfessionCategory', 'ProfessionSubCategory', 'Professional',
+    'EducationLevel', 'Education-Level', 'Degree', 'IncomeSource', 'Income-Source', 'LoanType', 'Loan Type', 'Bank',
+    'Ownership', 'ParkingType', 'WaterSource', 'FrontOnRoad', 'TenantPreference',
+    'SoilType', 'WaterLevel', 'Orientation', 'WaterPumpType', 'CurrentCrop', 'FloorLevel', 'NumberOfOwner',
+    'PropertyOwnerFeedback', 'RelationshipType', 'ProjectStatus', 'MarketingSequence', 'Tag'
+].join(',');
+
+const DEFERRED_GEO_LOOKUP_TYPES = ['Location', 'Area', 'PostOffice', 'Pincode'].join(',');
+const GEO_LOOKUP_TYPE_SET = new Set(['location', 'area', 'postoffice', 'pincode']);
+
+function normalizeLookupPayload(responseData: any): any[] {
+    const normalizeLookup = (l: any) => ({
+        ...l,
+        lookup_type: l.type || l.lookup_type,
+        lookup_value: l.label || l.value || l.lookup_value
+    });
+
+    if (Array.isArray(responseData)) {
+        return responseData.map(normalizeLookup);
+    }
+    if (responseData?.data && Array.isArray(responseData.data)) {
+        return responseData.data.map(normalizeLookup);
+    }
+    if (responseData?.records && Array.isArray(responseData.records)) {
+        return responseData.records.map(normalizeLookup);
+    }
+    if (responseData?.success && responseData?.data && typeof responseData.data === 'object' && !Array.isArray(responseData.data)) {
+        const flattened: any[] = [];
+        Object.values(responseData.data).forEach((arr: any) => {
+            if (Array.isArray(arr)) {
+                flattened.push(...arr.map(normalizeLookup));
+            }
+        });
+        return flattened;
+    }
+    return [];
+}
 
 interface Lookup {
     _id: string;
@@ -35,178 +91,377 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const [idIndex, setIdIndex] = useState<Map<string, Lookup>>(new Map());
     const [typeIndex, setTypeIndex] = useState<Map<string, Lookup[]>>(new Map());
     const [loading, setLoading] = useState(true);
-    const { isAuthenticated } = useAuth();
+    const { isAuthenticated, user, sessionGeneration, lastCacheCleanup } = useAuth();
+    const hasLookupsRef = useRef(false);
+    const inFlightRef = useRef(false);
+    const sessionEpochRef = useRef(0);
+    const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const geoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const geoStatusRef = useRef<'idle' | 'loading' | 'loaded'>('idle');
+    const geoPromiseRef = useRef<Promise<void> | null>(null);
+    const wasAuthenticatedRef = useRef(false);
+    const pendingResolveIdsRef = useRef<Set<string>>(new Set());
+    const attemptedResolveIdsRef = useRef<Set<string>>(new Set());
+    const batchResolveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const idIndexRef = useRef<Map<string, Lookup>>(idIndex);
+    const typeIndexRef = useRef<Map<string, Lookup[]>>(typeIndex);
+    const propertyConfigRef = useRef<any>(propertyConfig);
+    idIndexRef.current = idIndex;
+    typeIndexRef.current = typeIndex;
+    propertyConfigRef.current = propertyConfig;
+    const pilotSessionRef = useRef<PilotCacheSessionInput>({
+        isAuthenticated: false,
+        userId: null,
+        sessionGeneration: 0,
+        cleanupUncertain: true,
+    });
+
+    const userId = user?._id || user?.id ? String(user._id || user.id) : null;
+    const cleanupUncertain = lastCacheCleanup?.success === false;
+    const pilotSession = useMemo<PilotCacheSessionInput>(
+        () => ({
+            isAuthenticated,
+            userId,
+            sessionGeneration,
+            cleanupUncertain,
+        }),
+        [isAuthenticated, userId, sessionGeneration, cleanupUncertain]
+    );
+    pilotSessionRef.current = pilotSession;
+
+    const clearInMemoryLookups = useCallback(() => {
+        hasLookupsRef.current = false;
+        inFlightRef.current = false;
+        geoStatusRef.current = 'idle';
+        geoPromiseRef.current = null;
+        pendingResolveIdsRef.current.clear();
+        attemptedResolveIdsRef.current.clear();
+        setLookups([]);
+        setPropertyConfig(null);
+        setMasterFields(null);
+        setLeadMasterFields(null);
+        setDealMasterFields(null);
+        setIdIndex(new Map());
+        setTypeIndex(new Map());
+    }, []);
+
+    const activeIdentityKey =
+        isAuthenticated && userId && sessionGeneration > 0 && !cleanupUncertain
+            ? `${userId}:${sessionGeneration}`
+            : null;
+
+    useEffect(() => {
+        if (wasAuthenticatedRef.current && !isAuthenticated) {
+            markPilotCacheLogoutOrSwitch();
+        }
+        wasAuthenticatedRef.current = isAuthenticated;
+    }, [isAuthenticated]);
+
+    const applyLookupsState = useCallback((items: Lookup[]) => {
+        setLookups(items);
+        const newIdIndex = new Map<string, Lookup>();
+        const newTypeIndex = new Map<string, Lookup[]>();
+        items.forEach((item: Lookup) => {
+            const actualType = (item as any).type || item.lookup_type;
+            if (item && actualType) {
+                const normalizedItem: Lookup =
+                    item.lookup_type === actualType ? item : { ...item, lookup_type: actualType };
+                newIdIndex.set(normalizedItem._id, normalizedItem);
+                const type = actualType.toLowerCase().replace(/\s+/g, '');
+                if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
+                newTypeIndex.get(type)?.push(normalizedItem);
+            }
+        });
+        setIdIndex(newIdIndex);
+        setTypeIndex(newTypeIndex);
+    }, []);
+
+    const mergeLookupsIntoState = useCallback((incoming: Lookup[]) => {
+        if (!Array.isArray(incoming) || incoming.length === 0) return;
+        setLookups((prev) => {
+            const byId = new Map<string, Lookup>();
+            prev.forEach((item) => {
+                if (item?._id) byId.set(item._id, item);
+            });
+            incoming.forEach((item) => {
+                if (item?._id) byId.set(item._id, item);
+            });
+            const merged = Array.from(byId.values());
+            const newIdIndex = new Map<string, Lookup>();
+            const newTypeIndex = new Map<string, Lookup[]>();
+            merged.forEach((item: Lookup) => {
+                const actualType = (item as any).type || item.lookup_type;
+                if (item && actualType) {
+                    const normalizedItem: Lookup =
+                        item.lookup_type === actualType ? item : { ...item, lookup_type: actualType };
+                    newIdIndex.set(normalizedItem._id, normalizedItem);
+                    const type = actualType.toLowerCase().replace(/\s+/g, '');
+                    if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
+                    newTypeIndex.get(type)?.push(normalizedItem);
+                }
+            });
+            setIdIndex(newIdIndex);
+            setTypeIndex(newTypeIndex);
+            return merged;
+        });
+    }, []);
+
+    const ensureGeoLookups = useCallback(async () => {
+        const session = pilotSessionRef.current;
+        if (!session.isAuthenticated) return;
+        if (geoStatusRef.current === 'loaded') return;
+        if (geoPromiseRef.current) return geoPromiseRef.current;
+
+        const callEpoch = sessionEpochRef.current;
+        geoStatusRef.current = 'loading';
+        const promise = (async () => {
+            try {
+                const res = await api.get('/lookups', {
+                    params: { limit: 15000, lookup_type: DEFERRED_GEO_LOOKUP_TYPES },
+                });
+                if (sessionEpochRef.current !== callEpoch || !pilotSessionRef.current.isAuthenticated) return;
+                const geoData = normalizeLookupPayload(res.data) as Lookup[];
+                if (geoData.length > 0) {
+                    mergeLookupsIntoState(geoData);
+                }
+                geoStatusRef.current = 'loaded';
+            } catch {
+                if (sessionEpochRef.current === callEpoch) {
+                    geoStatusRef.current = 'idle';
+                }
+            } finally {
+                geoPromiseRef.current = null;
+            }
+        })();
+        geoPromiseRef.current = promise;
+        return promise;
+    }, [mergeLookupsIntoState]);
 
     const refreshLookups = useCallback(async (retryCount = 2) => {
-        console.log(`[LookupContext] refreshLookups starting (isAuthenticated=${isAuthenticated})...`);
-        // 1. Try to load from cache first for instant UI response
-        if (lookups.length === 0) {
-            try {
-                const [cachedLookups, cachedConfig, cachedMasterFields, cachedLeadFields, cachedDealFields] = await Promise.all([
-                    AsyncStorage.getItem("@cache_lookups"),
-                    AsyncStorage.getItem("@cache_property_config"),
-                    AsyncStorage.getItem("@cache_master_fields"),
-                    AsyncStorage.getItem("@cache_lead_master_fields"),
-                    AsyncStorage.getItem("@cache_deal_master_fields")
-                ]);
-
-                if (cachedLookups) {
-                    const parsed = JSON.parse(cachedLookups);
-                    if (Array.isArray(parsed)) {
-                        setLookups(parsed);
-                        
-                        const newIdIndex = new Map<string, Lookup>();
-                        const newTypeIndex = new Map<string, Lookup[]>();
-                        parsed.forEach((item: Lookup) => {
-                            const actualType = (item as any).type || item.lookup_type;
-                            if (item && actualType) {
-                                newIdIndex.set(item._id, item);
-                                const type = actualType.toLowerCase().replace(/\s+/g, '');
-                                if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
-                                newTypeIndex.get(type)?.push(item);
-                            }
-                        });
-                        setIdIndex(newIdIndex);
-                        setTypeIndex(newTypeIndex);
-                        setLoading(false); // Stop block spinner early!
-                    }
-                }
-                if (cachedConfig) setPropertyConfig(JSON.parse(cachedConfig));
-                if (cachedMasterFields) setMasterFields(JSON.parse(cachedMasterFields));
-                if (cachedLeadFields) setLeadMasterFields(JSON.parse(cachedLeadFields));
-                if (cachedDealFields) setDealMasterFields(JSON.parse(cachedDealFields));
-
-            } catch (e) { console.warn("[LookupContext] Cache read failed", e); }
-        }
-
-        if (lookups.length === 0) setLoading(true);
-        if (!isAuthenticated) {
+        if (!pilotSession.isAuthenticated) {
+            clearInMemoryLookups();
             setLoading(false);
             return;
         }
 
-        try {
-            const requiredTypes = [
-                'UnitType', 'Category', 'SubCategory', 'PropertyType', 'BuiltupType', 'Facing', 'RoadWidth', 
-                'Direction', 'Relation', 'CompanyType', 'Industry', 'Size',
-                'Status', 'State', 'City', 'Location', 'Area', 'Pincode', 'Tehsil', 'PostOffice', 'Country',
-                'Source', 'Stage', 'Title', 'Requirement', 'SubRequirement', 'Budget', 'Campaign', 'SubSource',
-                'TransactionType', 'FundingType', 'FurnishingStatus', 'Timeline', 'PossessionStatus',
-                'DocumentCategory', 'Document-Category', 'DocumentType', 'Document-Type', 'LeadStage',
-                'ProfessionalCategory', 'ProfessionalSubCategory', 'ProfessionalDesignation', 'Designation'
-            ].join(',');
-            
-            const res = await api.get('/lookups', { params: { limit: 2500, lookup_type: requiredTypes } });
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
+        const callEpoch = sessionEpochRef.current;
 
-            let data: Lookup[] = [];
-            const responseData = res.data;
+        // 1. Try to load from verified user-scoped encrypted cache first (with controlled legacy migration)
+        let loadedFromCache = hasLookupsRef.current;
+        if (!hasLookupsRef.current) {
+            try {
+                const [
+                    cachedLookups,
+                    cachedConfig,
+                    cachedMasterFields,
+                    cachedLeadFields,
+                    cachedDealFields,
+                ] = await Promise.all([
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.leadMasterFields, pilotSession),
+                    readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.dealMasterFields, pilotSession),
+                ]);
 
-            const normalizeLookup = (l: any) => ({
-                ...l,
-                lookup_type: l.type || l.lookup_type,
-                lookup_value: l.label || l.value || l.lookup_value
-            });
+                if (sessionEpochRef.current !== callEpoch) {
+                    inFlightRef.current = false;
+                    return;
+                }
 
-            if (Array.isArray(responseData)) {
-                data = responseData.map(normalizeLookup);
-            } else if (responseData?.data && Array.isArray(responseData.data)) {
-                data = responseData.data.map(normalizeLookup);
-            } else if (responseData?.records && Array.isArray(responseData.records)) {
-                data = responseData.records.map(normalizeLookup);
-            } else if (responseData?.success && responseData?.data && typeof responseData.data === 'object' && !Array.isArray(responseData.data)) {
-                // Backend returns grouped object: { "TypeA": [...], "TypeB": [...] }
-                const flattened: Lookup[] = [];
-                Object.values(responseData.data).forEach((arr: any) => {
-                    if (Array.isArray(arr)) {
-                        flattened.push(...arr.map(normalizeLookup));
-                    }
-                });
-                data = flattened;
-            } else if (responseData?.success && responseData?.data && Array.isArray(responseData.data)) {
-                data = responseData.data.map(normalizeLookup);
+                if (Array.isArray(cachedLookups.value)) {
+                    applyLookupsState(cachedLookups.value);
+                    hasLookupsRef.current = true;
+                    loadedFromCache = true;
+                    setLoading(false); // Stop block spinner early!
+                }
+                if (cachedConfig.value) setPropertyConfig(cachedConfig.value);
+                if (cachedMasterFields.value) setMasterFields(cachedMasterFields.value);
+                if (cachedLeadFields.value) setLeadMasterFields(cachedLeadFields.value);
+                if (cachedDealFields.value) setDealMasterFields(cachedDealFields.value);
+            } catch (e) {
+                console.warn("[LookupContext] Cache read failed", e);
             }
+        }
+
+        if (!loadedFromCache) setLoading(true);
+
+        try {
+            // Tier 1: Fetch core UI lookups + all 4 system-settings configs in parallel (eliminates 5-step sequential waterfall)
+            const [lookupsSettled, configSettled, masterSettled, leadSettled, dealSettled] = await Promise.allSettled([
+                api.get('/lookups', { params: { limit: 2500, lookup_type: CORE_LOOKUP_TYPES } }),
+                api.get('/system-settings/propertyConfig'),
+                api.get('/system-settings/masterFields'),
+                api.get('/system-settings/leadMasterFields'),
+                api.get('/system-settings/dealMasterFields'),
+            ]);
+
+            if (sessionEpochRef.current !== callEpoch) return;
+
+            if (configSettled.status === 'fulfilled' && configSettled.value.data?.data?.value) {
+                const val = configSettled.value.data.data.value;
+                setPropertyConfig(val);
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.propertyConfig, val, pilotSession).catch(() => {});
+            }
+            if (sessionEpochRef.current !== callEpoch) return;
+
+            if (masterSettled.status === 'fulfilled' && masterSettled.value.data?.data?.value) {
+                const val = masterSettled.value.data.data.value;
+                setMasterFields(val);
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, val, pilotSession).catch(() => {});
+            }
+            if (sessionEpochRef.current !== callEpoch) return;
+
+            if (leadSettled.status === 'fulfilled' && leadSettled.value.data?.data?.value) {
+                const val = leadSettled.value.data.data.value;
+                setLeadMasterFields(val);
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.leadMasterFields, val, pilotSession).catch(() => {});
+            }
+            if (sessionEpochRef.current !== callEpoch) return;
+
+            if (dealSettled.status === 'fulfilled' && dealSettled.value.data?.data?.value) {
+                const val = dealSettled.value.data.data.value;
+                setDealMasterFields(val);
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.dealMasterFields, val, pilotSession).catch(() => {});
+            }
+            if (sessionEpochRef.current !== callEpoch) return;
+
+            if (lookupsSettled.status === 'rejected') {
+                throw lookupsSettled.reason;
+            }
+
+            const data = normalizeLookupPayload(lookupsSettled.value.data) as Lookup[];
 
             if (data.length > 0) {
-                setLookups(data);
-                AsyncStorage.setItem("@cache_lookups", JSON.stringify(data)).catch(() => {});
-                
-                const newIdIndex = new Map<string, Lookup>();
-                const newTypeIndex = new Map<string, Lookup[]>();
+                hasLookupsRef.current = true;
+                if (geoStatusRef.current === 'loaded') {
+                    mergeLookupsIntoState(data);
+                } else {
+                    applyLookupsState(data);
+                }
+                // Keep encrypted cache payload safely under 512 KB by caching non-geo reference lookups
+                const cacheCandidate = data.length > 3500
+                    ? data.filter((item) => !GEO_LOOKUP_TYPE_SET.has(String(item.lookup_type || '').toLowerCase().replace(/\s+/g, '')))
+                    : data;
+                await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.lookups, cacheCandidate, pilotSession).catch(() => {});
 
-                data.forEach(item => {
-                    if (item && item.lookup_type) {
-                        newIdIndex.set(item._id, item);
-                        const type = item.lookup_type.toLowerCase().replace(/\s+/g, '');
-                        if (!newTypeIndex.has(type)) newTypeIndex.set(type, []);
-                        newTypeIndex.get(type)?.push(item);
+                // Tier 2: Warm giant geo catalogs (Location/Area/PostOffice/Pincode) silently after UI settles
+                if (data.length > 10 && geoStatusRef.current === 'idle') {
+                    if (geoTimerRef.current) clearTimeout(geoTimerRef.current);
+                    const scheduleGeoWarm = () => {
+                        geoTimerRef.current = setTimeout(() => {
+                            geoTimerRef.current = null;
+                            if (sessionEpochRef.current === callEpoch && pilotSessionRef.current.isAuthenticated) {
+                                ensureGeoLookups();
+                            }
+                        }, 1000);
+                    };
+                    if (typeof InteractionManager?.runAfterInteractions === 'function') {
+                        InteractionManager.runAfterInteractions(scheduleGeoWarm);
+                    } else {
+                        scheduleGeoWarm();
                     }
-                });
-
-                setIdIndex(newIdIndex);
-                setTypeIndex(newTypeIndex);
+                }
             }
 
-            // Fetch Property Config separately
-            try {
-                const configRes = await api.get('/system-settings/propertyConfig');
-                if (configRes.data?.data?.value) {
-                    const val = configRes.data.data.value;
-                    setPropertyConfig(val);
-                    AsyncStorage.setItem("@cache_property_config", JSON.stringify(val)).catch(() => {});
-                }
-            } catch (err) { }
-
-            // Fetch Master Fields
-            try {
-                const masterRes = await api.get('/system-settings/masterFields');
-                if (masterRes.data?.data?.value) {
-                    const val = masterRes.data.data.value;
-                    setMasterFields(val);
-                    AsyncStorage.setItem("@cache_master_fields", JSON.stringify(val)).catch(() => {});
-                }
-            } catch (err) { }
-
-            // Fetch Lead Master Fields
-            try {
-                const leadRes = await api.get('/system-settings/leadMasterFields');
-                if (leadRes.data?.data?.value) {
-                    const val = leadRes.data.data.value;
-                    setLeadMasterFields(val);
-                    AsyncStorage.setItem("@cache_lead_master_fields", JSON.stringify(val)).catch(() => {});
-                }
-            } catch (err) { }
-
-            // Fetch Deal Master Fields
-            try {
-                const dealRes = await api.get('/system-settings/dealMasterFields');
-                if (dealRes.data?.data?.value) {
-                    const val = dealRes.data.data.value;
-                    setDealMasterFields(val);
-                    AsyncStorage.setItem("@cache_deal_master_fields", JSON.stringify(val)).catch(() => {});
-                }
-            } catch (err) { }
-
-            if (data.length === 0 && retryCount > 0 && isAuthenticated) {
-                setTimeout(() => refreshLookups(retryCount - 1), 1000);
+            if (data.length === 0 && retryCount > 0 && pilotSession.isAuthenticated && sessionEpochRef.current === callEpoch) {
+                if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = setTimeout(() => {
+                    if (sessionEpochRef.current === callEpoch) {
+                        refreshLookups(retryCount - 1);
+                    }
+                }, 1000);
             }
         } catch (error: any) {
             if (error?.response?.status === 401) {
                 console.warn('[LookupContext] Session expired or unauthorized. Global handler will manage logout.');
-            } else if (retryCount > 0 && isAuthenticated) {
-                setTimeout(() => refreshLookups(retryCount - 1), 2000);
+            } else if (retryCount > 0 && pilotSession.isAuthenticated && sessionEpochRef.current === callEpoch) {
+                if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = setTimeout(() => {
+                    if (sessionEpochRef.current === callEpoch) {
+                        refreshLookups(retryCount - 1);
+                    }
+                }, 2000);
             }
         } finally {
-            setLoading(false);
+            if (sessionEpochRef.current === callEpoch) {
+                inFlightRef.current = false;
+                setLoading(false);
+            }
         }
-    }, [lookups.length, isAuthenticated]); // Fixed: Added isAuthenticated to re-trigger fetch on login
+    }, [pilotSession, applyLookupsState, mergeLookupsIntoState, clearInMemoryLookups, ensureGeoLookups]);
 
     useEffect(() => {
+        sessionEpochRef.current += 1;
+        if (retryTimerRef.current) {
+            clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = null;
+        }
+        clearInMemoryLookups();
         refreshLookups();
-    }, [refreshLookups]);
+
+        return () => {
+            if (retryTimerRef.current) {
+                clearTimeout(retryTimerRef.current);
+                retryTimerRef.current = null;
+            }
+            if (geoTimerRef.current) {
+                clearTimeout(geoTimerRef.current);
+                geoTimerRef.current = null;
+            }
+            if (batchResolveTimerRef.current) {
+                clearTimeout(batchResolveTimerRef.current);
+                batchResolveTimerRef.current = null;
+            }
+        };
+    }, [activeIdentityKey, refreshLookups, clearInMemoryLookups]);
+
+    const scheduleMissingLookupResolution = useCallback((missingId: string) => {
+        if (!pilotSessionRef.current.isAuthenticated) return;
+        if (!/^[a-f0-9]{24}$/i.test(missingId)) return;
+        if (idIndexRef.current.has(missingId) || attemptedResolveIdsRef.current.has(missingId)) return;
+        pendingResolveIdsRef.current.add(missingId);
+        if (batchResolveTimerRef.current) return;
+
+        const callEpoch = sessionEpochRef.current;
+        batchResolveTimerRef.current = setTimeout(async () => {
+            batchResolveTimerRef.current = null;
+            const ids = Array.from(pendingResolveIdsRef.current).slice(0, 50);
+            ids.forEach((x) => {
+                pendingResolveIdsRef.current.delete(x);
+                attemptedResolveIdsRef.current.add(x);
+            });
+            if (ids.length === 0 || !pilotSessionRef.current.isAuthenticated || sessionEpochRef.current !== callEpoch) return;
+            try {
+                const res = await api.get('/lookups', { params: { ids: ids.join(',') } });
+                if (sessionEpochRef.current !== callEpoch) return;
+                const rawList = res.data?.data || res.data?.records || (Array.isArray(res.data) ? res.data : []);
+                if (!Array.isArray(rawList) || rawList.length === 0) return;
+                const normalized: Lookup[] = rawList.map((l: any) => ({
+                    ...l,
+                    lookup_type: l.type || l.lookup_type,
+                    lookup_value: l.label || l.value || l.lookup_value,
+                }));
+                setLookups((prev) => {
+                    const existing = new Set(prev.map((x) => x._id));
+                    const merged = [...prev, ...normalized.filter((x) => x?._id && !existing.has(x._id))];
+                    applyLookupsState(merged);
+                    return merged;
+                });
+            } catch {
+                // Best-effort lazy hydration
+            }
+        }, 60);
+    }, [applyLookupsState]);
 
     const getLookupsByType = useCallback((t: string, parentId?: string | null) => {
         if (!t) return [];
         const normalizedType = t.toLowerCase().replace(/\s+/g, '');
+        if (GEO_LOOKUP_TYPE_SET.has(normalizedType) && geoStatusRef.current === 'idle') {
+            Promise.resolve().then(() => ensureGeoLookups());
+        }
         const typeGroup = typeIndex.get(normalizedType);
         if (typeGroup) {
             let res = typeGroup;
@@ -217,7 +472,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             return res.sort((a: any, b: any) => (a.order || 0) - (b.order || 0));
         }
         return [];
-    }, [typeIndex]);
+    }, [typeIndex, ensureGeoLookups]);
 
     const getLookupValue = useCallback((type: string, idOrValue: any): string => {
         if (!idOrValue) return "—";
@@ -272,34 +527,29 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             // 3. Handle IDs/Strings
             const idVal = String(val).trim();
 
-            // A. Check idIndex (O(1) global lookups)
-            const foundById = idIndex.get(idVal);
+            // A. Check idIndexRef (O(1) global lookups, stable across hydrations)
+            const foundById = idIndexRef.current.get(idVal);
             if (foundById) return foundById.lookup_value;
 
-            // B. Check typeIndex (legacy fallback)
+            // B. Check typeIndexRef (legacy fallback)
             const normalizedType = t.toLowerCase().replace(/\s+/g, '');
-            const typeGroup = typeIndex.get(normalizedType);
+            const typeGroup = typeIndexRef.current.get(normalizedType);
             if (typeGroup) {
                 const foundInType = typeGroup.find(l => l.lookup_value === idVal);
                 if (foundInType) return foundInType.lookup_value;
             }
 
-            // C. DEEP SEARCH in propertyConfig (V2 Fix for project-specific IDs)
-            if (propertyConfig && typeof idVal === 'string' && /^[a-f0-9]{24}$/i.test(idVal)) {
-                const foundInConfig = findInConfig(idVal, propertyConfig);
+            // C. DEEP SEARCH in propertyConfigRef (V2 Fix for project-specific IDs)
+            const currentPropConfig = propertyConfigRef.current;
+            if (currentPropConfig && typeof idVal === 'string' && /^[a-f0-9]{24}$/i.test(idVal)) {
+                const foundInConfig = findInConfig(idVal, currentPropConfig);
                 if (foundInConfig) return foundInConfig;
             }
 
-            // D. Fallback to any lookup (type-insensitive search)
-            // Sometimes a "Size" ID is asked as "Any" type or vice versa
-            if (typeof idVal === 'string' && /^[a-f0-9]{24}$/i.test(idVal)) {
-               // We already checked idIndex (Map), but maybe it's untyped in lookups? 
-               // Actually idIndex is global. If it's not in idIndex, it's not in lookups.
-            }
-
             // Fallback to Raw String
-            // Handle pure MongoDB ID that wasn't indexed anywhere
+            // Handle pure MongoDB ID that wasn't indexed anywhere — trigger background batch hydration
             if (typeof idVal === 'string' && /^[a-f0-9]{24}$/i.test(idVal)) {
+                scheduleMissingLookupResolution(idVal);
                 return "—";
             }
 
@@ -307,20 +557,22 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         };
 
         return resolve(type, idOrValue);
-    }, [idIndex, typeIndex, propertyConfig]);
+    }, [scheduleMissingLookupResolution]);
+
+    const contextValue = useMemo(() => ({
+        lookups,
+        propertyConfig,
+        masterFields,
+        leadMasterFields,
+        dealMasterFields,
+        loading,
+        getLookupValue,
+        getLookupsByType,
+        refreshLookups,
+    }), [lookups, propertyConfig, masterFields, leadMasterFields, dealMasterFields, loading, getLookupValue, getLookupsByType, refreshLookups]);
 
     return (
-        <LookupContext.Provider value={{
-            lookups,
-            propertyConfig,
-            masterFields,
-            leadMasterFields,
-            dealMasterFields,
-            loading,
-            getLookupValue,
-            getLookupsByType,
-            refreshLookups
-        }}>
+        <LookupContext.Provider value={contextValue}>
             {children}
         </LookupContext.Provider>
     );

@@ -1,16 +1,32 @@
-import React, { memo, useState, useEffect, useCallback } from 'react';
-import {
-    View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    SafeAreaView, Switch, Alert, Modal, TextInput, ActivityIndicator
-} from 'react-native';
+import React, { memo, useCallback, useEffect, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, SafeAreaView, Switch, Alert, ActivityIndicator, Platform, Linking } from 'react-native';
+import Constants from 'expo-constants';
 import { useRouter, useNavigation, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
+import { useNotificationsOptional } from "@/context/NotificationContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
-import api, { LAN_URL, PROD_URL, resetApiBaseUrl, setApiBaseUrl } from "@/services/api";
-import { AppMode, buildAccessMatrixSummary } from "@/services/rbac";
-import { flushOfflineOutbox, getOutboxItems } from "@/services/offlineOutbox.service";
+import {
+    getPushNotificationPreference,
+    isNativePushSupported,
+    requestNotificationPermissions,
+    setPushNotificationPreference,
+    syncPushPreferenceToServer,
+    unregisterDeviceForPushNotifications,
+    registerDeviceForPushNotifications,
+} from "@/services/notifications.service";
+import CallerOverlayService, { OverlayStatusSnapshot } from "@/services/CallerOverlayService";
+import {
+    authenticateWithBiometrics,
+    BiometricCapability,
+    getBiometricCapability,
+    getBiometricPreference,
+    setBiometricPreference,
+} from "@/services/biometricAuth.service";
+import { useOfflineSync } from "@/hooks/useOfflineSync";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { useFormTheme } from "@/components/form/FormPrimitives";
 
 const SettingsItem = memo(({ icon, label, sublabel, onPress, rightElement, color = "#64748B" }: any) => {
     const { theme } = useTheme();
@@ -36,39 +52,253 @@ const SectionHeader = memo(({ title }: { title: string }) => {
 export default function SettingsScreen() {
     const navigation = useNavigation();
     const router = useRouter();
-    const { isDarkMode, toggleTheme, theme } = useTheme();
-    const {
-        logout,
-        user,
-        isAdmin,
-        capabilities,
-        appMode,
-        setAppMode,
-        canSwitchToClassic,
-        canSwitchToField,
-        refreshSessionUser,
-    } = useAuth();
+    const themeCtx = useTheme() as any;
+    const { isDarkMode, toggleTheme, theme } = themeCtx;
+    const activePalette = themeCtx.activePalette || { id: 'default', name: 'Default', swatch: '#2563EB', primary: '#2563EB' };
+    const dayAutoThemeEnabled = Boolean(themeCtx.dayAutoThemeEnabled);
+    const daySchedule: any[] = themeCtx.daySchedule || [];
+    const todaySchedule = daySchedule.find((d) => d.isToday);
+    const themeSummary = `${isDarkMode ? 'Dark' : 'Light'} · ${
+        dayAutoThemeEnabled
+            ? `7-Day Auto (${todaySchedule?.shortDay || 'Today'}: ${activePalette.name})`
+            : activePalette.name
+    }`;
+    const { user, logout, refreshSessionUser } = useAuth();
+    const notificationCtx = useNotificationsOptional();
     const { simulateIncomingCall } = useCallTracking();
-    const [notifications, setNotifications] = useState(true);
-    const [biometrics, setBiometrics] = useState(true);
-    const [syncingPerms, setSyncingPerms] = useState(false);
-    const [syncingOutbox, setSyncingOutbox] = useState(false);
-    const [outboxCount, setOutboxCount] = useState(0);
-    const [conflictCount, setConflictCount] = useState(0);
-    const [serverModalVisible, setServerModalVisible] = useState(false);
-    const [customApiUrl, setCustomApiUrl] = useState(api.defaults.baseURL || '');
+    const {
+        isConnected,
+        pendingCount,
+        failedCount,
+        conflictCount,
+        isSyncing,
+        migrationStatus,
+        migrationError,
+        capacityExceeded,
+        syncNow,
+        refreshQueueStats,
+        clearConflicts,
+    } = useOfflineSync();
+    const [localNotifications, setLocalNotifications] = useState(true);
+    const [localUpdatingPush, setLocalUpdatingPush] = useState(false);
+    const notifications = notificationCtx ? notificationCtx.pushEnabled : localNotifications;
+    const updatingPush = notificationCtx ? notificationCtx.updatingPush : localUpdatingPush;
+    const [biometrics, setBiometrics] = useState(false);
+    const [biometricCap, setBiometricCap] = useState<BiometricCapability>({
+        supported: false,
+        hardwareAvailable: false,
+        enrolled: false,
+        label: 'Biometrics',
+    });
+    const [refreshingPerms, setRefreshingPerms] = useState(false);
+    const [overlayStatus, setOverlayStatus] = useState<OverlayStatusSnapshot>({
+        nativeAvailable: false,
+        supported: false,
+        permissionGranted: false,
+        enabled: false,
+    });
 
-    const refreshOutboxStats = useCallback(async () => {
-        const items = await getOutboxItems();
-        setOutboxCount(items.filter((x) => x.status !== 'conflict').length);
-        setConflictCount(items.filter((x) => x.status === 'conflict').length);
+    const loadOverlayStatus = useCallback(() => {
+        CallerOverlayService.getStatus()
+            .then((snap) => setOverlayStatus(snap))
+            .catch(() => {});
     }, []);
+
+    const loadBiometricState = useCallback(() => {
+        Promise.all([getBiometricPreference(), getBiometricCapability()])
+            .then(([prefEnabled, cap]) => {
+                setBiometricCap(cap);
+                setBiometrics(Boolean(prefEnabled && cap.supported));
+            })
+            .catch(() => {});
+    }, []);
+
+    useEffect(() => {
+        if (!notificationCtx) {
+            getPushNotificationPreference()
+                .then((enabled) => setLocalNotifications(enabled))
+                .catch(() => {});
+        }
+        loadBiometricState();
+        loadOverlayStatus();
+    }, [notificationCtx, loadBiometricState, loadOverlayStatus]);
+
+    const handleToggleCallerOverlay = async (val: boolean) => {
+        const res = await CallerOverlayService.setOverlayEnabled(val);
+        loadOverlayStatus();
+        if (val && res.needsPermission) {
+            Alert.alert(
+                "Overlay Permission Required",
+                "Allow 'Display over other apps' in Android Settings so incoming lead calls appear above the phone dialer."
+            );
+        } else if (val && !res.nativeAvailable) {
+            Alert.alert(
+                "Android Custom Build Required",
+                Platform.OS === 'android'
+                    ? "Your preference is saved. Floating system overlay activates on EAS Custom Dev/APK builds with native modules."
+                    : "Floating dialer overlay is an Android-only feature. In-app Call Banner continues to work here."
+            );
+        }
+    };
+
+    const handleToggleNotifications = async (val: boolean) => {
+        let res: { ok: boolean; enabled: boolean; reason?: string; error?: string };
+        if (notificationCtx?.setPushEnabled) {
+            res = await notificationCtx.setPushEnabled(val);
+        } else {
+            setLocalUpdatingPush(true);
+            try {
+                if (val && isNativePushSupported()) {
+                    const granted = await requestNotificationPermissions();
+                    if (!granted) {
+                        setLocalNotifications(false);
+                        await setPushNotificationPreference(false);
+                        res = { ok: false, enabled: false, reason: 'permission_denied' };
+                    } else {
+                        setLocalNotifications(true);
+                        await setPushNotificationPreference(true);
+                        await Promise.allSettled([
+                            syncPushPreferenceToServer(true),
+                            registerDeviceForPushNotifications(),
+                        ]);
+                        res = { ok: true, enabled: true };
+                    }
+                } else {
+                    setLocalNotifications(val);
+                    await setPushNotificationPreference(val);
+                    if (val) {
+                        await syncPushPreferenceToServer(true);
+                    } else {
+                        await Promise.allSettled([
+                            unregisterDeviceForPushNotifications(),
+                            syncPushPreferenceToServer(false),
+                        ]);
+                    }
+                    res = { ok: true, enabled: val };
+                }
+            } catch (err: any) {
+                res = { ok: false, enabled: !val, reason: 'error', error: err?.message };
+            } finally {
+                setLocalUpdatingPush(false);
+            }
+        }
+
+        if (!res.ok && res.reason === 'permission_denied') {
+            Alert.alert(
+                "Notifications Permission Required",
+                "Allow notifications in your device Settings to receive lead and activity alerts.",
+                [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Open Settings", onPress: () => Linking.openSettings?.().catch(() => {}) },
+                ]
+            );
+        } else if (!res.ok && res.error) {
+            Alert.alert("Push Notifications", res.error);
+        }
+    };
+
+    const handleToggleBiometrics = async (val: boolean) => {
+        if (val) {
+            const cap = await getBiometricCapability();
+            setBiometricCap(cap);
+            if (!cap.supported) {
+                setBiometrics(false);
+                Alert.alert(
+                    "Biometric Lock Unavailable",
+                    cap.reason || "Please enroll Fingerprint or Face ID in your device Settings first."
+                );
+                return;
+            }
+            const verify = await authenticateWithBiometrics(`Verify ${cap.label} to enable Biometric Lock`);
+            if (!verify.success) {
+                setBiometrics(false);
+                if (verify.error && !verify.error.toLowerCase().includes("cancel")) {
+                    Alert.alert("Verification Failed", verify.error);
+                }
+                return;
+            }
+            setBiometrics(true);
+            await setBiometricPreference(true);
+            return;
+        }
+
+        if (biometricCap.supported) {
+            const verify = await authenticateWithBiometrics(`Verify ${biometricCap.label} to disable Biometric Lock`);
+            if (!verify.success) {
+                return;
+            }
+        }
+        setBiometrics(false);
+        await setBiometricPreference(false);
+    };
+
+    const handleChangePassword = () => {
+        router.push('/change-password');
+    };
 
     useFocusEffect(
         useCallback(() => {
-            refreshOutboxStats();
-        }, [refreshOutboxStats])
+            refreshQueueStats();
+            loadOverlayStatus();
+            loadBiometricState();
+        }, [refreshQueueStats, loadOverlayStatus, loadBiometricState])
     );
+
+    const handleSyncOfflineQueue = async () => {
+        const result = await syncNow();
+        if (!result) {
+            Alert.alert(
+                "Offline Queue",
+                migrationError || "Unable to complete queue sync right now. Stored records remain preserved."
+            );
+            return;
+        }
+        Alert.alert(
+            "Offline Queue Sync",
+            `Synced: ${result.synced}\nConflicts: ${result.conflicts}\nFailed: ${result.failed}\nRemaining: ${result.remaining}`
+        );
+    };
+
+    const handleClearConflicts = () => {
+        Alert.alert(
+            "Clear Conflict Records?",
+            "This permanently removes locally stored conflict records from this device. Server-side resolution is not verified by this action.",
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Clear Conflicts",
+                    style: "destructive",
+                    onPress: () => {
+                        clearConflicts().catch((err: any) => {
+                            Alert.alert("Error", err?.message || "Unable to clear conflict records.");
+                        });
+                    },
+                },
+            ]
+        );
+    };
+
+    const handleRefreshPermissions = async () => {
+        setRefreshingPerms(true);
+        try {
+            const result = await refreshSessionUser();
+            if (result?.success) {
+                Alert.alert("Permissions Refreshed", "Role capabilities synced from server.");
+            } else {
+                Alert.alert(
+                    "Refresh Failed",
+                    result?.error || "Unable to refresh role permissions. Please try again."
+                );
+            }
+        } catch {
+            Alert.alert(
+                "Refresh Failed",
+                "Unable to refresh role permissions. Please try again."
+            );
+        } finally {
+            setRefreshingPerms(false);
+        }
+    };
 
     const handleBack = () => {
         if (navigation.canGoBack()) {
@@ -78,196 +308,59 @@ export default function SettingsScreen() {
         }
     };
 
-    const displayName = user?.fullName || user?.name || user?.username || "Bharat Properties";
-    const initials = displayName
-        .split(" ")
-        .filter(Boolean)
-        .slice(0, 2)
-        .map((p: string) => p[0].toUpperCase())
-        .join("") || "BP";
-    const roleLabel = isAdmin
-        ? "Administrator (Full Access)"
-        : `${user?.role?.name || "CRM Member"}${user?.department ? ` • ${user.department}` : ""}`;
-    const accessSummary = buildAccessMatrixSummary(capabilities);
+    const ft = useFormTheme();
+    const appVersion = Constants.expoConfig?.version || (Constants as any)?.manifest?.version || "3.0.5";
+    const displayName = user?.fullName || "Bharat Properties";
+    const userInitials =
+        displayName
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((part: string) => part[0]?.toUpperCase() || "")
+            .join("") || "BP";
 
-    const handleSelectMode = async (mode: AppMode) => {
-        if (mode === "classic" && !canSwitchToClassic) {
-            Alert.alert("Restricted by Role", "Classic CRM modules are not enabled for your role in Web User Management.");
-            return;
-        }
-        if ((mode === "field" || mode === "both") && !canSwitchToField) {
-            Alert.alert("Restricted by Role", "Rental Field Operations are not enabled for your role in Web User Management.");
-            return;
-        }
-        await setAppMode(mode);
-        Alert.alert(
-            "Workspace Mode Updated",
-            mode === "both"
-                ? "Unified Mode active: Classic CRM + Rental & Field Ops are both visible according to your role."
-                : mode === "field"
-                    ? "Rental & Field Ops Mode active: Navigation and Home focused strictly on field operations."
-                    : "Classic CRM Mode active: Navigation focused strictly on classic CRM modules."
-        );
-    };
-
-    const handleSyncPermissions = async () => {
-        setSyncingPerms(true);
-        try {
-            const refreshed = await refreshSessionUser();
-            if (refreshed) {
-                Alert.alert("Permissions Synced", "Latest role & Rental Field capabilities synced from CRM User Management.");
-            } else {
-                Alert.alert("Sync Unavailable", "Could not reach server; showing cached role permissions.");
+    const handleLogoutPress = () => {
+        const unsyncedCount = pendingCount + failedCount;
+        if (unsyncedCount > 0) {
+            const warningMsg = `You have ${unsyncedCount} unsynced offline change${unsyncedCount === 1 ? "" : "s"}. Logging out will discard local pending changes unless synced first. Continue?`;
+            if (Platform.OS === "web" && typeof window !== "undefined") {
+                if (window.confirm(warningMsg)) logout();
+                return;
             }
-        } finally {
-            setSyncingPerms(false);
+            Alert.alert("Unsynced Offline Changes", warningMsg, [
+                { text: "Cancel", style: "cancel" },
+                { text: "Log Out Anyway", style: "destructive", onPress: () => logout() },
+            ]);
+            return;
         }
-    };
-
-    const handleFlushOutbox = async () => {
-        setSyncingOutbox(true);
-        try {
-            const result = await flushOfflineOutbox(api);
-            await refreshOutboxStats();
-            Alert.alert(
-                "Offline Queue Sync",
-                `Synced: ${result.synced}\nConflicts: ${result.conflicts}\nFailed: ${result.failed}\nRemaining: ${result.remaining}`
-            );
-        } finally {
-            setSyncingOutbox(false);
-        }
+        logout();
     };
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={handleBack} style={[styles.backBtn, { backgroundColor: theme.border }]}>
-                    <Ionicons name="arrow-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Settings</Text>
-                <View style={{ width: 40 }} />
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Settings"
+                subtitle="Workspace Preferences & Security"
+                badgeLabel="SYSTEM"
+                onBack={handleBack}
+            />
 
             <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
                 <View style={[styles.profileSection, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <View style={[styles.avatar, isAdmin && { backgroundColor: "#0F766E" }]}>
-                        <Text style={styles.avatarText}>{initials}</Text>
+                    <View style={[styles.avatar, { backgroundColor: theme.primary || '#2563EB' }]}>
+                        <Text style={styles.avatarText}>{userInitials}</Text>
                     </View>
                     <View style={styles.profileInfo}>
-                        <Text style={[styles.profileName, { color: theme.text }]}>{displayName}</Text>
-                        <Text style={[styles.profileRole, { color: theme.textMuted }]}>{roleLabel}</Text>
-                        {user?.email ? (
-                            <Text style={{ fontSize: 11, color: theme.textLight, marginTop: 2 }}>{user.email}</Text>
-                        ) : null}
+                        <Text style={[styles.profileName, { color: theme.text }]}>{user?.fullName || "Bharat Properties"}</Text>
+                        <Text style={[styles.profileRole, { color: theme.textMuted }]}>{user?.role?.name || "CRM Member"}</Text>
                     </View>
                     <TouchableOpacity
-                        style={[styles.editBtn, { backgroundColor: theme.primary + '15' }]}
-                        onPress={handleSyncPermissions}
-                        disabled={syncingPerms}
+                        style={[styles.editBtn, { backgroundColor: theme.border }]}
+                        onPress={() => Alert.alert("Account Profile", `Name: ${user?.fullName || "Bharat Properties"}\nEmail: ${user?.email || "Not set"}\nRole: ${user?.role?.name || "CRM Member"}`)}
                     >
-                        {syncingPerms ? (
-                            <ActivityIndicator size="small" color={theme.primary} />
-                        ) : (
-                            <Text style={[styles.editBtnText, { color: theme.primary, fontWeight: '700' }]}>Sync Role</Text>
-                        )}
+                        <Text style={[styles.editBtnText, { color: theme.tabActive || '#2563EB' }]}>View</Text>
                     </TouchableOpacity>
-                </View>
-
-                <SectionHeader title="Workspace Mode (Dual Experience)" />
-                <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <Text style={{ fontSize: 12, color: theme.textSecondary, marginBottom: 10, paddingHorizontal: 4 }}>
-                        Choose whether to use Classic CRM, dedicated Rental & Field Ops, or Both side-by-side. Features remain filtered by your CRM User Management role.
-                    </Text>
-                    {([
-                        {
-                            key: 'both' as AppMode,
-                            title: 'Both (Unified Hybrid)',
-                            desc: 'Classic CRM tabs + Rental Field Operations',
-                            icon: 'apps-outline',
-                            enabled: canSwitchToClassic && canSwitchToField,
-                            color: '#0F766E',
-                        },
-                        {
-                            key: 'classic' as AppMode,
-                            title: 'Classic CRM Only',
-                            desc: 'Leads, Deals, Bookings, Inventory & Comms',
-                            icon: 'briefcase-outline',
-                            enabled: canSwitchToClassic,
-                            color: '#2563EB',
-                        },
-                        {
-                            key: 'field' as AppMode,
-                            title: 'Rental & Field Ops Only',
-                            desc: 'Inspections, Mandates, RM Tours, Handovers & Incentives',
-                            icon: 'key-outline',
-                            enabled: canSwitchToField,
-                            color: '#7C3AED',
-                        },
-                    ]).map((modeItem) => {
-                        const active = appMode === modeItem.key;
-                        return (
-                            <TouchableOpacity
-                                key={modeItem.key}
-                                style={[
-                                    styles.modeOptionCard,
-                                    {
-                                        borderColor: active ? modeItem.color : theme.borderStrong,
-                                        backgroundColor: active ? modeItem.color + '12' : 'transparent',
-                                        opacity: modeItem.enabled ? 1 : 0.45,
-                                    },
-                                ]}
-                                onPress={() => handleSelectMode(modeItem.key)}
-                                activeOpacity={0.75}
-                            >
-                                <View style={[styles.iconBox, { backgroundColor: modeItem.color + '18' }]}>
-                                    <Ionicons name={modeItem.icon as any} size={20} color={modeItem.color} />
-                                </View>
-                                <View style={styles.itemContent}>
-                                    <Text style={[styles.itemLabel, { color: theme.text }]}>{modeItem.title}</Text>
-                                    <Text style={[styles.itemSublabel, { color: theme.textLight }]}>
-                                        {modeItem.enabled ? modeItem.desc : 'Disabled by User Management role permissions'}
-                                    </Text>
-                                </View>
-                                <Ionicons
-                                    name={active ? "checkmark-circle" : "ellipse-outline"}
-                                    size={22}
-                                    color={active ? modeItem.color : theme.textMuted}
-                                />
-                            </TouchableOpacity>
-                        );
-                    })}
-                </View>
-
-                <SectionHeader title="My Permitted Access (User Management RBAC)" />
-                <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted, marginBottom: 6 }}>
-                        CLASSIC CRM MODULES ({accessSummary.allowedModules.length})
-                    </Text>
-                    <View style={styles.chipWrap}>
-                        {accessSummary.allowedModules.length > 0 ? (
-                            accessSummary.allowedModules.map((mod) => (
-                                <View key={mod} style={[styles.capChip, { backgroundColor: '#2563EB15', borderColor: '#2563EB40' }]}>
-                                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563EB' }}>{mod}</Text>
-                                </View>
-                            ))
-                        ) : (
-                            <Text style={{ fontSize: 12, color: theme.textLight }}>No classic CRM modules granted.</Text>
-                        )}
-                    </View>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted, marginTop: 12, marginBottom: 6 }}>
-                        RENTAL FIELD OPERATIONS ({accessSummary.allowedRentalFeatures.length})
-                    </Text>
-                    <View style={styles.chipWrap}>
-                        {accessSummary.allowedRentalFeatures.length > 0 ? (
-                            accessSummary.allowedRentalFeatures.map((feat) => (
-                                <View key={feat} style={[styles.capChip, { backgroundColor: '#0F766E15', borderColor: '#0F766E40' }]}>
-                                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F766E' }}>{feat}</Text>
-                                </View>
-                            ))
-                        ) : (
-                            <Text style={{ fontSize: 12, color: theme.textLight }}>No Rental Field permissions granted.</Text>
-                        )}
-                    </View>
                 </View>
 
                 <SectionHeader title="App Preferences" />
@@ -275,24 +368,88 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="notifications-outline"
                         label="Push Notifications"
-                        sublabel="Critical alerts and lead updates"
-                        color="#4F46E5"
-                        rightElement={<Switch value={notifications} onValueChange={setNotifications} trackColor={{ true: '#4F46E5', false: theme.borderStrong }} />}
+                        sublabel={
+                            updatingPush
+                                ? "Updating push settings..."
+                                : Platform.OS === 'web'
+                                  ? (notifications ? "In-app alerts & sound active (synced to mobile)" : "Push & in-app alert sounds paused")
+                                  : (notifications ? "Device push, reminders & sound active" : "Push alerts & reminders paused")
+                        }
+                        color={theme.primary || '#2563EB'}
+                        rightElement={
+                            <Switch
+                                value={notifications}
+                                disabled={updatingPush}
+                                onValueChange={handleToggleNotifications}
+                                trackColor={{ true: theme.primary || '#2563EB', false: theme.borderStrong }}
+                                accessibilityLabel="Push Notifications"
+                            />
+                        }
                     />
                     <SettingsItem
-                        icon="moon-outline"
-                        label="Dark Mode"
-                        sublabel="System morphing theme"
-                        color="#1E293B"
-                        rightElement={<Switch value={isDarkMode} onValueChange={toggleTheme} trackColor={{ true: '#4F46E5', false: theme.borderStrong }} />}
-                        onPress={toggleTheme}
+                        icon="color-palette-outline"
+                        label="Theme"
+                        sublabel={themeSummary}
+                        color={activePalette.swatch || theme.primary || '#2563EB'}
+                        onPress={() => router.push('/theme-settings')}
+                        rightElement={
+                            <View style={styles.themeMenuRight}>
+                                <View
+                                    style={[
+                                        styles.themePreviewDot,
+                                        {
+                                            backgroundColor: activePalette.swatch || activePalette.primary || theme.primary || '#2563EB',
+                                            borderColor: activePalette.swatchSecondary || theme.borderStrong,
+                                        },
+                                    ]}
+                                />
+                                <Ionicons name="chevron-forward" size={18} color={theme.borderStrong} />
+                            </View>
+                        }
                     />
                     <SettingsItem
                         icon="language-outline"
                         label="Language"
                         sublabel="English (United States)"
                         color="#10B981"
-                        onPress={() => alert("Language selection coming soon")}
+                        onPress={() => Alert.alert("Language", "Workspace language is currently set to English (IN/US).")}
+                    />
+                    <SettingsItem
+                        icon="git-network-outline"
+                        label="Connected Channels & Integrations"
+                        sublabel="WhatsApp Cloud & Web QR, Gmail, SMS, RCS, Social & Portals"
+                        color="#0F766E"
+                        onPress={() => router.push("/connected-channels" as any)}
+                    />
+                    <SettingsItem
+                        icon="calendar-outline"
+                        label="Site Visit Schedulers"
+                        sublabel="Share public booking forms & WhatsApp smart links"
+                        color="#EC4899"
+                        onPress={() => router.push("/site-visit-schedulers" as any)}
+                    />
+                    <SettingsItem
+                        icon="layers-outline"
+                        label="Floating Caller-ID Overlay"
+                        sublabel={
+                            overlayStatus.nativeAvailable
+                                ? (overlayStatus.enabled
+                                    ? (overlayStatus.permissionGranted
+                                        ? "Active · Shows CRM lead card over Android dialer"
+                                        : "Tap to allow 'Display over other apps'")
+                                    : "Disabled · In-app Call Banner only")
+                                : "Android Custom APK feature (Preference saved)"
+                        }
+                        color="#0EA5E9"
+                        rightElement={
+                            <Switch
+                                value={overlayStatus.enabled}
+                                onValueChange={handleToggleCallerOverlay}
+                                trackColor={{ true: '#0EA5E9', false: theme.borderStrong }}
+                                accessibilityLabel="Toggle floating caller ID overlay"
+                            />
+                        }
+                        onPress={() => handleToggleCallerOverlay(!overlayStatus.enabled)}
                     />
                 </View>
                 {/* Security Section */}
@@ -301,62 +458,88 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="finger-print-outline"
                         label="Biometric Lock"
-                        sublabel="Secure Face ID / Touch ID"
+                        sublabel={
+                            biometricCap.supported
+                                ? (biometrics
+                                    ? `Active · Locks app with ${biometricCap.label}`
+                                    : `Unlock app with ${biometricCap.label}`)
+                                : (biometricCap.reason || "Device hardware / enrollment unavailable")
+                        }
                         color="#EC4899"
-                        rightElement={<Switch value={biometrics} onValueChange={setBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
+                        onPress={() => handleToggleBiometrics(!biometrics)}
+                        rightElement={<Switch value={biometrics} onValueChange={handleToggleBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
                     />
                     <SettingsItem
                         icon="shield-checkmark-outline"
                         label="Two-Factor Auth"
-                        sublabel="Extra layer of protection"
+                        sublabel="Managed by workspace admin"
                         color="#8B5CF6"
-                        onPress={() => alert("Security settings feature coming soon")}
+                        onPress={() => Alert.alert("Two-Factor Auth", "2FA policy is managed centrally by your CRM administrator.")}
                     />
                     <SettingsItem
                         icon="key-outline"
                         label="Change Password"
+                        sublabel="Update account password securely"
                         color="#F59E0B"
-                        onPress={() => alert("Password reset initiated via email")}
+                        onPress={handleChangePassword}
+                    />
+                    <SettingsItem
+                        icon="shield-half-outline"
+                        label="Refresh Role Permissions"
+                        sublabel={refreshingPerms ? "Syncing role capabilities..." : "Reload access rights from server"}
+                        color="#0F766E"
+                        onPress={refreshingPerms ? undefined : handleRefreshPermissions}
+                        rightElement={refreshingPerms ? <ActivityIndicator size="small" color="#0F766E" /> : undefined}
                     />
                 </View>
+
+                <SectionHeader title="Offline Queue & Sync" />
+                <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                    {(migrationError || migrationStatus === 'blocked' || migrationStatus === 'corrupted') && (
+                        <View style={styles.queueAlertBanner}>
+                            <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                            <Text style={styles.queueAlertText}>
+                                {migrationStatus === 'corrupted'
+                                    ? 'Offline queue recovery requires attention. Stored legacy/queued records remain preserved.'
+                                    : migrationError || 'Offline queue migration blocked; queued records remain preserved.'}
+                            </Text>
+                        </View>
+                    )}
+                    {capacityExceeded && (
+                        <View style={[styles.queueAlertBanner, { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }]}>
+                            <Ionicons name="warning-outline" size={18} color="#B45309" />
+                            <Text style={[styles.queueAlertText, { color: '#92400E' }]}>
+                                Queue capacity reached (25+). Sync pending items or clear locally stored conflict records before adding new offline updates.
+                            </Text>
+                        </View>
+                    )}
+                    <SettingsItem
+                        icon="cloud-upload-outline"
+                        label="Sync Offline Queue"
+                        sublabel={`${isConnected === false ? 'Offline' : 'Online'} · ${pendingCount} pending · ${failedCount} failed · ${conflictCount} conflicts`}
+                        color="#3B82F6"
+                        onPress={handleSyncOfflineQueue}
+                        rightElement={isSyncing ? <ActivityIndicator size="small" color="#3B82F6" /> : undefined}
+                    />
+                    {conflictCount > 0 && (
+                        <SettingsItem
+                            icon="trash-outline"
+                            label="Clear Conflict Records"
+                            sublabel={`Remove ${conflictCount} locally stored conflict record(s)`}
+                            color="#EF4444"
+                            onPress={handleClearConflicts}
+                        />
+                    )}
+                </View>
+
                 <SectionHeader title="System & Debug" />
                 <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
                     <SettingsItem
-                        icon="cloud-upload-outline"
-                        label="Offline Field Queue"
-                        sublabel={
-                            outboxCount > 0 || conflictCount > 0
-                                ? `${outboxCount} pending • ${conflictCount} conflicts`
-                                : "All inspections & handovers synced"
-                        }
-                        color="#0F766E"
-                        rightElement={
-                            syncingOutbox ? (
-                                <ActivityIndicator size="small" color="#0F766E" />
-                            ) : (
-                                <View style={{ backgroundColor: '#0F766E18', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                                    <Text style={{ color: '#0F766E', fontSize: 12, fontWeight: '700' }}>Sync Now</Text>
-                                </View>
-                            )
-                        }
-                        onPress={handleFlushOutbox}
-                    />
-                    <SettingsItem
-                        icon="server-outline"
-                        label="CRM Server Endpoint"
-                        sublabel={String(api.defaults.baseURL || 'Default')}
-                        color="#6366F1"
-                        onPress={() => {
-                            setCustomApiUrl(String(api.defaults.baseURL || ''));
-                            setServerModalVisible(true);
-                        }}
-                    />
-                    <SettingsItem
-                        icon="cloud-download-outline"
-                        label="Refresh Permissions & Cache"
-                        sublabel="Pull latest RBAC role rights"
-                        color="#3B82F6"
-                        onPress={handleSyncPermissions}
+                        icon="refresh-circle-outline"
+                        label="Refresh Queue Counts"
+                        sublabel="Verify protected SecureStore queue state"
+                        color="#64748B"
+                        onPress={() => refreshQueueStats()}
                     />
                     <SettingsItem
                         icon="call-outline"
@@ -374,80 +557,19 @@ export default function SettingsScreen() {
                     <SettingsItem
                         icon="information-circle-outline"
                         label="About App"
-                        sublabel="Version 3.1.0 (Classic + Rental Field Ops)"
+                        sublabel={`Version ${appVersion} (Enterprise)`}
                         color="#64748B"
-                        onPress={() => alert("Bharat Properties CRM v3.1.0\nDual-Mode Enterprise + Rental Field Ops")}
+                        onPress={() => {
+                            const msg = `Bharat Properties CRM v${appVersion}\nStable Release`;
+                            if (Platform.OS === "web") alert(msg);
+                            else Alert.alert("About App", msg);
+                        }}
                     />
                 </View>
 
-                <Modal
-                    visible={serverModalVisible}
-                    transparent
-                    animationType="fade"
-                    onRequestClose={() => setServerModalVisible(false)}
-                >
-                    <View style={styles.modalBackdrop}>
-                        <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>CRM API Endpoint</Text>
-                            <Text style={{ fontSize: 12, color: theme.textSecondary, marginBottom: 12 }}>
-                                Switch between local LAN CRM backend and production API server.
-                            </Text>
-                            <View style={{ gap: 8, marginBottom: 12 }}>
-                                {[
-                                    { label: 'Localhost (:4001)', url: 'http://localhost:4001/api' },
-                                    { label: `Office LAN (${LAN_URL})`, url: LAN_URL },
-                                    { label: 'Production Cloud', url: PROD_URL },
-                                ].map((preset) => (
-                                    <TouchableOpacity
-                                        key={preset.url}
-                                        style={[styles.presetBtn, { borderColor: theme.borderStrong }]}
-                                        onPress={async () => {
-                                            await setApiBaseUrl(preset.url);
-                                            setCustomApiUrl(preset.url);
-                                            setServerModalVisible(false);
-                                            Alert.alert("API Updated", `Connected to ${preset.url}`);
-                                        }}
-                                    >
-                                        <Text style={{ fontSize: 13, fontWeight: '700', color: theme.text }}>{preset.label}</Text>
-                                    </TouchableOpacity>
-                                ))}
-                            </View>
-                            <TextInput
-                                value={customApiUrl}
-                                onChangeText={setCustomApiUrl}
-                                placeholder="http://192.168.1.x:4001/api"
-                                placeholderTextColor={theme.textLight}
-                                autoCapitalize="none"
-                                style={[styles.urlInput, { color: theme.text, borderColor: theme.borderStrong, backgroundColor: theme.background }]}
-                            />
-                            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
-                                <TouchableOpacity
-                                    style={[styles.modalBtn, { backgroundColor: theme.border }]}
-                                    onPress={async () => {
-                                        await resetApiBaseUrl();
-                                        setServerModalVisible(false);
-                                    }}
-                                >
-                                    <Text style={{ fontWeight: '700', color: theme.text }}>Reset</Text>
-                                </TouchableOpacity>
-                                <TouchableOpacity
-                                    style={[styles.modalBtn, { backgroundColor: '#2563EB', flex: 1 }]}
-                                    onPress={async () => {
-                                        await setApiBaseUrl(customApiUrl);
-                                        setServerModalVisible(false);
-                                        Alert.alert("Saved", `Active API URL: ${customApiUrl}`);
-                                    }}
-                                >
-                                    <Text style={{ fontWeight: '700', color: '#fff' }}>Apply Custom URL</Text>
-                                </TouchableOpacity>
-                            </View>
-                        </View>
-                    </View>
-                </Modal>
-
                 <TouchableOpacity 
                     style={[styles.logoutBtn, { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.15)' : '#FEF2F2' }]}
-                    onPress={logout}
+                    onPress={handleLogoutPress}
                 >
                     <Ionicons name="log-out-outline" size={20} color="#EF4444" />
                     <Text style={styles.logoutText}>Log Out</Text>
@@ -458,7 +580,7 @@ export default function SettingsScreen() {
                     <Text style={[styles.footerVersion, { color: theme.borderStrong }]}>© 2026 Bharat Properties CRM</Text>
                 </View>
             </ScrollView>
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -491,13 +613,8 @@ const styles = StyleSheet.create({
     footer: { alignItems: 'center', marginBottom: 50 },
     footerText: { fontSize: 13, fontWeight: "700" },
     footerVersion: { fontSize: 11, fontWeight: "600", marginTop: 4 },
-    modeOptionCard: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 14, borderWidth: 1.5, marginBottom: 8 },
-    chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-    capChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1 },
-    modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 },
-    modalCard: { borderRadius: 20, borderWidth: 1, padding: 18 },
-    modalTitle: { fontSize: 17, fontWeight: '800', marginBottom: 4 },
-    presetBtn: { borderWidth: 1, borderRadius: 10, padding: 10 },
-    urlInput: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
-    modalBtn: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+    queueAlertBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 10, marginBottom: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' },
+    queueAlertText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#991B1B' },
+    themeMenuRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    themePreviewDot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1.5 },
 });

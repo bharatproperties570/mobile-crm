@@ -61,32 +61,55 @@ async function withRetry<T>(fn: () => Promise<T>, retries = 2, delay = 1000): Pr
     try {
         return await fn();
     } catch (err: any) {
-        // Don't retry on certain status codes (401, 403, 404, 400)
+        // Don't retry client errors, rate limits, inventory write locks, or committed partial responses
         const status = err?.response?.status;
-        if (status && [400, 401, 403, 404].includes(status)) {
+        const backendErrorCode = err?.response?.data?.error || err?.response?.data?.code;
+        if (status && [400, 401, 403, 404, 409, 422, 429].includes(status)) {
+            throw err;
+        }
+        if (status === 503 && (backendErrorCode === 'INVENTORY_WRITE_LOCK_ACTIVE' || err?.response?.data?.activityCommitted === true)) {
             throw err;
         }
 
+        const method = String(err?.config?.method || '').toUpperCase();
+        if (method === 'POST' || method === 'PATCH') {
+            const headers = err?.config?.headers;
+            const idemKey =
+                typeof headers?.get === 'function'
+                    ? headers.get('X-Idempotency-Key') || headers.get('x-idempotency-key') || headers.get('idempotency-key')
+                    : headers?.['X-Idempotency-Key'] || headers?.['x-idempotency-key'] || headers?.['idempotency-key'];
+            if (!idemKey) {
+                throw err;
+            }
+        }
+
+        const effectiveDelay = process.env.NODE_ENV === "test" ? Math.min(delay, 10) : delay;
         if (retries <= 0) throw err;
         console.log(`[withRetry] Retrying... (${retries} left)`);
-        await new Promise(resolve => setTimeout(resolve, delay));
+        await new Promise(resolve => setTimeout(resolve, effectiveDelay));
         return withRetry(fn, retries - 1, delay * 2);
     }
 }
 
-/**
- * Safe API call wrapper for list endpoints.
- */
-export async function safeApiCall<T>(fn: () => Promise<any>): Promise<{
+export interface SafeApiResponse<T> {
     data: T[];
     total: number;
     activeCount?: number;
     inactiveCount?: number;
     stats?: any;
-    error: string | null
-}> {
+    error: string | null;
+    httpStatus?: number;
+    backendCode?: string;
+    backendError?: string;
+    backendMessage?: string;
+}
+
+/**
+ * Safe API call wrapper for list endpoints.
+ */
+export async function safeApiCall<T>(fn: () => Promise<any>): Promise<SafeApiResponse<T>> {
     try {
-        const res = await withRetry(fn);
+        const res = await fn();
         return {
             data: extractList(res),
             total: extractTotal(res),
@@ -96,41 +119,111 @@ export async function safeApiCall<T>(fn: () => Promise<any>): Promise<{
             error: null
         };
     } catch (err: any) {
-        const msg =
-            err?.response?.data?.message ||
-            err?.response?.data?.error ||
-            err?.message ||
-            "Network error — check your connection";
-        console.log("[safeApiCall] Network Alert:", msg, err?.response?.status);
-        return { data: [], total: 0, error: msg };
+        const backendMessage = err?.response?.data?.message;
+        const backendError = err?.response?.data?.error;
+        const backendCode =
+            err?.response?.data?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
+        const httpStatus = err?.response?.status;
+        const msg = backendMessage || backendError || err?.message || "Network error — check your connection";
+        
+        console.log("[safeApiCall] Network Alert:", msg, httpStatus);
+        return { 
+            data: [], 
+            total: 0, 
+            error: msg,
+            httpStatus,
+            backendCode,
+            backendError,
+            backendMessage
+        };
     }
+}
+
+export interface SafeApiSingleResponse<T> {
+    data: T | null;
+    raw?: any;
+    error: string | null;
+    httpStatus?: number;
+    backendCode?: string;
+    backendError?: string;
+    backendMessage?: string;
+    activityCommitted?: boolean;
+    partial?: boolean;
+    idempotentReplay?: boolean;
+    failedRetryEffects?: string[];
 }
 
 /**
  * Safe API call wrapper for single-resource endpoints.
  */
-export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<{ data: T | null; error: string | null }> {
+export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<SafeApiSingleResponse<T>> {
     try {
         const res = await withRetry(fn);
         
-        // Axios response body
-        const body = res.data || res;
+        // Handle both raw Axios responses ({ status, data }) and unwrapped service payloads ({ success, data })
+        const body =
+            res && typeof res.success === 'boolean'
+                ? res
+                : res?.data !== undefined
+                    ? res.data
+                    : res;
 
-        // If backend returns { success: true, data: { ... } }
+        // If backend (or service reconciler) returns { success: true, data: { ... } }
         if (body && body.success === true && body.data && typeof body.data === 'object' && !Array.isArray(body.data)) {
-            return { data: body.data, error: null };
+            return {
+                data: body.data,
+                raw: body,
+                error: null,
+                ...(body.activityCommitted === true ? { activityCommitted: true } : {}),
+                ...(body.partial === true ? { partial: true } : {}),
+                ...(body.idempotentReplay === true ? { idempotentReplay: true } : {}),
+                ...(Array.isArray(body.failedRetryEffects) ? { failedRetryEffects: body.failedRetryEffects } : {}),
+            };
         }
 
         // Standard fallback (for [ ] or { ... } directly)
-        const data = res.data && !Array.isArray(res.data) ? res.data : res;
-        return { data, error: null };
+        const data = res && typeof res.success === 'boolean'
+            ? (res.data && !Array.isArray(res.data) ? res.data : res)
+            : (res?.data && !Array.isArray(res.data) ? res.data : res);
+        return { data, raw: body, error: null };
     } catch (err: any) {
-        const msg =
-            err?.response?.data?.message ||
-            err?.response?.data?.error ||
-            err?.message ||
-            "Network error";
-        return { data: null, error: msg };
+        const respData = err?.response?.data;
+        const backendMessage = respData?.message;
+        const backendError = respData?.error;
+        const backendCode =
+            respData?.code ||
+            (typeof backendError === "string" && /^[A-Z][A-Z0-9_]+$/.test(backendError)
+                ? backendError
+                : undefined);
+        const httpStatus = err?.response?.status;
+
+        if (httpStatus === 503 && respData?.activityCommitted === true && respData?.data) {
+            return {
+                data: respData.data,
+                error: null,
+                httpStatus,
+                backendCode,
+                backendError,
+                backendMessage,
+                activityCommitted: true,
+                partial: true,
+                failedRetryEffects: Array.isArray(respData.failedRetryEffects) ? respData.failedRetryEffects : [],
+            };
+        }
+
+        const msg = backendMessage || backendError || err?.message || "Network error";
+        
+        return { 
+            data: null, 
+            error: msg,
+            httpStatus,
+            backendCode,
+            backendError,
+            backendMessage
+        };
     }
 }
 
@@ -139,14 +232,20 @@ export async function safeApiCallSingle<T>(fn: () => Promise<any>): Promise<{ da
  * Handles objects with lookup_value, name, or fullName keys, systems strings, and arrays.
  */
 export function lookupVal(field: unknown): string {
-    if (!field) return "—";
+    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") return "—";
     if (Array.isArray(field)) {
-        return field.map(f => lookupVal(f)).filter(v => v !== "—").join(", ") || "—";
+        return field.map(f => lookupVal(f)).filter(v => v && v !== "—").join(", ") || "—";
     }
     if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field) return (field as any).lookup_value ?? "—";
-        if ("name" in field) return (field as any).name ?? "—";
-        if ("fullName" in field) return (field as any).fullName ?? "—";
+        const obj = field as any;
+        const resolved = obj.lookup_value ?? obj.fullName ?? obj.name ?? obj.label ?? obj.value;
+        if (resolved !== undefined && resolved !== null && typeof resolved !== "object") {
+            const s = String(resolved).trim();
+            return s && !/^[a-f0-9]{24}$/i.test(s) ? s : "—";
+        }
+        return "—";
     }
-    return String(field);
+    const str = String(field).trim();
+    if (!str || str === "[object Object]" || /^[a-f0-9]{24}$/i.test(str)) return "—";
+    return str;
 }

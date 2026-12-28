@@ -6,7 +6,7 @@ import {
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
-import { useAuth } from '@/context/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
 import { RentalAccessGuard, RentalScreenHeader } from '@/components/RentalAccessGuard';
 import {
     getCurrentPositionBestEffort,
@@ -19,7 +19,7 @@ import {
 
 export default function RentalVisitToursScreen() {
     const { theme } = useTheme();
-    const { hasRentalFieldAccess } = useAuth();
+    const { hasRentalCapability } = usePermissions();
     const { id: paramBatchId } = useLocalSearchParams<{ id?: string }>();
 
     const [loading, setLoading] = useState(true);
@@ -55,7 +55,7 @@ export default function RentalVisitToursScreen() {
     }, [loadBatches]);
 
     const activeBatch = batches.find((b) => b._id === selectedBatchId) || batches[0] || null;
-    const canReveal = hasRentalFieldAccess('contactReveal');
+    const canReveal = hasRentalCapability('contactReveal');
 
     const handleRevealPhone = async (contactId: string, entityType: 'contact' | 'lead', label: string) => {
         if (!canReveal) {
@@ -88,6 +88,21 @@ export default function RentalVisitToursScreen() {
             .filter(Boolean);
         try {
             const res = await optimizeVisitStops(propIds);
+            const orderedIds: string[] = Array.isArray(res?.orderedIds) ? res.orderedIds.map(String) : [];
+            if (orderedIds.length > 0 && activeBatch?._id) {
+                const orderMap = new Map(orderedIds.map((id, i) => [id, i]));
+                setBatches((prev) =>
+                    prev.map((b) => {
+                        if (b._id !== activeBatch._id || !Array.isArray(b.visits)) return b;
+                        const sortedVisits = [...b.visits].sort((v1, v2) => {
+                            const id1 = String(v1.propertyId?._id || v1.propertyId || '');
+                            const id2 = String(v2.propertyId?._id || v2.propertyId || '');
+                            return (orderMap.get(id1) ?? 999) - (orderMap.get(id2) ?? 999);
+                        });
+                        return { ...b, visits: sortedVisits };
+                    })
+                );
+            }
             Alert.alert(
                 res?.optimized ? 'Route Optimized' : 'Route Checked',
                 res?.optimized
@@ -133,7 +148,7 @@ export default function RentalVisitToursScreen() {
                 visit._id,
                 {
                     status: 'Started',
-                    ...(gps ? { gpsCheckIn: { lat: gps.latitude, lng: gps.longitude, capturedAt: gps.capturedAt } } : {}),
+                    ...(gps ? { gpsCheckIn: { latitude: gps.latitude, longitude: gps.longitude, capturedAt: gps.capturedAt } } : {}),
                 },
                 `Start Stop ${visit.propertyId?.unitNo || ''}`
             );
@@ -276,11 +291,11 @@ export default function RentalVisitToursScreen() {
                                                 <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Open Tour Map</Text>
                                             </TouchableOpacity>
                                             <TouchableOpacity
-                                                style={[styles.tourBtn, { backgroundColor: '#0F766E18' }]}
+                                                style={[styles.tourBtn, { backgroundColor: '#2563EB18' }]}
                                                 onPress={handleOptimizeRoute}
                                             >
-                                                <Ionicons name="git-branch-outline" size={16} color="#0F766E" />
-                                                <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 12 }}>Optimize</Text>
+                                                <Ionicons name="git-branch-outline" size={16} color="#2563EB" />
+                                                <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Optimize</Text>
                                             </TouchableOpacity>
                                             {activeBatch.tenantLeadId?._id && canReveal ? (
                                                 <TouchableOpacity
@@ -379,7 +394,7 @@ export default function RentalVisitToursScreen() {
                                 {(['Hot', 'Warm', 'Cold', 'Not Interested'] as const).map((lvl) => (
                                     <TouchableOpacity
                                         key={lvl}
-                                        style={[styles.pillChoice, { borderColor: interestLevel === lvl ? '#0F766E' : theme.borderStrong, backgroundColor: interestLevel === lvl ? '#0F766E18' : 'transparent' }]}
+                                        style={[styles.pillChoice, { borderColor: interestLevel === lvl ? '#2563EB' : theme.borderStrong, backgroundColor: interestLevel === lvl ? '#2563EB18' : 'transparent' }]}
                                         onPress={() => setInterestLevel(lvl)}
                                     >
                                         <Text style={{ fontSize: 12, fontWeight: '700', color: theme.text }}>{lvl}</Text>
@@ -388,7 +403,7 @@ export default function RentalVisitToursScreen() {
                             </View>
                             <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textMuted, marginBottom: 6 }}>NEXT ACTION</Text>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
-                                {['Apply Now', 'Second Visit', 'Follow Up Call', 'Negotiate Terms', 'Drop Property'].map((act) => (
+                                {['Shortlist for Offer', 'Second Visit', 'Follow Up Call', 'Negotiate Rent', 'Proceed to Application', 'Drop Property'].map((act) => (
                                     <TouchableOpacity
                                         key={act}
                                         style={[styles.pillChoice, { borderColor: nextAction === act ? '#2563EB' : theme.borderStrong, backgroundColor: nextAction === act ? '#2563EB18' : 'transparent' }]}

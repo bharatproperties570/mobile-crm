@@ -10,12 +10,16 @@ import { useLookup } from "@/context/LookupContext";
 import * as ImagePicker from 'expo-image-picker';
 import { getSizeLabel } from "@/utils/format.utils";
 import api from "@/services/api";
+import { uploadPhase11Document } from "@/services/documents.service";
+import { validateUploadAsset } from "@/utils/uploadPolicy";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { FormCard, FormSectionHeader, FormSelectorModal, useFormTheme } from "@/components/form/FormPrimitives";
 
 export default function AddBuiltupDetailsScreen() {
     const router = useRouter();
     const { id, type } = useLocalSearchParams<{ id: string; type: string }>();
     const { theme } = useTheme();
-    const { propertyConfig, masterFields, getLookupValue } = useLookup();
+    const { propertyConfig, masterFields, getLookupValue, getLookupsByType } = useLookup();
 
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -58,11 +62,13 @@ export default function AddBuiltupDetailsScreen() {
             
             setEntityData(data);
 
-            const subCatVal = getLookupValue('SubCategory', data.subCategory) || data.subCategory || '';
-            const bTypeVal = getLookupValue('BuiltupType', data.builtupType) || data.builtupType || '';
-            
-            if (subCatVal && subCatVal !== "—") setSubCategory({ name: subCatVal, _id: data.subCategory });
-            if (bTypeVal && bTypeVal !== "—") setBuiltupType({ name: bTypeVal, _id: data.builtupType });
+            const subCatVal = getLookupValue('SubCategory', data.subCategory);
+            const bTypeVal = getLookupValue('BuiltupType', data.builtupType);
+            const subCatId = typeof data.subCategory === 'object' && data.subCategory !== null ? data.subCategory._id : data.subCategory;
+            const bTypeId = typeof data.builtupType === 'object' && data.builtupType !== null ? data.builtupType._id : data.builtupType;
+
+            if (subCatVal && subCatVal !== "—") setSubCategory({ name: subCatVal, _id: subCatId });
+            if (bTypeVal && bTypeVal !== "—") setBuiltupType({ name: bTypeVal, _id: bTypeId });
 
             const initialDetails = (data.builtupDetails && data.builtupDetails.length > 0)
                 ? data.builtupDetails.map((row: any) => ({
@@ -71,9 +77,10 @@ export default function AddBuiltupDetailsScreen() {
                     length: row.length || '',
                     width: row.width || '',
                     totalArea: row.totalArea || '',
-                    imageUrl: row.imageUrl || ''
+                    imageUrl: row.imageUrl || '',
+                    documentId: row.documentId || ''
                 }))
-                : [{ floor: 'Ground Floor', cluster: '', length: '', width: '', totalArea: '', imageUrl: '' }];
+                : [{ floor: 'Ground Floor', cluster: '', length: '', width: '', totalArea: '', imageUrl: '', documentId: '' }];
             setBuiltupDetails(initialDetails);
             
             if (data.occupationDate) {
@@ -100,7 +107,8 @@ export default function AddBuiltupDetailsScreen() {
 
     const categoryName = useMemo(() => {
         if (!entityData) return 'Residential';
-        return getLookupValue('Category', entityData.category) || entityData.category || 'Residential';
+        const resolved = getLookupValue('Category', entityData.category);
+        return resolved && resolved !== '—' ? resolved : 'Residential';
     }, [entityData, getLookupValue]);
 
     const sizeType = useMemo(() => {
@@ -110,7 +118,7 @@ export default function AddBuiltupDetailsScreen() {
         if (resolvedProp && resolvedProp !== "—") return resolvedProp;
         const resolvedSize = getLookupValue('Size', rawId);
         if (resolvedSize && resolvedSize !== "—") return resolvedSize;
-        return rawId;
+        return /^[a-f0-9]{24}$/i.test(String(rawId).trim()) ? '' : String(rawId || '');
     }, [entityData, getLookupValue]);
 
     const sizeLabelDisplay = useMemo(() => {
@@ -222,6 +230,18 @@ export default function AddBuiltupDetailsScreen() {
     };
 
     const uploadRowImage = async (index: number, asset: any) => {
+        const check = validateUploadAsset(asset, { imagesOnly: true });
+        if (!check.valid || !check.normalizedMimeType || !check.normalizedFileName) {
+            Alert.alert(
+                check.reason === 'VIDEO_NOT_SUPPORTED' ? "Video Unavailable" : "Unsupported Image",
+                check.message || "Only JPEG and PNG images up to 25 MB are supported."
+            );
+            return;
+        }
+
+        const targetEntityType = type === 'Deal' ? 'Deal' : 'Inventory';
+        const existingDocId = builtupDetails[index]?.documentId || null;
+
         setBuiltupDetails(prev => {
             const updated = [...prev];
             updated[index] = { ...updated[index], uploading: true };
@@ -229,35 +249,35 @@ export default function AddBuiltupDetailsScreen() {
         });
 
         try {
-            const formData = new FormData();
-            formData.append("file", {
-                uri: asset.uri,
-                name: asset.fileName || `upload_${Date.now()}.jpg`,
-                type: asset.mimeType || "image/jpeg"
-            } as any);
+            const uploaded = await uploadPhase11Document(
+                targetEntityType,
+                String(id || ''),
+                asset,
+                {
+                    imagesOnly: true,
+                    docCategory: 'Built-Up',
+                    docType: 'Image',
+                    name: check.normalizedFileName,
+                    existingDocumentId: existingDocId || undefined,
+                }
+            );
 
-            const res = await api.post('/upload', formData, {
-                headers: { 
-                    'Content-Type': 'multipart/form-data',
-                    'Accept': 'application/json' 
-                },
-                transformRequest: (data) => data
+            // Store logical documentId only; local preview URI is kept solely in memory for UI rendering
+            setBuiltupDetails(prev => {
+                const updated = [...prev];
+                updated[index] = {
+                    ...updated[index],
+                    documentId: uploaded.documentId,
+                    uploadState: uploaded.state,
+                    imageUrl: asset.uri,
+                    uploading: false,
+                };
+                return updated;
             });
-
-            if (res.data && res.data.success) {
-                const uploadedUrl = res.data.url;
-                setBuiltupDetails(prev => {
-                    const updated = [...prev];
-                    updated[index] = { ...updated[index], imageUrl: uploadedUrl, uploading: false };
-                    return updated;
-                });
-                if (!heroImage) setHeroImage(uploadedUrl);
-            } else {
-                throw new Error("Upload failed server side");
-            }
-        } catch (error) {
+        } catch (error: any) {
             console.error("Upload error:", error);
-            Alert.alert("Upload Failed", "Could not upload image.");
+            const message = error?.response?.data?.message || error?.response?.data?.error || error?.message || "Could not upload image.";
+            Alert.alert("Upload Failed", message);
             setBuiltupDetails(prev => {
                 const updated = [...prev];
                 updated[index] = { ...updated[index], uploading: false };
@@ -287,21 +307,32 @@ export default function AddBuiltupDetailsScreen() {
                 possessionStatus: possessionStatus,
                 furnishType: furnishType,
                 furnishedItems: furnishType === 'Unfurnished' ? '' : furnishedItems.join(', '),
-                builtupDetails: builtupDetails.map(row => ({
-                    floor: row.floor,
-                    cluster: row.cluster,
-                    length: row.length === '' ? null : Number(row.length),
-                    width: row.width === '' ? null : Number(row.width),
-                    totalArea: row.totalArea === '' ? null : Number(row.totalArea),
-                    imageUrl: row.imageUrl || ''
-                }))
+                builtupDetails: builtupDetails.map(row => {
+                    const baseRow: any = {
+                        floor: row.floor,
+                        cluster: row.cluster,
+                        length: row.length === '' ? null : Number(row.length),
+                        width: row.width === '' ? null : Number(row.width),
+                        totalArea: row.totalArea === '' ? null : Number(row.totalArea),
+                    };
+                    // Never send client/signed/local imageUrl when Phase 11 documentId is attached
+                    if (row.documentId) {
+                        baseRow.documentId = row.documentId;
+                    } else {
+                        baseRow.imageUrl = row.imageUrl || '';
+                    }
+                    return baseRow;
+                })
             };
 
             if (type === 'Deal') {
-                payload.websiteMetadata = {
-                    ...entityData.websiteMetadata,
-                    featuredImage: heroImage
-                };
+                const isSafeRemoteUrl = typeof heroImage === 'string' && /^https?:\/\//i.test(heroImage);
+                if (isSafeRemoteUrl) {
+                    payload.websiteMetadata = {
+                        ...entityData?.websiteMetadata,
+                        featuredImage: heroImage
+                    };
+                }
             }
 
             const endpoint = type === 'Deal' ? `/deals/${id}` : `/inventory/${id}`;
@@ -354,19 +385,20 @@ export default function AddBuiltupDetailsScreen() {
         }
     };
 
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
+    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color="#2563EB" /></View>;
 
     return (
-        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                <TouchableOpacity onPress={handleGoBack} style={styles.backBtn}>
-                    <Ionicons name="arrow-back" size={24} color={theme.text} />
-                </TouchableOpacity>
-                <Text style={[styles.headerTitle, { color: theme.text }]}>Add Builtup Details</Text>
-                <TouchableOpacity onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator size="small" color={theme.primary} /> : <Text style={[styles.saveBtn, { color: theme.primary }]}>Save</Text>}
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: theme.background }]}>
+            <FormHeroHeader
+                title="Add Builtup Details"
+                subtitle="Floor & Construction Specs"
+                badgeLabel="BUILTUP"
+                onBack={handleGoBack}
+                rightActionLabel="Save"
+                onRightAction={handleSave}
+                rightActionDisabled={saving}
+                rightActionLoading={saving}
+            />
             <ScrollView contentContainerStyle={styles.content}>
                 {/* Context Box */}
                 <View style={[styles.readOnlyBox, { backgroundColor: theme.border + '30', borderColor: theme.border }]}>
@@ -410,9 +442,9 @@ export default function AddBuiltupDetailsScreen() {
                 {/* Builtup Details Rows */}
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                     <Text style={[styles.label, { color: theme.text, marginBottom: 0 }]}>FLOOR-WISE BUILTUP DETAILS</Text>
-                    <TouchableOpacity onPress={handleAddBuiltupRow} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.primary + '20', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}>
-                        <Ionicons name="add" size={16} color={theme.primary} />
-                        <Text style={{ color: theme.primary, fontSize: 12, fontWeight: '700', marginLeft: 4 }}>Add Row</Text>
+                    <TouchableOpacity onPress={handleAddBuiltupRow} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#2563EB18', borderWidth: 1, borderColor: '#2563EB35', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}>
+                        <Ionicons name="add" size={16} color="#2563EB" />
+                        <Text style={{ color: '#2563EB', fontSize: 12, fontWeight: '700', marginLeft: 4 }}>Add Row</Text>
                     </TouchableOpacity>
                 </View>
 
@@ -445,14 +477,16 @@ export default function AddBuiltupDetailsScreen() {
                                     <TouchableOpacity onPress={() => updateBuiltupRow(idx, 'imageUrl', '')} style={{ marginLeft: 10, padding: 8, backgroundColor: '#fee2e2', borderRadius: 8 }}>
                                         <Ionicons name="close" size={16} color="#ef4444" />
                                     </TouchableOpacity>
-                                    <TouchableOpacity onPress={() => setHeroImage(row.imageUrl)} style={{ marginLeft: 10, padding: 8, backgroundColor: heroImage === row.imageUrl ? '#fef3c7' : theme.border, borderRadius: 8 }}>
-                                        <Ionicons name={heroImage === row.imageUrl ? "star" : "star-outline"} size={16} color={heroImage === row.imageUrl ? "#d97706" : theme.textLight} />
-                                    </TouchableOpacity>
+                                    {typeof row.imageUrl === 'string' && /^https?:\/\//i.test(row.imageUrl) && (
+                                        <TouchableOpacity onPress={() => setHeroImage(row.imageUrl)} style={{ marginLeft: 10, padding: 8, backgroundColor: heroImage === row.imageUrl ? '#fef3c7' : theme.border, borderRadius: 8 }}>
+                                            <Ionicons name={heroImage === row.imageUrl ? "star" : "star-outline"} size={16} color={heroImage === row.imageUrl ? "#d97706" : theme.textLight} />
+                                        </TouchableOpacity>
+                                    )}
                                 </View>
                             ) : row.uploading ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                    <ActivityIndicator size="small" color={theme.primary} />
-                                    <Text style={{ marginLeft: 8, color: theme.primary, fontSize: 12 }}>Uploading...</Text>
+                                    <ActivityIndicator size="small" color="#2563EB" />
+                                    <Text style={{ marginLeft: 8, color: '#2563EB', fontSize: 12 }}>Uploading...</Text>
                                 </View>
                             ) : (
                                 <TouchableOpacity onPress={() => pickImage(idx)} style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: theme.textLight, padding: 8, borderRadius: 8 }}>
@@ -470,7 +504,13 @@ export default function AddBuiltupDetailsScreen() {
                 <View style={styles.row}>
                     <View style={styles.col}>
                         <Text style={[styles.label, { color: theme.textLight }]}>POSSESSION STATUS</Text>
-                        <TouchableOpacity style={[styles.input, { borderColor: theme.border }]} onPress={() => openModal('possessionStatus', [{ name: 'Ready to Move' }, { name: 'Under Construction' }])}>
+                        <TouchableOpacity
+                            style={[styles.input, { borderColor: theme.border }]}
+                            onPress={() => {
+                                const dynamicPoss = getLookupsByType('PossessionStatus').map((l: any) => ({ name: l.lookup_value }));
+                                openModal('possessionStatus', dynamicPoss.length > 0 ? dynamicPoss : [{ name: 'Ready to Move' }, { name: 'Under Construction' }]);
+                            }}
+                        >
                             <Text style={{ color: possessionStatus ? theme.text : theme.textLight }}>{possessionStatus || "Select"}</Text>
                             <Ionicons name="chevron-down" size={16} color={theme.textLight} />
                         </TouchableOpacity>
@@ -481,10 +521,31 @@ export default function AddBuiltupDetailsScreen() {
                     </View>
                 </View>
 
+                <View style={styles.section}>
+                    <Text style={[styles.label, { color: theme.textLight }]}>OCCUPATION DATE (YYYY-MM-DD)</Text>
+                    <TextInput
+                        style={[styles.input, { borderColor: theme.border, color: theme.text }]}
+                        placeholder="YYYY-MM-DD"
+                        placeholderTextColor={theme.textLight}
+                        value={occupationDate}
+                        onChangeText={setOccupationDate}
+                    />
+                </View>
+
                 {/* Furnishing */}
                 <View style={styles.section}>
                     <Text style={[styles.label, { color: theme.textLight }]}>FURNISH STATUS</Text>
-                    <TouchableOpacity style={[styles.input, { borderColor: theme.border }]} onPress={() => openModal('furnishType', [{ name: 'Fully Furnished' }, { name: 'Semi Furnished' }, { name: 'Unfurnished' }])}>
+                    <TouchableOpacity
+                        style={[styles.input, { borderColor: theme.border }]}
+                        onPress={() => {
+                            const dynamicFurnish = [
+                                ...getLookupsByType('FurnishType'),
+                                ...getLookupsByType('FurnishingStatus')
+                            ].map((l: any) => ({ name: l.lookup_value }));
+                            const uniqueFurnish = Array.from(new Map(dynamicFurnish.map(item => [item.name, item])).values());
+                            openModal('furnishType', uniqueFurnish.length > 0 ? uniqueFurnish : [{ name: 'Fully Furnished' }, { name: 'Semi Furnished' }, { name: 'Unfurnished' }]);
+                        }}
+                    >
                         <Text style={{ color: furnishType ? theme.text : theme.textLight }}>{furnishType || "Select Status"}</Text>
                         <Ionicons name="chevron-down" size={16} color={theme.textLight} />
                     </TouchableOpacity>
@@ -502,7 +563,7 @@ export default function AddBuiltupDetailsScreen() {
                                 onChangeText={setCurrentFurnishedItem} 
                                 onSubmitEditing={handleAddFurnishedItem}
                             />
-                            <TouchableOpacity onPress={handleAddFurnishedItem} style={{ backgroundColor: theme.primary, justifyContent: 'center', paddingHorizontal: 15, borderRadius: 12 }}>
+                            <TouchableOpacity onPress={handleAddFurnishedItem} style={{ backgroundColor: '#2563EB', justifyContent: 'center', paddingHorizontal: 15, borderRadius: 12 }}>
                                 <Text style={{ color: '#fff', fontWeight: '700' }}>Add</Text>
                             </TouchableOpacity>
                         </View>
@@ -522,33 +583,23 @@ export default function AddBuiltupDetailsScreen() {
                 <View style={{ height: 40 }} />
             </ScrollView>
 
-            <Modal visible={modalConfig.visible} animationType="slide" transparent>
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>Select Option</Text>
-                            <TouchableOpacity onPress={() => setModalConfig({ ...modalConfig, visible: false })}>
-                                <Ionicons name="close" size={24} color={theme.text} />
-                            </TouchableOpacity>
-                        </View>
-                        <FlatList
-                            data={modalConfig.data}
-                            keyExtractor={(item, idx) => item._id || item.name || idx.toString()}
-                            renderItem={({ item }) => (
-                                <TouchableOpacity
-                                    style={[styles.lookupItem, { borderBottomColor: theme.border }]}
-                                    onPress={() => handleSelect(item)}
-                                >
-                                    <Text style={[styles.lookupText, { color: theme.text }]}>{item.name}</Text>
-                                </TouchableOpacity>
-                            )}
-                            ListEmptyComponent={<Text style={{ textAlign: 'center', padding: 20, color: theme.textLight }}>No options available</Text>}
-                        />
-                    </View>
-                </View>
-            </Modal>
+            <FormSelectorModal
+                visible={modalConfig.visible}
+                onClose={() => setModalConfig({ ...modalConfig, visible: false })}
+                title="Select Option"
+                options={(modalConfig.data || []).map((item: any) => ({
+                    label: item?.name || String(item),
+                    value: item?._id || item?.name || String(item),
+                }))}
+                onSelect={(val) => {
+                    const found = (modalConfig.data || []).find(
+                        (item: any) => String(item?._id || item?.name || item) === String(val)
+                    );
+                    if (found) handleSelect(found);
+                }}
+            />
 
-        </SafeAreaView>
+        </View>
     );
 }
 
@@ -559,19 +610,19 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: "800" },
     backBtn: { width: 40 },
     saveBtn: { fontSize: 16, fontWeight: "700" },
-    content: { padding: 20 },
-    section: { marginBottom: 20 },
-    row: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20 },
+    content: { padding: 16 },
+    section: { marginBottom: 18 },
+    row: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 18 },
     col: { flex: 1, marginHorizontal: 5 },
-    label: { fontSize: 10, fontWeight: "800", marginBottom: 8, letterSpacing: 0.5 },
-    readOnlyBox: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 24 },
-    input: { height: 50, borderWidth: 1, borderRadius: 12, paddingHorizontal: 15, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-    divider: { height: 1, backgroundColor: '#e2e8f0', marginVertical: 20 },
-    rowCard: { padding: 15, borderRadius: 12, borderWidth: 1, marginBottom: 15 },
-    modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
+    label: { fontSize: 10, fontWeight: "800", marginBottom: 8, letterSpacing: 0.6 },
+    readOnlyBox: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 20 },
+    input: { height: 48, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+    divider: { height: 1, backgroundColor: '#E2E8F0', marginVertical: 18 },
+    rowCard: { padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 14 },
+    modalOverlay: { flex: 1, backgroundColor: "rgba(15,23,42,0.5)", justifyContent: "flex-end" },
     modalContent: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "80%" },
-    modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 20 },
+    modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
     modalTitle: { fontSize: 18, fontWeight: "800" },
-    lookupItem: { paddingVertical: 15, borderBottomWidth: 1 },
-    lookupText: { fontSize: 16, fontWeight: "600" },
+    lookupItem: { paddingVertical: 14, borderBottomWidth: 1 },
+    lookupText: { fontSize: 15, fontWeight: "600" },
 });

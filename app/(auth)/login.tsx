@@ -35,9 +35,30 @@ export default function LoginScreen() {
                 Alert.alert("Security Check", "We couldn't verify those credentials. Please try again.");
             }
         } catch (error: any) {
-            console.error("Login attempt failed:", error?.response?.data || error.message);
-            const message = error?.response?.data?.message || "Ensure your server is reachable and try again.";
+            console.warn("Login attempt failed:", error?.response?.status || "NETWORK_ERROR");
+            const message =
+                error?.response?.data?.message ||
+                error?.message ||
+                "Ensure your server is reachable and try again.";
             Alert.alert("Authentication Failed", message);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleForgotPassword = async () => {
+        const cleanEmail = email.trim();
+        if (!cleanEmail) {
+            Alert.alert("Reset Password", "Enter your corporate email above first, then tap Forgot password.");
+            return;
+        }
+        try {
+            setLoading(true);
+            await api.post("/auth/forgot-password", { email: cleanEmail });
+            Alert.alert("Reset Link Sent", "If an account exists for that email, reset instructions have been sent.");
+        } catch (error: any) {
+            const msg = error?.response?.data?.message || "Unable to send password reset email right now.";
+            Alert.alert("Reset Password", msg);
         } finally {
             setLoading(false);
         }
@@ -106,6 +127,8 @@ export default function LoginScreen() {
 
                     <TouchableOpacity 
                         style={styles.forgotPassword}
+                        onPress={handleForgotPassword}
+                        disabled={loading}
                         activeOpacity={0.7}
                     >
                         <Text style={styles.forgotText}>Forgot password?</Text>
@@ -165,11 +188,19 @@ const styles = StyleSheet.create({
         elevation: 10,
     },
     logoContainer: {
-        width: 200,
-        height: 140,
+        width: 118,
+        height: 118,
+        borderRadius: 26,
+        backgroundColor: "#FFFFFF",
+        padding: 14,
         justifyContent: "center",
         alignItems: "center",
-        marginBottom: 20,
+        marginBottom: 18,
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.2,
+        shadowRadius: 12,
+        elevation: 6,
     },
     logo: {
         width: "100%",
@@ -254,12 +285,12 @@ const styles = StyleSheet.create({
         fontWeight: "700"
     },
     primaryButton: {
-        backgroundColor: "#1DB954",
-        borderRadius: 24,
+        backgroundColor: "#2563EB",
+        borderRadius: 16,
         paddingVertical: 18,
         alignItems: "center",
         justifyContent: "center",
-        shadowColor: "#1DB954",
+        shadowColor: "#2563EB",
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.3,
         shadowRadius: 8,

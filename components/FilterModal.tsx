@@ -6,6 +6,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
+import { useFormTheme } from "@/components/form/FormPrimitives";
+import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { FilterChipGroup } from "@/components/filter/EnterpriseFilterPrimitives";
 
 export interface FilterField {
     key: string;
@@ -29,6 +32,7 @@ export default function FilterModal({
     visible, onClose, onApply, initialFilters, fields, users = [], teams = []
 }: FilterModalProps) {
     const { theme } = useTheme();
+    const ft = useFormTheme();
     const { getLookupValue, getLookupsByType } = useLookup();
     const [filters, setFilters] = useState<any>(initialFilters || {});
 
@@ -78,52 +82,27 @@ export default function FilterModal({
     };
 
     const renderLookupField = (field: FilterField) => {
-        let options = getDependentOptions(field);
-        
-        // Hide dependent fields if parent is not selected
+        const options = getDependentOptions(field);
         if (options.length === 0) return null;
-        
-        // Enterprise UI Enhancement: Better layout and mapping for missing names
+
+        const mapped = options.map((opt: any) => {
+            let displayName = opt.lookup_value || getLookupValue(field.lookupType || "", opt._id);
+            if (!displayName && field.lookupType === 'Status') {
+                displayName = ['64df1', 'available'].some(s => opt._id.toLowerCase().includes(s)) ? 'Available' :
+                              ['64df2', 'sold'].some(s => opt._id.toLowerCase().includes(s)) ? 'Sold' : opt._id;
+            }
+            return { value: opt._id, label: displayName || opt._id };
+        });
+
         return (
             <View key={field.key} style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>{field.label}</Text>
-                <View style={styles.chipGrid}>
-                    {options.map(opt => {
-                        const isSelected = (filters[field.key] || []).includes(opt._id);
-                        let displayName = opt.lookup_value || getLookupValue(field.lookupType || "", opt._id);
-                        
-                        // Fallback for legacy DB where status names might be missing
-                        if (!displayName && field.lookupType === 'Status') {
-                            displayName = ['64df1', 'available'].some(s => opt._id.toLowerCase().includes(s)) ? 'Available' :
-                                          ['64df2', 'sold'].some(s => opt._id.toLowerCase().includes(s)) ? 'Sold' : opt._id;
-                        }
-
-                        return (
-                            <TouchableOpacity
-                                key={opt._id}
-                                style={[
-                                    styles.chip,
-                                    { borderColor: theme.border, backgroundColor: theme.card, shadowColor: '#000', shadowOffset: {width: 0, height: 1}, shadowOpacity: 0.05, shadowRadius: 2, elevation: 1 },
-                                    isSelected && { 
-                                        borderColor: theme.primary, 
-                                        backgroundColor: theme.primary + '15',
-                                        shadowOpacity: 0.1,
-                                        elevation: 2
-                                    }
-                                ]}
-                                onPress={() => toggleMultiSelect(field.key, opt._id)}
-                            >
-                                <Text style={[
-                                    styles.chipText,
-                                    { color: theme.textMuted },
-                                    isSelected && { color: theme.primary, fontWeight: '700' }
-                                ]}>
-                                    {displayName || opt._id}
-                                </Text>
-                            </TouchableOpacity>
-                        );
-                    })}
-                </View>
+                <FilterChipGroup
+                    label={field.label}
+                    options={mapped}
+                    selected={filters[field.key] || []}
+                    multi
+                    onChange={(next: string[]) => setFilters({ ...filters, [field.key]: next })}
+                />
             </View>
         );
     };
@@ -159,33 +138,20 @@ export default function FilterModal({
         const options = field.options || [];
         return (
             <View key={field.key} style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>{field.label}</Text>
-                <View style={styles.chipGrid}>
-                    {options.map(opt => (
-                        <TouchableOpacity
-                            key={opt.value}
-                            style={[
-                                styles.chip,
-                                { borderColor: theme.border, backgroundColor: theme.card },
-                                (filters[field.key] || []).includes(opt.value) && { borderColor: theme.primary, backgroundColor: theme.primary + '10' }
-                            ]}
-                            onPress={() => toggleMultiSelect(field.key, opt.value)}
-                        >
-                            <Text style={[
-                                styles.chipText,
-                                { color: theme.textMuted },
-                                (filters[field.key] || []).includes(opt.value) && { color: theme.primary, fontWeight: '700' }
-                            ]}>{opt.label}</Text>
-                        </TouchableOpacity>
-                    ))}
-                </View>
+                <FilterChipGroup
+                    label={field.label}
+                    options={options}
+                    selected={filters[field.key] || []}
+                    multi
+                    onChange={(next: string[]) => setFilters({ ...filters, [field.key]: next })}
+                />
             </View>
         );
     };
 
     const renderHeader = (field: FilterField) => (
-        <View key={field.key} style={{ marginTop: 20, marginBottom: 15, borderBottomWidth: 1, borderBottomColor: theme.border, paddingBottom: 8 }}>
-            <Text style={{ fontSize: 16, fontWeight: '800', color: theme.primary, textTransform: 'uppercase', letterSpacing: 1.2 }}>{field.label}</Text>
+        <View key={field.key} style={{ marginTop: 20, marginBottom: 15, borderBottomWidth: 1, borderBottomColor: ft.cardBorder, paddingBottom: 8 }}>
+            <Text style={{ fontSize: 13, fontWeight: '800', color: ft.accentBlue, textTransform: 'uppercase', letterSpacing: 1.0 }}>{field.label}</Text>
         </View>
     );
 
@@ -206,17 +172,16 @@ export default function FilterModal({
 
     return (
         <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-            <View style={styles.overlay}>
-                <View style={[styles.container, { backgroundColor: theme.background }]}>
-                    <View style={[styles.header, { borderBottomColor: theme.border }]}>
-                        <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-                            <Ionicons name="close" size={24} color={theme.text} />
-                        </TouchableOpacity>
-                        <Text style={[styles.headerTitle, { color: theme.text }]}>Filters</Text>
-                        <TouchableOpacity onPress={handleReset}>
-                            <Text style={[styles.resetText, { color: theme.primary }]}>Reset</Text>
-                        </TouchableOpacity>
-                    </View>
+            <View style={actionSheetStyles.modalOverlay}>
+                <View style={[styles.container, { backgroundColor: ft.pageBg, borderColor: ft.cardBorder, borderWidth: 1 }]}>
+                    <ActionSheetHeader
+                        title="Filters"
+                        subtitle="Refine records by attribute"
+                        accentColor={ft.accentBlueSolid}
+                        icon="options-outline"
+                        onClose={onClose}
+                        accessibilityLabel="Close filters"
+                    />
 
                     <ScrollView style={styles.content} contentContainerStyle={styles.scrollContent}>
                         {fields.map(field => {
@@ -229,8 +194,14 @@ export default function FilterModal({
                         })}
                     </ScrollView>
 
-                    <View style={[styles.footer, { borderTopColor: theme.border, backgroundColor: theme.card }]}>
-                        <TouchableOpacity style={[styles.applyBtn, { backgroundColor: theme.primary }]} onPress={handleApply}>
+                    <View style={[styles.footer, { borderTopColor: ft.cardBorder, backgroundColor: ft.cardBg, flexDirection: 'row', gap: 10 }]}>
+                        <TouchableOpacity
+                            style={[styles.applyBtn, { flex: 1, backgroundColor: ft.subBoxBg, borderWidth: 1, borderColor: ft.cardBorder, shadowOpacity: 0, elevation: 0 }]}
+                            onPress={handleReset}
+                        >
+                            <Text style={[styles.applyBtnText, { color: ft.secondaryText }]}>Reset</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={[styles.applyBtn, { flex: 2, backgroundColor: ft.accentBlueSolid }]} onPress={handleApply}>
                             <Text style={styles.applyBtnText}>Apply Filters</Text>
                         </TouchableOpacity>
                     </View>

@@ -13,8 +13,9 @@ import {
     failInspection,
     getCurrentPositionBestEffort,
     getInspections,
-    uploadRentalEvidencePhoto,
+    uploadRentalInspectionDocument,
 } from '@/services/rentalField.service';
+import { getDownloadUrl } from '@/services/documents.service';
 
 const CHECKLIST_VALUES = ['OK', 'Needs Repair', 'Missing', 'Not Applicable'] as const;
 
@@ -70,6 +71,81 @@ export default function RentalInspectionScreen() {
 
     const activeInsp = inspections.find((x) => x._id === selectedId) || inspections[0] || null;
 
+    // Reset & hydrate inspection checklist, assessment, GPS, and resolve document:<id> photos whenever active unit switches
+    useEffect(() => {
+        let cancelled = false;
+        const defaultSections = {
+            structural: { walls: 'OK', floors: 'OK', ceiling: 'OK', doors: 'OK', windows: 'OK' },
+            electrical: { wiring: 'OK', switches: 'OK', fans: 'OK', lights: 'OK', ac: 'OK', geyser: 'OK' },
+            plumbing: { taps: 'OK', flush: 'OK', drains: 'OK', geyser: 'OK' },
+            fixtures: { kitchen: 'OK', bathroom: 'OK', wardrobes: 'OK' },
+            safety: { mainDoorLock: 'OK', windowGrills: 'OK', fireExit: 'Not Applicable' },
+        };
+        if (!activeInsp) {
+            setSections(defaultSections);
+            setOverallRating(4);
+            setReadyToList(true);
+            setRepairsRequired(false);
+            setRepairDetails('');
+            setEstimatedRepairCost('');
+            setRecommendedRent('');
+            setRemarks('');
+            setGpsCoords(null);
+            setPhotos([]);
+            return;
+        }
+
+        setSections({
+            structural: { ...defaultSections.structural, ...(activeInsp.structural || {}) },
+            electrical: { ...defaultSections.electrical, ...(activeInsp.electrical || {}) },
+            plumbing: { ...defaultSections.plumbing, ...(activeInsp.plumbing || {}) },
+            fixtures: { ...defaultSections.fixtures, ...(activeInsp.fixtures || {}) },
+            safety: { ...defaultSections.safety, ...(activeInsp.safety || {}) },
+        });
+        setOverallRating(typeof activeInsp.overallRating === 'number' ? activeInsp.overallRating : 4);
+        setReadyToList(activeInsp.readyToList !== undefined ? Boolean(activeInsp.readyToList) : true);
+        setRepairsRequired(Boolean(activeInsp.repairsRequired));
+        setRepairDetails(String(activeInsp.repairDetails || ''));
+        setEstimatedRepairCost(activeInsp.estimatedRepairCost ? String(activeInsp.estimatedRepairCost) : '');
+        setRecommendedRent(activeInsp.recommendedRent ? String(activeInsp.recommendedRent) : '');
+        setRemarks(String(activeInsp.remarks || ''));
+        setGpsCoords(
+            activeInsp.gpsVerification?.capturedLat
+                ? activeInsp.gpsVerification
+                : null
+        );
+
+        const rawPhotos = Array.isArray(activeInsp.photos) ? activeInsp.photos : [];
+        if (rawPhotos.length === 0) {
+            setPhotos([]);
+            return;
+        }
+        setPhotos(rawPhotos);
+
+        Promise.all(
+            rawPhotos.map(async (p: any) => {
+                const rawUrl = String(p?.url || '').trim();
+                if (rawUrl.startsWith('document:')) {
+                    const docId = rawUrl.slice('document:'.length).trim();
+                    if (docId) {
+                        const dl = await getDownloadUrl(docId).catch(() => null);
+                        const signed = dl?.data?.url;
+                        if (signed) {
+                            return { ...p, previewUri: signed };
+                        }
+                    }
+                }
+                return p;
+            })
+        ).then((resolved) => {
+            if (!cancelled) setPhotos(resolved);
+        }).catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
+    }, [activeInsp?._id]);
+
     const cycleItem = (group: keyof typeof sections, field: string) => {
         setSections((prev) => {
             const grp = { ...(prev[group] as Record<string, string>) };
@@ -112,17 +188,29 @@ export default function RentalInspectionScreen() {
                 : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.75 });
             if (res.canceled || !res.assets?.[0]) return;
             const asset = res.assets[0];
-            let uploadedUrl = asset.uri;
+            let uploadedUrl = '';
             try {
-                uploadedUrl = await uploadRentalEvidencePhoto(asset, {
-                    entityType: 'RentalInspection',
-                    entityName: activeInsp?.propertyId?.projectName || 'Inspection',
-                    docCategory: 'InspectionPhoto',
-                });
-            } catch {
-                // Offline retains local URI in queue payload
+                if (activeInsp?._id) {
+                    const uploaded = await uploadRentalInspectionDocument(asset, activeInsp._id, {
+                        entityName: activeInsp?.propertyId?.projectName || 'Inspection',
+                        docCategory: 'InspectionPhoto',
+                    });
+                    uploadedUrl = uploaded.reference;
+                    setPhotos((prev) => [...prev, { category: 'Living Room', url: uploadedUrl, previewUri: asset.uri }]);
+                    if (uploaded.isScanPending) {
+                        Alert.alert(
+                            'Security Scan Pending',
+                            'Photo uploaded and queued for malware scanning. It will become viewable once verified.'
+                        );
+                    }
+                } else {
+                    Alert.alert('Upload Blocked', 'Inspection record ID is missing.');
+                    return;
+                }
+            } catch (uploadErr: any) {
+                Alert.alert('Upload Failed', uploadErr?.message || 'Photo could not be uploaded right now. Please retry when online.');
+                return;
             }
-            setPhotos((prev) => [...prev, { category: 'Living Room', url: uploadedUrl }]);
         } catch (err: any) {
             Alert.alert('Photo Error', err?.message || 'Unable to add photo');
         }
@@ -144,7 +232,7 @@ export default function RentalInspectionScreen() {
                     estimatedRepairCost: estimatedRepairCost ? Number(estimatedRepairCost) : undefined,
                     recommendedRent: recommendedRent ? Number(recommendedRent) : undefined,
                     remarks,
-                    photos,
+                    photos: photos.map(({ previewUri, ...rest }: any) => rest),
                     ...(pos ? { gpsVerification: pos } : {}),
                 },
                 `${activeInsp.propertyId?.projectName || 'Inspection'} ${activeInsp.propertyId?.unitNo || ''}`
@@ -279,11 +367,11 @@ export default function RentalInspectionScreen() {
                             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                                 <Text style={[styles.cardTitle, { color: theme.text }]}>GPS Check-In & Photo Evidence ({photos.length})</Text>
                                 <TouchableOpacity
-                                    style={[styles.gpsBtn, { backgroundColor: gpsCoords ? '#D1FAE5' : '#0F766E18' }]}
+                                    style={[styles.gpsBtn, { backgroundColor: gpsCoords ? '#D1FAE5' : '#2563EB18' }]}
                                     onPress={handleCaptureGps}
                                 >
-                                    <Ionicons name="location-outline" size={18} color={gpsCoords ? '#065F46' : '#0F766E'} />
-                                    <Text style={{ fontWeight: '800', fontSize: 12, color: gpsCoords ? '#065F46' : '#0F766E' }}>
+                                    <Ionicons name="location-outline" size={18} color={gpsCoords ? '#065F46' : '#2563EB'} />
+                                    <Text style={{ fontWeight: '800', fontSize: 12, color: gpsCoords ? '#065F46' : '#2563EB' }}>
                                         {gpsCoords
                                             ? `GPS Tagged: ${gpsCoords.capturedLat.toFixed(5)}, ${gpsCoords.capturedLng.toFixed(5)}`
                                             : 'Capture Live Property GPS Coordinates'}
@@ -310,8 +398,8 @@ export default function RentalInspectionScreen() {
                                 </View>
                                 {photos.length > 0 ? (
                                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
-                                        {photos.map((p, i) => (
-                                            <Image key={i} source={{ uri: p.url }} style={styles.thumb} />
+                                        {photos.map((p: any, i) => (
+                                            <Image key={i} source={{ uri: p.previewUri || p.url }} style={styles.thumb} />
                                         ))}
                                     </ScrollView>
                                 ) : null}

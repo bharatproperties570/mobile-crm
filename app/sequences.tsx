@@ -8,12 +8,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { getLeadById, type Lead, leadName } from "@/services/leads.service";
+import { getContactById, contactFullName } from "@/services/contacts.service";
 import {
     getLeadSequences, getLeadEnrollments, checkEnrollmentStatus,
     enrollLeadInSequence, unenrollLeadFromSequence,
     type Sequence, type SequenceEnrollment
 } from "@/services/sequences.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
+import FormHeroHeader from "@/components/form/FormHeroHeader";
+import { useFormTheme } from "@/components/form/FormPrimitives";
 
 // ── Type Icons ──────────────────────────────────────────────────────────────
 const STEP_ICONS: Record<string, { icon: string; color: string }> = {
@@ -38,14 +41,18 @@ const STATUS_STYLES: Record<string, { bg: string; text: string; label: string }>
     active:    { bg: "#DCFCE7", text: "#166534", label: "Active" },
     paused:    { bg: "#FEF3C7", text: "#92400E", label: "Paused" },
     completed: { bg: "#E0F2FE", text: "#0369A1", label: "Completed" },
-    stopped:   { bg: "#FEE2E2", text: "#991B1B",  label: "Stopped" },
+    stopped:   { bg: "#FEE2E2", text: "#991B1B", label: "Stopped" },
+    exited:    { bg: "#FEE2E2", text: "#991B1B", label: "Stopped" },
 };
 
 export default function SequencesScreen() {
     const router = useRouter();
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const { id, module: paramModule } = useLocalSearchParams<{ id: string; module?: string }>();
+    const targetModule: "leads" | "contacts" = String(paramModule || "").toLowerCase().startsWith("contact") ? "contacts" : "leads";
+    const ft = useFormTheme();
 
     const [lead, setLead] = useState<Lead | null>(null);
+    const [entityLabel, setEntityLabel] = useState<string>("");
     const [sequences, setSequences] = useState<Sequence[]>([]);
     const [enrollments, setEnrollments] = useState<SequenceEnrollment[]>([]);
     const [loading, setLoading] = useState(true);
@@ -60,13 +67,16 @@ export default function SequencesScreen() {
         if (!id) return;
         if (!isRefresh) setLoading(true);
 
-        const [leadRes, seqData, enrollData] = await Promise.all([
-            safeApiCallSingle<Lead>(() => getLeadById(id!)),
-            getLeadSequences(),
+        const [entityRes, seqData, enrollData] = await Promise.all([
+            safeApiCallSingle<any>(() => (targetModule === "contacts" ? getContactById(id!) : getLeadById(id!))),
+            getLeadSequences(targetModule),
             getLeadEnrollments(id!),
         ]);
 
-        if (leadRes.data) setLead(leadRes.data);
+        if (entityRes.data) {
+            setLead(entityRes.data);
+            setEntityLabel(targetModule === "contacts" ? contactFullName(entityRes.data) : leadName(entityRes.data));
+        }
         setSequences(seqData);
         setEnrollments(enrollData);
 
@@ -74,7 +84,7 @@ export default function SequencesScreen() {
             setLoading(false);
             Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
         }
-    }, [id]);
+    }, [id, targetModule]);
 
     useEffect(() => { loadData(); }, [loadData]);
 
@@ -101,10 +111,10 @@ export default function SequencesScreen() {
             const statusLabel = STATUS_STYLES[existing.status]?.label ?? existing.status;
             Alert.alert(
                 "Already Enrolled",
-                `${lead ? leadName(lead) : "Lead"} is already ${statusLabel} in "${seq.name}".\n\n` +
+                `${entityLabel || "Record"} is already ${statusLabel} in "${seq.name}".\n\n` +
                 (existing.status === "paused"
-                    ? "The sequence is paused (lead responded). Resume it from Web CRM."
-                    : "Lead is actively progressing. Re-enrollment is not allowed."),
+                    ? "The sequence is paused (contact responded). Resume it from Web CRM."
+                    : "Record is actively progressing. Re-enrollment is not allowed."),
                 [{ text: "OK" }]
             );
             return;
@@ -112,33 +122,22 @@ export default function SequencesScreen() {
 
         Alert.alert(
             "Confirm Enrollment",
-            `Enroll ${lead ? leadName(lead) : "this lead"} in\n"${seq.name}"?\n\n${seq.steps.length} steps will be scheduled starting today.`,
+            `Enroll ${entityLabel || "this record"} in\n"${seq.name}"?\n\n${seq.steps.length} steps will be scheduled starting today.`,
             [
                 { text: "Cancel", style: "cancel" },
                 {
                     text: "Enroll",
                     onPress: async () => {
                         setEnrolling(seq.id);
-                        const result = await enrollLeadInSequence(id!, seq.id);
+                        const result = await enrollLeadInSequence(id!, seq.id, targetModule);
                         setEnrolling(null);
 
                         if (result.success) {
-                            // Optimistically update local enrollment state
-                            const optimisticEnrollment: SequenceEnrollment = {
-                                id: `mobile_${Date.now()}`,
-                                entityId: id!,
-                                sequenceId: seq.id,
-                                sequenceName: seq.name,
-                                status: "active",
-                                enrolledBy: "mobile_agent",
-                                enrolledAt: new Date().toISOString(),
-                                currentStep: 0,
-                            };
-                            setEnrollments(prev => [...prev, optimisticEnrollment]);
+                            await loadData(true);
 
                             Alert.alert(
                                 "✅ Enrolled",
-                                `${seq.name} sequence has been activated for ${lead ? leadName(lead) : "this lead"}.\n\nStep 1 will be scheduled at ${seq.steps[0]?.time ?? "09:00"} today.`,
+                                `${seq.name} sequence has been activated for ${entityLabel || "this record"}.\n\nStep 1 will be scheduled at ${seq.steps[0]?.time ?? "09:00"} today.`,
                                 [{ text: "Done" }]
                             );
                         } else {
@@ -154,7 +153,7 @@ export default function SequencesScreen() {
     const handleStop = async (seq: Sequence, enrollment: SequenceEnrollment) => {
         Alert.alert(
             "Stop Sequence",
-            `Stop "${seq.name}" for ${lead ? leadName(lead) : "this lead"}?\n\nRemaining steps will be cancelled.`,
+            `Stop "${seq.name}" for ${entityLabel || "this record"}?\n\nRemaining steps will be cancelled.`,
             [
                 { text: "Cancel", style: "cancel" },
                 {
@@ -166,19 +165,9 @@ export default function SequencesScreen() {
                         setEnrolling(null);
 
                         if (result.success) {
-                            setEnrollments(prev =>
-                                prev.map(e =>
-                                    e.id === enrollment.id ? { ...e, status: "stopped" } : e
-                                )
-                            );
+                            await loadData(true);
                         } else {
-                            // Even if API fails — update UI optimistically for offline UX
-                            setEnrollments(prev =>
-                                prev.map(e =>
-                                    e.id === enrollment.id ? { ...e, status: "stopped" } : e
-                                )
-                            );
-                            Alert.alert("Note", "Sequence stopped locally. Will sync when online.", [{ text: "OK" }]);
+                            Alert.alert("Stop Failed", result.error || "Unable to stop sequence on the server.", [{ text: "OK" }]);
                         }
                     },
                 },
@@ -196,24 +185,24 @@ export default function SequencesScreen() {
         const sourceInfo = enrollment ? SOURCE_LABELS[enrollment.enrolledBy] ?? SOURCE_LABELS.system : null;
 
         return (
-            <View style={styles.card}>
+            <View style={[styles.card, { backgroundColor: ft.cardBg, borderColor: ft.cardBorder }]}>
                 {/* Card Header */}
                 <TouchableOpacity
                     style={styles.cardHeader}
                     onPress={() => setExpandedSeq(isExpanded ? null : seq.id)}
                     activeOpacity={0.7}
                 >
-                    <View style={[styles.seqIconWrap, { backgroundColor: isEnrolled ? "#DCFCE7" : "#EFF6FF" }]}>
+                    <View style={[styles.seqIconWrap, { backgroundColor: isEnrolled ? "#DCFCE7" : ft.accentSoft }]}>
                         <Ionicons
                             name={isEnrolled ? "checkmark-circle" : "list"}
                             size={22}
-                            color={isEnrolled ? "#16A34A" : "#3B82F6"}
+                            color={isEnrolled ? "#16A34A" : ft.accentBlue}
                         />
                     </View>
 
                     <View style={styles.cardInfo}>
-                        <Text style={styles.seqName}>{seq.name}</Text>
-                        <Text style={styles.seqDesc} numberOfLines={1}>
+                        <Text style={[styles.seqName, { color: ft.primaryText }]}>{seq.name}</Text>
+                        <Text style={[styles.seqDesc, { color: ft.secondaryText }]} numberOfLines={1}>
                             {seq.steps.length} steps · {seq.purpose ?? seq.module}
                         </Text>
                         {isEnrolled && statusStyle && (
@@ -306,34 +295,25 @@ export default function SequencesScreen() {
 
     if (loading) {
         return (
-            <SafeAreaView style={styles.container}>
+            <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
                 <View style={styles.center}>
-                    <ActivityIndicator color="#1E3A8A" size="large" />
-                    <Text style={styles.loadingText}>Loading Sequences…</Text>
+                    <ActivityIndicator color={ft.accentBlue} size="large" />
+                    <Text style={[styles.loadingText, { color: ft.mutedText }]}>Loading Sequences…</Text>
                 </View>
-            </SafeAreaView>
+            </View>
         );
     }
 
     return (
-        <SafeAreaView style={styles.container}>
-            {/* Header */}
-            <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-                    <Ionicons name="arrow-back" size={22} color="#1E3A8A" />
-                </TouchableOpacity>
-                <View style={styles.headerTitleWrap}>
-                    <Text style={styles.headerTitle}>Sequences</Text>
-                    {lead && (
-                        <Text style={styles.headerSub} numberOfLines={1}>
-                            {leadName(lead)}
-                        </Text>
-                    )}
-                </View>
-                <TouchableOpacity onPress={onRefresh} style={styles.backBtn}>
-                    <Ionicons name="refresh" size={20} color="#1E3A8A" />
-                </TouchableOpacity>
-            </View>
+        <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
+            <FormHeroHeader
+                title="Sequences"
+                subtitle={lead ? leadName(lead) : "Automated Nurture Engine"}
+                badgeLabel="FLOW"
+                onBack={() => router.back()}
+                rightActionLabel="Refresh"
+                onRightAction={onRefresh}
+            />
 
             {/* Active Enrollments Banner */}
             {activeEnrollments.length > 0 && (
@@ -372,7 +352,7 @@ export default function SequencesScreen() {
                     }
                 />
             </Animated.View>
-        </SafeAreaView>
+        </View>
     );
 }
 

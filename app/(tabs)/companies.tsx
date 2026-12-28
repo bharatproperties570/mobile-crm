@@ -1,30 +1,39 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, memo } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
-    TextInput, RefreshControl, ActivityIndicator, Linking, Animated, Modal, Pressable, Alert, Dimensions, ScrollView
+    View, Text, StyleSheet, TouchableOpacity,
+    TextInput, RefreshControl, ActivityIndicator, Linking, Animated, Modal, Pressable, Alert, Dimensions, ScrollView, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable } from "react-native-gesture-handler";
 import { getCompanies, type Company } from "@/services/companies.service";
 import { lookupVal, safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
 import { useTheme } from "@/context/ThemeContext";
+import { seedDetailEntity } from "@/utils/detailCache";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useLookup } from "@/context/LookupContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useUsers } from "@/context/UserContext";
 import { Vibration, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { updateCompany } from "@/services/companies.service";
-import FilterModal, { FilterField } from "@/components/FilterModal";
+import CompanyFilterModal from "@/components/filter/CompanyFilterModal";
+import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
+import {
+    CompanyFilters,
+    EMPTY_COMPANY_FILTERS,
+    buildCompanyApiParams,
+    countActiveCompanyFilters,
+} from "@/utils/companyFilterUtils";
+import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { getCompanyGroups, CompanyGroup, bulkAssignCompanies, createCompanyGroup, deleteCompanyGroup } from "@/services/companyGroups.service";
 import api from "@/services/api";
-
-const COMPANY_FILTER_FIELDS: FilterField[] = [
-    { key: "relationshipType", label: "Relationship Type", type: "lookup", lookupType: "RelationshipType" },
-    { key: "industry", label: "Industry", type: "lookup", lookupType: "Industry" },
-    { key: "category", label: "Category", type: "lookup", lookupType: "Category" },
-    { key: "source", label: "Source", type: "lookup", lookupType: "Source" },
-];
+import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 
 const RELATIONSHIP_COLORS_LIGHT: Record<string, string> = {
     'Developer': '#3B82F6',
@@ -44,38 +53,53 @@ const RELATIONSHIP_COLORS_DARK: Record<string, string> = {
     'Other': '#94A3B8'
 };
 
-const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeWillOpen }: { company: Company, onPress: () => void, onMenuPress: () => void, idx: number, groups?: CompanyGroup[], onSwipeWillOpen?: (ref: any) => void }) => {
+const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
+
+function resolveCompanyField(
+    val: unknown,
+    lookupType: string,
+    getLookupValue?: (t: string, v: any) => string
+): string {
+    if (!val) return "";
+    if (typeof val === "object" && val !== null) {
+        const obj = val as Record<string, any>;
+        const direct = obj.lookup_value || obj.fullName || obj.name || obj.label || obj.value;
+        if (direct && typeof direct !== "object") {
+            const s = String(direct).trim();
+            if (s && s !== "—" && !OBJECT_ID_HEX_RE.test(s)) return s;
+        }
+        if (obj._id && getLookupValue) {
+            const fromId = getLookupValue(lookupType, obj._id);
+            if (fromId && fromId !== "—" && !OBJECT_ID_HEX_RE.test(fromId)) return fromId;
+        }
+        return "";
+    }
+    if (typeof getLookupValue === "function") {
+        const looked = getLookupValue(lookupType, val);
+        if (looked && looked !== "—" && !OBJECT_ID_HEX_RE.test(String(looked).trim())) {
+            return String(looked).trim();
+        }
+    }
+    const raw = lookupVal(val).trim();
+    if (!raw || raw === "—" || raw === "[object Object]" || OBJECT_ID_HEX_RE.test(raw)) return "";
+    return raw;
+}
+
+const CompanyCard = memo(({ company, onPress, onMenuPress, idx, groups = [], onSwipeWillOpen }: { company: Company, onPress: (company: Company) => void, onMenuPress: (company: Company) => void, idx: number, groups?: CompanyGroup[], onSwipeWillOpen?: (ref: any) => void }) => {
     if (!company) return null;
-    const { theme } = useTheme();
-    const isDark = theme.background === '#0F172A';
+    const { theme, isDarkMode } = useTheme();
+    const lookupCtx = (useLookup() as any) || {};
+    const getLookupValue = lookupCtx.getLookupValue;
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
     const { trackCall } = useCallTracking();
-    const color = (isDark ? RELATIONSHIP_COLORS_DARK : RELATIONSHIP_COLORS_LIGHT)[lookupVal(company.relationshipType)] || '#64748B';
+    const relLabel = resolveCompanyField(company.relationshipType, 'RelationshipType', getLookupValue);
+    const color = (isDark ? RELATIONSHIP_COLORS_DARK : RELATIONSHIP_COLORS_LIGHT)[relLabel] || '#64748B';
 
     const phone = company.phones?.[0]?.phoneNumber;
     const email = company.emails?.[0]?.address;
     const websiteUrl = company.website || (company as any).websiteUrl || "";
 
     const swipeableRef = useRef<any>(null);
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const scaleAnim = useRef(new Animated.Value(1)).current;
-
-    const animatePress = (toValue: number) => {
-        Animated.spring(scaleAnim, {
-            toValue,
-            useNativeDriver: true,
-            tension: 100,
-            friction: 5
-        }).start();
-    };
-
-    useEffect(() => {
-        Animated.timing(fadeAnim, {
-            toValue: 1,
-            duration: 400,
-            delay: idx * 30,
-            useNativeDriver: true,
-        }).start();
-    }, [idx]);
 
     const openWhatsApp = () => {
         if (!phone) return;
@@ -110,124 +134,231 @@ const CompanyCard = ({ company, onPress, onMenuPress, idx, groups = [], onSwipeW
     );
 
     const companyGroups = useMemo(() => {
-        const groupIds = (company as any).groups || [];
-        return groups.filter(g => groupIds.includes(g._id));
+        const rawGroups = (company as any).groups || [];
+        const groupIdSet = new Set(
+            rawGroups.map((g: any) => String(typeof g === 'object' && g !== null ? g._id || g.id : g))
+        );
+        return groups.filter(g => groupIdSet.has(String(g._id)));
     }, [company, groups]);
 
     return (
-        <Swipeable 
-            ref={swipeableRef} 
-            renderRightActions={renderRightActions} 
+        <Swipeable
+            ref={swipeableRef}
+            renderRightActions={renderRightActions}
             renderLeftActions={renderLeftActions}
             onSwipeableWillOpen={() => onSwipeWillOpen && onSwipeWillOpen(swipeableRef.current)}
         >
-            <Pressable 
-                onPressIn={() => animatePress(0.97)}
-                onPressOut={() => animatePress(1)}
-                delayPressIn={50}
-                onPress={onPress}
+            <Pressable
+                unstable_pressDelay={50}
+                onPress={() => onPress(company)}
+                style={({ pressed }) => [
+                    styles.card,
+                    {
+                        backgroundColor: isDark ? theme.card : "#FFFFFF",
+                        borderColor: theme.border,
+                    },
+                    pressed && { opacity: 0.9, transform: [{ scale: 0.988 }] },
+                ]}
             >
-                <Animated.View style={[
-                    { opacity: fadeAnim, transform: [{ scale: scaleAnim }, { translateY: fadeAnim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }
-                ]}>
-                    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    <View style={styles.cardHeader}>
-                        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Text style={[styles.companyName, { color: theme.text }]} numberOfLines={1}>{company.name}</Text>
-                            {(company as any)?.isVerifiedBroker && (
-                                <Ionicons name="checkmark-circle" size={16} color="#3B82F6" />
-                            )}
-                        </View>
-                        <TouchableOpacity style={styles.menuTrigger} onPress={(e) => { e.stopPropagation(); onMenuPress(); }}>
-                            <Ionicons name="ellipsis-vertical" size={18} color={theme.textLight} />
-                        </TouchableOpacity>
-                    </View>
+                        <View style={styles.cardHeader}>
+                            <View style={[styles.companyBadgeIcon, { backgroundColor: color + (isDark ? "24" : "15") }]}>
+                                <Ionicons name="briefcase" size={18} color={color} />
+                                <View style={[styles.companyBadgeDot, { backgroundColor: color, borderColor: isDark ? (theme.card || "#181818") : "#FFFFFF" }]} />
+                            </View>
 
-                    {companyGroups.length > 0 && (
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
-                            {companyGroups.map(g => (
-                                <View key={g._id} style={{ backgroundColor: g.color + '15', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, borderWidth: 1, borderColor: g.color + '30' }}>
-                                    <Text style={{ fontSize: 9, fontWeight: '800', color: g.color }}>{g.name.toUpperCase()}</Text>
+                            <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <Text style={[styles.companyName, { color: theme.text }]} numberOfLines={1}>{company.name}</Text>
+                                    {Boolean((company as any)?.isVerifiedBroker) && (
+                                        <Ionicons name="checkmark-circle" size={15} color="#2563EB" />
+                                    )}
                                 </View>
-                            ))}
+
+                                {(() => {
+                                    const typeName =
+                                        resolveCompanyField((company as any).companyType, 'CompanyType', getLookupValue) ||
+                                        resolveCompanyField((company as any).category, 'Category', getLookupValue);
+                                    const indName = resolveCompanyField(company.industry, 'Industry', getLookupValue);
+                                    const isAgent = (typeName?.toLowerCase() === 'real estate agent' || indName?.toLowerCase() === 'real estate agent' || typeName?.toLowerCase() === 'channel partner');
+
+                                    const textColor = isAgent ? (isDark ? '#FB923C' : '#EA580C') : '#2563EB';
+                                    const bgColor = isAgent ? (isDark ? 'rgba(234, 88, 12, 0.15)' : '#FFF7ED') : (isDark ? 'rgba(37, 99, 235, 0.18)' : '#EFF6FF');
+
+                                    if (typeName || indName) {
+                                        return (
+                                            <View style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', backgroundColor: bgColor, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7, gap: 4, marginTop: 4 }}>
+                                                <Ionicons name="pricetag-outline" size={10} color={textColor} />
+                                                <Text style={{ fontSize: 10, fontWeight: '800', color: textColor, textTransform: 'uppercase' }} numberOfLines={1} ellipsizeMode="tail">
+                                                    {[typeName, indName].filter(Boolean).join(' • ')}
+                                                </Text>
+                                            </View>
+                                        );
+                                    }
+                                    return null;
+                                })()}
+                            </View>
+
+                            <TouchableOpacity
+                                style={styles.menuTrigger}
+                                onPress={(e) => {
+                                    e?.stopPropagation?.();
+                                    onMenuPress(company);
+                                }}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Actions for ${company.name}`}
+                            >
+                                <Ionicons name="ellipsis-vertical" size={18} color={theme.textLight} />
+                            </TouchableOpacity>
                         </View>
-                    )}
 
-                    {(phone || email) ? (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10, marginTop: -2 }}>
-                            {phone ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                    <Ionicons name="call-outline" size={12} color={theme.textLight} />
-                                    <Text style={{ fontSize: 12, color: theme.textLight, fontWeight: '600' }}>{phone}</Text>
-                                </View>
-                            ) : null}
-                            {email ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flex: 1 }}>
-                                    <Ionicons name="mail-outline" size={12} color={theme.textLight} />
-                                    <Text style={{ fontSize: 12, color: theme.textLight, fontWeight: '600' }} numberOfLines={1}>{email}</Text>
-                                </View>
-                            ) : null}
-                        </View>
-                    ) : null}
+                        {companyGroups.length > 0 && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                                {companyGroups.map(g => (
+                                    <View key={g._id} style={{ backgroundColor: g.color + '15', paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 6, borderWidth: 1, borderColor: g.color + '30' }}>
+                                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: g.color }}>{g.name.toUpperCase()}</Text>
+                                    </View>
+                                ))}
+                            </View>
+                        )}
 
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 4 }}>
-                        <View style={{ flex: 1, paddingRight: 8 }}>
-                            {(company as any).addresses?.registeredOffice && (
-                                <View style={styles.locationRow}>
-                                    <Ionicons name="location-outline" size={14} color={theme.primary} />
-                                    <Text style={[styles.locationText, { color: theme.textLight }]} numberOfLines={1}>
-                                        {lookupVal((company as any).addresses.registeredOffice.city)}, {lookupVal((company as any).addresses.registeredOffice.state)}
-                                    </Text>
-                                </View>
-                            )}
-                        </View>
-                        <View style={{ alignItems: 'flex-end', maxWidth: '55%' }}>
-                            {(() => {
-                                const typeName = lookupVal((company as any).companyType) || lookupVal((company as any).category);
-                                const indName = lookupVal(company.industry);
-                                const isAgent = (typeName?.toLowerCase() === 'real estate agent' || indName?.toLowerCase() === 'real estate agent' || typeName?.toLowerCase() === 'channel partner');
+                        {(() => {
+                            const addrObj =
+                                (company as any).addresses?.registeredOffice ||
+                                (company as any).addresses?.headOffice ||
+                                (company as any).addresses?.corporateOffice ||
+                                (Array.isArray((company as any).addresses?.branchOffice)
+                                    ? (company as any).addresses?.branchOffice[0]
+                                    : (company as any).addresses?.branchOffice) ||
+                                (Array.isArray((company as any).addresses?.siteOffice)
+                                    ? (company as any).addresses?.siteOffice[0]
+                                    : (company as any).addresses?.siteOffice);
+                            const cityText = resolveCompanyField(addrObj?.city, 'City', getLookupValue);
+                            const stateText = resolveCompanyField(addrObj?.state, 'State', getLookupValue);
+                            const locString = [cityText, stateText].filter(Boolean).join(', ');
 
-                                const textColor = isAgent ? (isDark ? '#FB923C' : '#EA580C') : theme.textLight;
-                                const bgColor = isAgent ? (isDark ? 'rgba(234, 88, 12, 0.15)' : '#FFF7ED') : (isDark ? 'rgba(255, 255, 255, 0.05)' : '#F1F5F9');
+                            if (!phone && !email && !locString) return null;
 
-                                if (typeName || indName) {
-                                    return (
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: bgColor, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, gap: 4 }}>
-                                            <Ionicons name="briefcase" size={10} color={textColor} />
-                                            <Text style={{ fontSize: 10, fontWeight: '800', color: textColor, textTransform: 'uppercase' }} numberOfLines={1} ellipsizeMode="tail">
-                                                {[typeName, indName].filter(Boolean).join(' • ')}
+                            return (
+                                <View
+                                    style={[
+                                        styles.metaFooterBox,
+                                        {
+                                            backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                                            borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                                        },
+                                    ]}
+                                >
+                                    {Boolean(phone || email) && (
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                                            {Boolean(phone) && (
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                                    <Ionicons name="call-outline" size={12.5} color="#22C55E" />
+                                                    <Text style={{ fontSize: 12.5, color: theme.textSecondary, fontWeight: '600' }}>{phone}</Text>
+                                                </View>
+                                            )}
+                                            {Boolean(email) && (
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                                                    <Ionicons name="mail-outline" size={12.5} color="#38BDF8" />
+                                                    <Text style={{ fontSize: 12.5, color: theme.textSecondary, fontWeight: '600' }} numberOfLines={1}>{email}</Text>
+                                                </View>
+                                            )}
+                                        </View>
+                                    )}
+
+                                    {Boolean(locString) && (
+                                        <View style={[styles.locationRow, Boolean(phone || email) && { marginTop: 6 }]}>
+                                            <Ionicons name="location-outline" size={13} color="#EF4444" />
+                                            <Text style={[styles.locationText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                {locString}
                                             </Text>
                                         </View>
-                                    );
-                                }
-                                return null;
-                            })()}
-                        </View>
-                    </View>
-                    </View>
-                </Animated.View>
+                                    )}
+                                </View>
+                            );
+                        })()}
             </Pressable>
         </Swipeable>
     );
-};
+});
 
 export default function CompaniesScreen() {
-    const { theme, isDarkMode } = useTheme();
-    const isDark = isDarkMode;
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const router = useRouter();
-    const [companies, setCompanies] = useState<Company[]>([]);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
     const [showFilterModal, setShowFilterModal] = useState(false);
-    const [filters, setFilters] = useState<any>({});
+    const [filters, setFilters] = useState<CompanyFilters>(EMPTY_COMPANY_FILTERS);
+    const [activeTab, setActiveTab] = useState<'all' | 'verified' | 'partners' | 'developers'>('all');
     const [sortVisible, setSortVisible] = useState(false);
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
 
     const activeRowRef = useRef<any>(null);
     const lastFetchTime = useRef<number>(0);
+
+    const {
+        items: companies,
+        setItems: setCompanies,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        filtering,
+        revalidating,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+        reload: reloadCompanies,
+    } = usePaginatedSearch<Company, { activeTab: string; sortBy: string; sortOrder: number; filters: CompanyFilters }>({
+        initialFilters: { activeTab: 'all', sortBy: 'createdAt', sortOrder: -1, filters: EMPTY_COMPANY_FILTERS },
+        limit: 20,
+        debounceMs: 200,
+        cacheKey: "@cache_companies_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            f.activeTab === 'all' &&
+            f.sortBy === 'createdAt' &&
+            f.sortOrder === -1 &&
+            countActiveCompanyFilters(f.filters) === 0,
+        fetcher: (params, opts) => getCompanies(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
+            const apiFilters = buildCompanyApiParams(f.filters);
+            const params: Record<string, any> = {
+                ...apiFilters,
+                page: String(pg),
+                limit: String(lim),
+                view: 'compact',
+                includeStats: 'false',
+                includeFacets: 'false',
+                sortBy: f.sortBy,
+                sortOrder: String(f.sortOrder),
+            };
+            if (q) params.search = q;
+            if (f.activeTab === 'verified') params.isVerifiedBroker = 'true';
+            else if (f.activeTab !== 'all') params.tab = f.activeTab;
+            return params;
+        },
+        onResponse: (_res, meta) => {
+            if (meta.page === 1 && !meta.isSearch) {
+                lastFetchTime.current = Date.now();
+            }
+        },
+    });
+
+    const didMountCompanyFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountCompanyFiltersRef.current) {
+            didMountCompanyFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({
+            activeTab,
+            sortBy: sortConfig.by,
+            sortOrder: sortConfig.order,
+            filters,
+        });
+    }, [activeTab, sortConfig, filters, setHookFilters]);
     const onSwipeableWillOpen = useCallback((rowRef: any) => {
         if (activeRowRef.current && activeRowRef.current !== rowRef) {
             activeRowRef.current.close();
@@ -249,7 +380,9 @@ export default function CompaniesScreen() {
     const [showGlobalGroups, setShowGlobalGroups] = useState(false);
     
     const slideAnim = useRef(new Animated.Value(Dimensions.get('window').height)).current;
-    const { users } = useUsers();
+    const userCtx = (useUsers() as any) || {};
+    const users: any[] = userCtx.users || [];
+    const teams: any[] = userCtx.teams || [];
 
     const fetchGroups = async () => {
         setLoadingGroups(true);
@@ -355,179 +488,238 @@ export default function CompaniesScreen() {
         });
     };
 
-    const fetchCompanies = useCallback(async (pageNum = 1, shouldAppend = false) => {
-        // 1. Instant Cache Load (only on first page, non-append load)
-        if (pageNum === 1 && !shouldAppend && companies.length === 0) {
-            try {
-                const cached = await AsyncStorage.getItem("@cache_companies_list");
-                if (cached) {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        setCompanies(parsed);
-                        setLoading(false); // Show cached data instantly
-                    }
-                }
-            } catch (e) { console.warn("[Companies] Cache read failed", e); }
-        }
-
-        if (companies.length === 0) setLoading(true);
-
-        const result = await safeApiCall<any>(() => getCompanies({ 
-            page: String(pageNum), 
-            limit: "20",           // 🚀 SENIOR: Reduced from 50→20
-            view: 'compact',       // 🚀 SENIOR: Skips 46 address populate paths
-            sortBy: sortConfig.by,
-            sortOrder: String(sortConfig.order)
-        }));
-
-        if (!result.error && result.data) {
-            const newRecords = extractList(result.data);
-            
-            setCompanies(prev => {
-                const combined = shouldAppend ? [...prev, ...newRecords] : newRecords;
-                const seen = new Set();
-                const filtered = combined.filter((c: any) => {
-                    const id = c?._id || c?.id;
-                    if (!id || seen.has(id)) return false;
-                    seen.add(id);
-                    return true;
-                });
-
-                // 2. Update Cache (only for first page)
-                if (pageNum === 1 && !shouldAppend) {
-                    AsyncStorage.setItem("@cache_companies_list", JSON.stringify(filtered.slice(0, 20))).catch(() => {});
-                    lastFetchTime.current = Date.now();
-                }
-
-                return filtered;
-            });
-            
-            setHasMore(newRecords.length === 20); // ✅ Synced with limit=20
-            setPage(pageNum);
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, [sortConfig.by, sortConfig.order, companies.length]);
+    const fetchCompanies = useCallback(() => {
+        reloadCompanies(1);
+    }, [reloadCompanies]);
 
     useFocusEffect(
         useCallback(() => {
             const now = Date.now();
-            // 🚀 Stale-while-revalidate: Only refetch if cache is stale (>2 min) or empty
-            if (companies.length === 0 || (now - lastFetchTime.current > 120000)) {
-                fetchCompanies(1, false);
+            if (lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+                reloadCompanies(1);
             }
-        }, [fetchCompanies, companies.length, sortConfig])
+        }, [reloadCompanies])
     );
 
-    const onRefresh = useCallback(() => {
-        setRefreshing(true);
-        fetchCompanies(1, false);
-    }, [fetchCompanies]);
-
-    const loadMore = useCallback(() => {
-        if (!loading && hasMore) {
-            fetchCompanies(page + 1, true);
-        }
-    }, [loading, hasMore, page, fetchCompanies]);
-
     const filtered = useMemo(() => {
-        const q = search.toLowerCase();
-        return companies.filter(c => {
-            // Search match
-            const matchesSearch = c.name.toLowerCase().includes(q) ||
-                (c.relationshipType || "").toLowerCase().includes(q) ||
-                lookupVal(c.industry).toLowerCase().includes(q);
-            if (!matchesSearch) return false;
+        const seen = new Set<string>();
+        return companies.filter((c: any) => {
+            const id = c?._id || c?.id;
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
 
-            // Filter matches
-            if (filters.relationshipType?.length > 0 && !filters.relationshipType.includes(c.relationshipType)) return false;
-            if (filters.industry?.length > 0 && !filters.industry.includes(c.industry)) return false;
-            if (filters.category?.length > 0 && !filters.category.includes(c.category)) return false;
-            if (filters.source?.length > 0 && !filters.source.includes(c.source)) return false;
-
+            if (activeTab === 'verified' && !c.isVerifiedBroker) return false;
+            if (activeTab === 'partners') {
+                const t = (lookupVal(c.companyType) || lookupVal(c.relationshipType) || '').toLowerCase();
+                if (!t.includes('partner') && !t.includes('agent') && !t.includes('broker')) return false;
+            }
+            if (activeTab === 'developers') {
+                const t = (lookupVal(c.companyType) || lookupVal(c.relationshipType) || '').toLowerCase();
+                if (!t.includes('developer') && !t.includes('builder')) return false;
+            }
             return true;
         });
-    }, [companies, search, filters]);
+    }, [companies, activeTab]);
+
+    const activeFilterCount = useMemo(() => countActiveCompanyFilters(filters), [filters]);
+
+    const companyFilterChips = useMemo(
+        () =>
+            buildGenericFilterChips<CompanyFilters>(
+                filters,
+                EMPTY_COMPANY_FILTERS,
+                {
+                    groups: 'Groups',
+                    industry: 'Industry',
+                    companyType: 'Type',
+                    source: 'Source',
+                    subSource: 'Sub-Source',
+                    employeesCount: 'Employees',
+                    state: 'State',
+                    city: 'City',
+                    location: 'Location',
+                    pincode: 'Pincode',
+                    teams: 'Teams',
+                    assignedTo: 'Assigned',
+                    relationshipType: 'Relationship',
+                    commissionAgreementStatus: 'Agreement',
+                    isVerifiedBroker: 'Verified Broker',
+                    isPreferredPartner: 'Preferred Partner',
+                    reachability: 'Reachability',
+                    visibleTo: 'Visibility',
+                    activityFilter: 'Activity',
+                    datePreset: 'Date',
+                    createdFrom: 'From',
+                    createdTo: 'To',
+                },
+                (key) => setFilters((prev) => ({ ...prev, [key]: EMPTY_COMPANY_FILTERS[key] }))
+            ),
+        [filters]
+    );
+
+    const handleCompanyPress = useCallback((item: Company) => {
+        if (activeRowRef.current) {
+            activeRowRef.current.close();
+            activeRowRef.current = null;
+            return;
+        }
+        seedDetailEntity("company", item._id, item);
+        router.push(`/company-detail?id=${item._id}`);
+    }, [router]);
+
+    const handleCompanyMenuPress = useCallback((item: Company) => {
+        openHub(item);
+    }, []);
 
     return (
-        <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <View style={[styles.header, { backgroundColor: theme.card }]}>
-                <View>
-                    <Text style={[styles.title, { color: theme.text }]}>Companies</Text>
-                    <Text style={[styles.subtitle, { color: theme.textLight }]}>{companies.length} industry partners</Text>
-                </View>
-                <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <TouchableOpacity
-                        style={[styles.addBtnHeader, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9' }]}
-                        onPress={() => setShowGlobalGroups(true)}
-                    >
-                        <Ionicons name="pricetags" size={22} color={theme.primary} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                        style={[styles.addBtnHeader, { backgroundColor: theme.primary }]}
-                        onPress={() => router.push("/add-company")}
-                    >
-                        <Ionicons name="add" size={26} color="#fff" />
-                    </TouchableOpacity>
+        <View style={[styles.container, { backgroundColor: isDark ? theme.background : '#F8FAFC' }]}>
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
+
+            {/* Deep Navy Hero Header matching Lead/Contact Details UI */}
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
+
+                    <View style={styles.header}>
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.title}>Companies</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{filtered.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.subtitle}>{companies.length} industry partners</Text>
+                        </View>
+
+                        <View style={styles.headerRightBtns}>
+                            <TouchableOpacity
+                                style={styles.heroIconBtn}
+                                onPress={() => setShowGlobalGroups(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Manage company groups"
+                            >
+                                <Ionicons name="pricetags-outline" size={18} color="#E2E8F0" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
+                                onPress={() => router.push("/add-company")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add company"
+                            >
+                                <Ionicons name="add" size={20} color="#fff" />
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+
+                    <View style={styles.searchBar}>
+                        <Ionicons name="search" size={17} color="#94A3B8" />
+                        <TextInput
+                            style={styles.searchInput}
+                            placeholder="Search Partners, Industries, Types..."
+                            placeholderTextColor="#94A3B8"
+                            value={search}
+                            onChangeText={setSearch}
+                        />
+                        {(searching || filtering || revalidating || (loading && companies.length > 0)) && (
+                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
+                        )}
+                        {search.length > 0 && (
+                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
+                            </TouchableOpacity>
+                        )}
+                        <HeroSearchActionControls
+                            onPressSort={() => setSortVisible(true)}
+                            onPressFilter={() => setShowFilterModal(true)}
+                            sortActive={sortConfig.label !== 'Newest First'}
+                            filterCount={activeFilterCount}
+                            accentColor={accents.primary}
+                            badgeTextColor={accents.heroBg}
+                            sortAccessibilityLabel="Sort companies"
+                            filterAccessibilityLabel="Filter companies"
+                        />
+                    </View>
+                </SafeAreaView>
+
+                {/* Clean Underline Segment Tabs matching DetailHeroHeader */}
+                <View
+                    style={[
+                        styles.tabsSurface,
+                        {
+                            backgroundColor: isDark ? theme.card : '#FFFFFF',
+                            borderBottomColor: theme.border,
+                        },
+                    ]}
+                >
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabsScroll}>
+                        {[
+                            { key: 'all', label: 'All' },
+                            { key: 'verified', label: 'Verified' },
+                            { key: 'partners', label: 'Partners' },
+                            { key: 'developers', label: 'Developers' },
+                        ].map((tab) => {
+                            const isActive = activeTab === tab.key;
+                            const activeColor = accents.primary;
+                            const inactiveColor = isDark ? theme.textSecondary : '#475569';
+                            return (
+                                <TouchableOpacity
+                                    key={tab.key}
+                                    style={[
+                                        styles.tabItem,
+                                        isActive && { borderBottomColor: activeColor },
+                                    ]}
+                                    onPress={() => {
+                                        Vibration.vibrate(10);
+                                        setActiveTab(tab.key as any);
+                                    }}
+                                    activeOpacity={0.75}
+                                >
+                                    <Text
+                                        style={[
+                                            styles.tabLabel,
+                                            { color: isActive ? activeColor : inactiveColor },
+                                            isActive && styles.tabLabelActive,
+                                        ]}
+                                    >
+                                        {tab.label}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </ScrollView>
                 </View>
             </View>
 
-            <View style={[styles.searchBar, { backgroundColor: (theme as any).inputBg || theme.card, borderColor: theme.border }]}>
-                <Ionicons name="search" size={18} color={theme.textLight} />
-                <TextInput
-                    style={[styles.searchInput, { color: theme.text }]}
-                    placeholder="Search Partners, Industries, Types..."
-                    placeholderTextColor={theme.textLight + "80"}
-                    value={search}
-                    onChangeText={setSearch}
-                />
-                <TouchableOpacity onPress={() => setSortVisible(true)} style={styles.sortBtn}>
-                    <Ionicons name="swap-vertical" size={18} color={theme.primary} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setShowFilterModal(true)} style={styles.filterBtn}>
-                    <Ionicons name="filter" size={20} color={Object.keys(filters).length > 0 ? theme.primary : theme.textLight} />
-                </TouchableOpacity>
-            </View>
+            <ActiveFilterChipsBar chips={companyFilterChips} onClearAll={() => setFilters(EMPTY_COMPANY_FILTERS)} />
 
-            {loading && page === 1 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+            {(loading || filtering) && companies.length === 0 ? (
+                <ListSkeleton count={6} variant="card" />
             ) : (
-                    <FlatList
+                    <FlashList
                         data={filtered}
-                        keyExtractor={(item) => item._id}
+                        extraData={groups}
+                        keyExtractor={(item: Company) => item._id}
                         onScrollBeginDrag={() => {
                             if (activeRowRef.current) {
                                 activeRowRef.current.close();
                                 activeRowRef.current = null;
                             }
                         }}
-                        renderItem={({ item, index: idx }) => (
+                        renderItem={({ item, index: idx }: { item: Company; index: number }) => (
                             <CompanyCard
                                 company={item}
                                 idx={idx}
                                 groups={groups}
-                                onPress={() => {
-                                    if (activeRowRef.current) { 
-                                        activeRowRef.current.close(); 
-                                        activeRowRef.current = null; 
-                                        return; 
-                                    }
-                                    router.push(`/company-detail?id=${item._id}`);
-                                }}
-                                onMenuPress={() => openHub(item)}
+                                onPress={handleCompanyPress}
+                                onMenuPress={handleCompanyMenuPress}
                                 onSwipeWillOpen={onSwipeableWillOpen}
                             />
                         )}
                         contentContainerStyle={styles.list}
-                        initialNumToRender={8}
-                        maxToRenderPerBatch={10}
-                        windowSize={5}
-                        removeClippedSubviews={Platform.OS === 'android'}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.5}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />}
-                        ListHeaderComponent={renderHeader()}
-                        ListFooterComponent={loading && page > 1 ? <ActivityIndicator color={theme.primary} style={{ marginVertical: 20 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
                         ListEmptyComponent={
                             <View style={styles.empty}>
                                 <Ionicons name="business-outline" size={64} color={theme.border} />
@@ -538,35 +730,55 @@ export default function CompaniesScreen() {
             )}
 
             {/* Sort Modal */}
-            <Modal visible={sortVisible} transparent animationType="fade">
-                <Pressable style={styles.modalOverlay} onPress={() => setSortVisible(false)}>
-                    <View style={[styles.sheetContainer, { backgroundColor: theme.card }]}>
-                        <View style={styles.sheetHandle} />
-                        <View style={styles.sheetHeader}>
-                            <Text style={[styles.sheetTitle, { color: theme.text, textAlign: 'center', flex: 1 }]}>SORT COMPANIES</Text>
-                        </View>
-                        <View style={{ padding: 20, gap: 10 }}>
+            <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <View
+                        style={[
+                            actionSheetStyles.sheetContainer,
+                            {
+                                backgroundColor: isDark ? (theme.card || "#181818") : "#FFFFFF",
+                                borderColor: theme.border,
+                                borderTopWidth: isDark ? 1 : 0,
+                            },
+                        ]}
+                    >
+                        <ActionSheetHeader
+                            title="Sort Companies"
+                            subtitle="Order partners by date or name"
+                            accentColor={accents.primary}
+                            icon="swap-vertical"
+                            onClose={() => setSortVisible(false)}
+                            accessibilityLabel="Close sort modal"
+                        />
+                        <View style={{ padding: 18, gap: 10 }}>
                             {[
                                 { label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' },
                                 { label: 'Oldest First', by: 'createdAt', order: 1, icon: 'hourglass-outline' },
                                 { label: 'Name (A-Z)', by: 'name', order: 1, icon: 'text-outline' },
-                            ].map((opt: any) => (
-                                <TouchableOpacity 
-                                    key={opt.label}
-                                    onPress={() => {
-                                        setSortConfig(opt);
-                                        setSortVisible(false);
-                                    }}
-                                    style={[
-                                        styles.sortItem, 
-                                        sortConfig.label === opt.label && { backgroundColor: theme.primary + '15', borderColor: theme.primary }
-                                    ]}
-                                >
-                                    <Ionicons name={opt.icon as any} size={20} color={sortConfig.label === opt.label ? theme.primary : theme.textMuted} />
-                                    <Text style={{ flex: 1, color: sortConfig.label === opt.label ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
-                                    {sortConfig.label === opt.label && <Ionicons name="checkmark-circle" size={20} color={theme.primary} />}
-                                </TouchableOpacity>
-                            ))}
+                            ].map((opt: any) => {
+                                const selected = sortConfig.label === opt.label;
+                                const activeColor = accents.primary;
+                                return (
+                                    <TouchableOpacity
+                                        key={opt.label}
+                                        onPress={() => {
+                                            setSortConfig(opt);
+                                            setSortVisible(false);
+                                        }}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: selected ? accents.primaryTint : (isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC'),
+                                                borderColor: selected ? activeColor : theme.border,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons name={opt.icon as any} size={20} color={selected ? activeColor : theme.textMuted} />
+                                        <Text style={{ flex: 1, color: selected ? activeColor : theme.text, fontWeight: selected ? '800' : '600' }}>{opt.label}</Text>
+                                        {selected && <Ionicons name="checkmark-circle" size={20} color={activeColor} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
@@ -574,66 +786,80 @@ export default function CompaniesScreen() {
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={[styles.modalOverlay, { backgroundColor: isDark ? "rgba(0, 0, 0, 0.7)" : "rgba(15, 23, 42, 0.4)" }]} onPress={closeHub}>
-                    {selectedCompany && (
-                        <Animated.View style={[styles.sheetContainer, { backgroundColor: theme.card, transform: [{ translateY: slideAnim }] }]}>
-                        <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
-                        <View style={styles.sheetHeader}>
-                            <Text style={[styles.sheetTitle, { color: theme.text }]}>{selectedCompany ? selectedCompany.name : "Company Actions"}</Text>
-                            <Text style={[styles.sheetSub, { color: theme.textLight }]}>{selectedCompany?.relationshipType || "Industry Partner"}</Text>
-                        </View>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={closeHub}>
+                    {selectedCompany && (() => {
+                        const selectedCompanyColor = (isDark ? RELATIONSHIP_COLORS_DARK : RELATIONSHIP_COLORS_LIGHT)[lookupVal(selectedCompany.relationshipType)] || '#3B82F6';
+                        return (
+                        <Animated.View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: isDark ? (theme.card || "#181818") : "#FFFFFF",
+                                    borderColor: theme.border,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                    transform: [{ translateY: slideAnim }],
+                                },
+                            ]}
+                        >
+                        <ActionSheetHeader
+                            title={selectedCompany.name || "Company Actions"}
+                            subtitle={lookupVal(selectedCompany.relationshipType) || "Industry Partner"}
+                            accentColor={selectedCompanyColor}
+                            icon="briefcase"
+                            onClose={closeHub}
+                            accessibilityLabel="Close company actions"
+                        />
 
-                        <View style={styles.actionGrid}>
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-company?id=${selectedCompany?._id}`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : "#F1F5F9" }]}>
-                                    <Ionicons name="create" size={24} color={isDark ? theme.textLight : "#64748B"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textLight }]}>Edit</Text>
-                            </TouchableOpacity >
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-employee?companyId=${selectedCompany?._id}`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.15)' : "#F5F3FF" }]}>
-                                    <Ionicons name="person-add" size={24} color={isDark ? '#A78BFA' : "#7C3AED"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textLight }]}>Add Employee</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => setShowReassign(!showReassign)}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(124, 58, 237, 0.15)' : "#F5F3FF" }]}>
-                                    <Ionicons name="person-add" size={24} color={isDark ? '#A78BFA' : "#7C3AED"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textLight }]}>Assign</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={styles.actionItem} onPress={() => {
-                                router.push(`/add-activity?id=${selectedCompany?._id}&type=Company`); closeHub();
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: isDark ? 'rgba(14, 165, 233, 0.15)' : "#F0F9FF" }]}>
-                                    <Ionicons name="add-circle" size={24} color={isDark ? '#38BDF8' : "#0EA5E9"} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textLight }]}>Activity</Text>
-                            </TouchableOpacity>
-
-
-                            <TouchableOpacity style={styles.actionItem} onPress={async () => {
-                                const newStatus = !(selectedCompany as any)?.isVerifiedBroker;
-                                const res = await safeApiCall(() => updateCompany(selectedCompany!._id, { isVerifiedBroker: newStatus }));
-                                if (!res.error) {
-                                    setCompanies(prev => prev.map(c => c._id === selectedCompany!._id ? { ...c, isVerifiedBroker: newStatus } : c));
-                                    Vibration.vibrate(50);
-                                    closeHub();
-                                }
-                            }}>
-                                <View style={[styles.actionIcon, { backgroundColor: (selectedCompany as any)?.isVerifiedBroker ? 'rgba(59, 130, 246, 0.15)' : (isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9') }]}>
-                                    <Ionicons name="checkmark-circle" size={24} color={(selectedCompany as any)?.isVerifiedBroker ? '#3B82F6' : (isDark ? theme.textLight : "#64748B")} />
-                                </View>
-                                <Text style={[styles.actionLabel, { color: theme.textLight }]}>{(selectedCompany as any)?.isVerifiedBroker ? "Verified" : "Verify"}</Text>
-                            </TouchableOpacity>
-                            </View >
+                        <View style={actionSheetStyles.sheetBody}>
+                            <View style={actionSheetStyles.actionGrid}>
+                                <ActionGridTile
+                                    icon="create"
+                                    label="Edit"
+                                    color="#2563EB"
+                                    onPress={() => { router.push(`/add-company?id=${selectedCompany._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="person-add"
+                                    label="Add Employee"
+                                    color="#7C3AED"
+                                    onPress={() => { router.push(`/add-employee?companyId=${selectedCompany._id}`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="people"
+                                    label="Assign"
+                                    color="#8B5CF6"
+                                    active={showReassign}
+                                    onPress={() => setShowReassign(!showReassign)}
+                                />
+                                <ActionGridTile
+                                    icon="add-circle"
+                                    label="Activity"
+                                    color="#0EA5E9"
+                                    onPress={() => { router.push(`/add-activity?id=${selectedCompany._id}&type=Company`); closeHub(); }}
+                                />
+                                <ActionGridTile
+                                    icon="checkmark-circle"
+                                    label={(selectedCompany as any)?.isVerifiedBroker ? "Verified" : "Verify"}
+                                    color={(selectedCompany as any)?.isVerifiedBroker ? "#2563EB" : "#10B981"}
+                                    active={Boolean((selectedCompany as any)?.isVerifiedBroker)}
+                                    onPress={async () => {
+                                        const newStatus = !(selectedCompany as any)?.isVerifiedBroker;
+                                        const res = await safeApiCall(() => updateCompany(selectedCompany._id, { isVerifiedBroker: newStatus }));
+                                        if (!res.error) {
+                                            setCompanies(prev => prev.map(c => c._id === selectedCompany._id ? { ...c, isVerifiedBroker: newStatus } : c));
+                                            Vibration.vibrate(50);
+                                            closeHub();
+                                        }
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="pricetags"
+                                    label="Groups"
+                                    color="#DB2777"
+                                    active={showGroupPicker}
+                                    onPress={() => setShowGroupPicker(!showGroupPicker)}
+                                />
+                            </View>
 
                             {showGroupPicker && (
                                 <View style={{ backgroundColor: isDark ? 'rgba(219, 39, 119, 0.05)' : '#FDF2F8', padding: 20, marginTop: 10 }}>
@@ -645,7 +871,11 @@ export default function CompaniesScreen() {
                                     </View>
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                         {groups.map((g) => {
-                                            const isSelected = (selectedCompany as any)?.groups?.includes(g._id);
+                                            const isSelected = Boolean(
+                                                (selectedCompany as any)?.groups?.some(
+                                                    (gid: any) => String(typeof gid === 'object' && gid !== null ? gid._id || gid.id : gid) === String(g._id)
+                                                )
+                                            );
                                             return (
                                                 <TouchableOpacity
                                                     key={g._id}
@@ -664,16 +894,12 @@ export default function CompaniesScreen() {
                                                         const action = isSelected ? 'remove' : 'add';
                                                         const res = await safeApiCall(() => bulkAssignCompanies([selectedCompany!._id], [g._id], action));
                                                         if (!res.error) {
-                                                            setCompanies(prev => prev.map(c => {
-                                                                if (c._id === selectedCompany!._id) {
-                                                                    const currentGroups = (c as any).groups || [];
-                                                                    const updatedGroups = isSelected 
-                                                                        ? currentGroups.filter((id: string) => id !== g._id)
-                                                                        : [...currentGroups, g._id];
-                                                                    return { ...c, groups: updatedGroups };
-                                                                }
-                                                                return c;
-                                                            }));
+                                                            const toggleGroups = (currentGroups: any[] = []) =>
+                                                                isSelected
+                                                                    ? currentGroups.filter((gid: any) => String(typeof gid === 'object' && gid !== null ? gid._id || gid.id : gid) !== String(g._id))
+                                                                    : [...currentGroups, g._id];
+                                                            setSelectedCompany(prev => prev ? ({ ...prev, groups: toggleGroups((prev as any).groups || []) } as Company) : prev);
+                                                            setCompanies(prev => prev.map(c => c._id === selectedCompany!._id ? { ...c, groups: toggleGroups((c as any).groups || []) } : c));
                                                             Vibration.vibrate(10);
                                                         }
                                                     }}
@@ -777,8 +1003,10 @@ export default function CompaniesScreen() {
                                     </ScrollView>
                                 </View>
                             )}
+                        </View>
                         </Animated.View >
-                    )}
+                        );
+                    })()}
                 </Pressable >
             </Modal >
 
@@ -863,12 +1091,20 @@ export default function CompaniesScreen() {
                 </View>
             </Modal>
 
-            <FilterModal
+            <CompanyFilterModal
                 visible={showFilterModal}
+                filters={filters}
+                users={users}
+                teams={teams}
+                onApply={(next) => {
+                    setFilters(next);
+                    setShowFilterModal(false);
+                }}
+                onReset={() => {
+                    setFilters(EMPTY_COMPANY_FILTERS);
+                    setShowFilterModal(false);
+                }}
                 onClose={() => setShowFilterModal(false)}
-                onApply={setFilters}
-                initialFilters={filters}
-                fields={COMPANY_FILTER_FIELDS}
             />
         </View>
     );
@@ -877,43 +1113,93 @@ export default function CompaniesScreen() {
 const styles = StyleSheet.create({
     container: { flex: 1 },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
+
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.10)',
+    },
     header: {
         flexDirection: "row", justifyContent: "space-between", alignItems: "center",
-        paddingHorizontal: 20, paddingTop: 60, paddingBottom: 20
+        marginBottom: 12
     },
-    title: { fontSize: 32, fontWeight: "900", letterSpacing: -1 },
-    subtitle: { fontSize: 13, fontWeight: "600", marginTop: 2 },
-    addBtnHeader: { width: 44, height: 44, borderRadius: 14, justifyContent: 'center', alignItems: 'center' },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    title: { fontSize: 22, fontWeight: "800", color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    subtitle: { fontSize: 12, color: '#94A3B8', fontWeight: "600", marginTop: 2 },
+    headerRightBtns: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+    heroIconBtn: {
+        width: 36, height: 36, borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        alignItems: 'center', justifyContent: 'center',
+    },
     searchBar: {
-        flexDirection: "row", alignItems: "center", marginHorizontal: 20, marginBottom: 16,
-        paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, borderWidth: 1
+        flexDirection: "row", alignItems: "center",
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.15)',
+        paddingLeft: 12, paddingRight: 7, height: 42, borderRadius: 12
     },
-    searchInput: { flex: 1, marginLeft: 12, fontSize: 15, fontWeight: "600" },
-    filterBtn: { padding: 4, marginLeft: 8 },
-    list: { paddingBottom: 100 },
+    searchInput: { flex: 1, minWidth: 0, marginLeft: 9, fontSize: 14, color: '#FFFFFF', fontWeight: "500" },
+
+    tabsSurface: { borderBottomWidth: 1 },
+    tabsScroll: { paddingHorizontal: 16, gap: 24 },
+    tabItem: { paddingVertical: 12, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+    tabLabel: { fontSize: 13.5, fontWeight: '600' },
+    tabLabelActive: { fontWeight: '700' },
+
+    list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110 },
     card: {
-        marginHorizontal: 16, marginBottom: 8, padding: 10, borderRadius: 16,
+        marginBottom: 6, padding: 14, borderRadius: 16,
         borderWidth: 1
     },
-    cardHeader: { flexDirection: "row", alignItems: "center", marginBottom: 2, justifyContent: 'space-between' },
-    companyName: { fontSize: 15, fontWeight: "800", marginBottom: 4 },
+    cardHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: 'space-between' },
+    companyBadgeIcon: {
+        width: 40, height: 40, borderRadius: 12,
+        justifyContent: 'center', alignItems: 'center', marginRight: 11, position: 'relative'
+    },
+    companyBadgeDot: {
+        position: 'absolute', bottom: -2, right: -2, width: 10, height: 10,
+        borderRadius: 5, borderWidth: 2, borderColor: '#FFFFFF'
+    },
+    companyName: { fontSize: 15.5, fontWeight: "800", letterSpacing: -0.2 },
+    metaFooterBox: {
+        marginTop: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
     typeBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 8 },
     typeText: { fontSize: 10, fontWeight: "900", letterSpacing: 0.5 },
     statsRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 6 },
     stat: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     statText: { fontSize: 12, fontWeight: '600' },
-    locationRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    locationText: { fontSize: 12, fontWeight: '600', flex: 1 },
-    empty: { alignItems: "center", marginTop: 120, paddingHorizontal: 40 },
-    emptyText: { textAlign: 'center', marginTop: 100, fontSize: 16 },
+    locationRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+    locationText: { fontSize: 12.5, fontWeight: '600', flex: 1 },
+    empty: { alignItems: "center", marginTop: 90, paddingHorizontal: 40 },
+    emptyText: { textAlign: 'center', marginTop: 14, fontSize: 15, fontWeight: '700' },
 
     rightActions: { flexDirection: 'row', width: 140 },
     leftActions: { flexDirection: 'row', width: 140 },
-    swipeAction: { flex: 1, justifyContent: 'center', alignItems: 'center', marginBottom: 16 },
+    swipeAction: { flex: 1, justifyContent: 'center', alignItems: 'center', marginBottom: 10 },
     swipeLabel: { color: '#fff', fontSize: 10, fontWeight: '700', marginTop: 4 },
 
     // Action Hub Styles
-    menuTrigger: { padding: 8, marginRight: -8 },
+    menuTrigger: { padding: 6, marginRight: -4 },
     modalOverlay: { flex: 1, backgroundColor: "rgba(15, 23, 42, 0.4)", justifyContent: "flex-end" },
     sheetContainer: { backgroundColor: "#fff", borderTopLeftRadius: 32, borderTopRightRadius: 32, paddingHorizontal: 20, paddingBottom: 40, minHeight: 400 },
     sheetHandle: { width: 40, height: 4, backgroundColor: "#E2E8F0", borderRadius: 2, alignSelf: "center", marginTop: 12, marginBottom: 20 },
@@ -926,4 +1212,6 @@ const styles = StyleSheet.create({
     actionLabel: { fontSize: 10, fontWeight: "800", color: "#475569", textAlign: "center" },
     sortBtn: { padding: 4, marginLeft: 8 },
     sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
+    filterBadge: { position: 'absolute', top: -4, right: -4, width: 15, height: 15, borderRadius: 7.5, backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' },
+    filterBadgeText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 });

@@ -1,15 +1,47 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, SafeAreaView, Platform, Animated, Dimensions, Alert, Linking } from "react-native";
+import React, { useState, useCallback, useRef } from "react";
+import {
+    View,
+    Text,
+    ScrollView,
+    TouchableOpacity,
+    StyleSheet,
+    ActivityIndicator,
+    Dimensions,
+    Alert,
+    Linking,
+} from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { getActivities } from "@/services/activities.service";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    readDetailSnapshot,
+    writeDetailSnapshot,
+} from "@/utils/detailCache";
+import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
+import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
+import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
+import {
+    DetailCard,
+    DetailEmptyBox,
+    DetailInfoRow,
+    DetailSectionHeader,
+    DetailTabErrorBanner,
+    LazyDetailTab,
+} from "@/components/detail/DetailPrimitives";
+import { useAppWidth } from "@/utils/responsive";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
-const TABS = ["Overview", "Address", "Employees", "Activities", "Deals", "Inventory", "Projects"];
+const TABS = ["Activities", "Overview", "Address", "Employees", "Deals", "Inventory", "Projects"];
 
 const formatCurrency = (value: number) => {
     if (!value) return "₹0";
@@ -20,62 +52,86 @@ const formatCurrency = (value: number) => {
 
 const getInitials = (name?: string) => {
     if (!name) return "?";
-    return name.split(" ").map((n) => n[0]).join("").substring(0, 2).toUpperCase();
+    return name
+        .split(" ")
+        .map((n) => n[0])
+        .join("")
+        .substring(0, 2)
+        .toUpperCase();
 };
 
-function lv(field: unknown): string {
-    if (field === null || field === undefined || field === "" || field === "null" || field === "undefined") return "—";
-    
-    if (Array.isArray(field)) {
-        if (field.length === 0) return "—";
-        return field.map(item => lv(item)).filter(v => v !== "—").join(", ") || "—";
-    }
+const OBJECT_ID_HEX_RE = /^[a-f0-9]{24}$/i;
 
-    if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field && (field as any).lookup_value) return String((field as any).lookup_value);
-        if ("fullName" in field && (field as any).fullName) return String((field as any).fullName);
-        if ("name" in field && (field as any).name) return String((field as any).name);
-    }
-    const str = String(field).trim();
-    return (str && str !== "[object Object]") ? str : "—";
+function lv(
+    field: unknown,
+    typeHint = "Any",
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
+): string {
+    return resolveDisplayValue(field, { typeHint, getLookupValue, findUser, findTeam, fallback: "—" });
 }
 
-function InfoRow({ label, value, accent, icon }: { label: string; value: string; accent?: boolean; icon?: any }) {
-    const { theme } = useTheme();
-    if (!value || value === "—") return null;
-    return (
-        <View style={[styles.infoRow, { borderBottomColor: theme.border }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                {icon && <Ionicons name={icon} size={14} color={theme.textLight} />}
-                <Text style={[styles.infoLabel, { color: theme.textLight }]}>{label}</Text>
-            </View>
-            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: theme.primary }]}>{value}</Text>
-        </View>
-    );
+function formatOfficeAddress(
+    office: any,
+    getLookupValue?: (type: string, val: any) => string
+): string {
+    if (!office) return "";
+    if (Array.isArray(office)) {
+        return office
+            .map((entry) => formatOfficeAddress(entry, getLookupValue))
+            .filter(Boolean)
+            .join("\n\n");
+    }
+    const streetLine = [office.hNo, office.street, office.area].filter(Boolean).join(", ");
+    const cityVal = lv(office.city, "City", getLookupValue);
+    const stateVal = lv(office.state, "State", getLookupValue);
+    const cityState = [cityVal, stateVal].filter((v) => v && v !== "—").join(", ");
+    const pinPart = office.pincode ? ` - ${office.pincode}` : "";
+    const countryVal = lv(office.country, "Country", getLookupValue);
+    const countryPart = countryVal !== "—" ? countryVal : "";
+    return [streetLine, `${cityState}${pinPart}`.trim(), countryPart].filter(Boolean).join("\n");
 }
 
 export default function CompanyDetailScreen() {
     const params = useLocalSearchParams<{ id: string }>();
     const id = params.id;
     const router = useRouter();
-    const { theme } = useTheme();
+    const { theme, isDarkMode } = useTheme();
+    const appWidth = useAppWidth();
+    const isDark = Boolean(isDarkMode) || theme.background === "#0F172A";
     const { trackCall } = useCallTracking();
+    const lookupCtx = (useLookup() as any) || {};
+    const getLookupValue = lookupCtx.getLookupValue;
+    const { findUser, findTeam } = useUsers();
 
-    const [loading, setLoading] = useState(true);
-    const [company, setCompany] = useState<any>(null);
-    const [stats, setStats] = useState({ projects: 0, inventory: 0, deals: 0, revenue: 0 });
-    const [activeTab, setActiveTab] = useState(0);
+    const initialCached = id ? getDetailMemoryCache<any>("company", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("company", String(id)) : null;
 
-    const [projects, setProjects] = useState<any[]>([]);
-    const [inventory, setInventory] = useState<any[]>([]);
-    const [deals, setDeals] = useState<any[]>([]);
-    const [employees, setEmployees] = useState<any[]>([]);
-    const [activities, setActivities] = useState<any[]>([]);
+    const [loading, setLoading] = useState(!Boolean(initialCached?.company || initialSeeded));
+    const [company, setCompany] = useState<any>(() => initialCached?.company || initialSeeded || null);
+    const [stats, setStats] = useState(() => initialCached?.stats || { projects: 0, inventory: 0, deals: 0, revenue: 0 });
+    const {
+        activeTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        shouldRenderTab,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
+    const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
-    const scrollX = useRef(new Animated.Value(0)).current;
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const [projects, setProjects] = useState<any[]>(() => initialCached?.projects || []);
+    const [ownedInventory, setOwnedInventory] = useState<any[]>(() => initialCached?.ownedInventory || []);
+    const [associateInventory, setAssociateInventory] = useState<any[]>(() => initialCached?.associateInventory || []);
+    const [deals, setDeals] = useState<any[]>(() => initialCached?.deals || []);
+    const [employees, setEmployees] = useState<any[]>(() => initialCached?.employees || initialSeeded?.employees || []);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+
+    const lastFetchRef = useRef<number>(0);
+    const lastFetchedIdRef = useRef<string | null>(null);
+    const hasRenderedRef = useRef<boolean>(Boolean(initialCached?.company || initialSeeded));
 
     const fetchAssociatedData = async (comp: any) => {
         try {
@@ -83,58 +139,170 @@ export default function CompanyDetailScreen() {
             const emps = comp.employees || [];
             setEmployees(emps);
 
-            const empIds = emps.map((e: any) => e._id).filter(Boolean);
-            const empIdsString = empIds.join(',');
+            const empIds = emps.map((e: any) => String(e._id || e)).filter(Boolean);
+            const empIdSet = new Set(empIds);
+            const empIdsString = empIds.join(",");
 
-            // Run sub-queries only if relevant IDs exist
-            const requests: Promise<any>[] = [
-                api.get(`/projects`, { params: { developerId: compId } }),
-                getActivities({ entityId: compId, limit: 100 })
-            ];
-
-            if (empIdsString) {
-                requests.push(api.get(`/deals`, { params: { contactId: empIdsString, limit: '200' } }));
-                requests.push(api.get(`/inventory`, { params: { contactId: empIdsString, limit: '200' } }));
-            } else {
-                // Return empty mocks for Promise.all if no employees
-                requests.push(Promise.resolve({ data: { records: [] } }));
-                requests.push(Promise.resolve({ data: { records: [] } }));
-            }
-
-            const [projRes, actRes, dRes, iRes] = await Promise.all(requests);
+            const nextErrors: Record<string, string | null> = {};
+            const [projRes, actRes, assetsRes, dRes, iRes] = await Promise.all([
+                api.get(`/projects`, { params: { developerId: compId } }).catch((e: any) => {
+                    nextErrors.projects = e?.message || "Failed to load company projects";
+                    return { data: { data: [] } };
+                }),
+                getActivities({ entityId: compId, limit: 100 }).catch((e: any) => {
+                    nextErrors.activities = e?.message || "Failed to load company activities";
+                    return { data: [] };
+                }),
+                api.get(`/companies/${compId}/associated-assets`).catch((e: any) => {
+                    nextErrors.assets = e?.message || "Failed to load associated assets";
+                    return { data: { data: {} } };
+                }),
+                empIdsString
+                    ? api.get(`/deals`, { params: { contactId: empIdsString, limit: "200" } }).catch((e: any) => {
+                          nextErrors.deals = e?.message || "Failed to load company deals";
+                          return { data: { records: [] } };
+                      })
+                    : Promise.resolve({ data: { records: [] } }),
+                empIdsString
+                    ? api.get(`/inventory`, { params: { contactId: empIdsString, limit: "200" } }).catch((e: any) => {
+                          nextErrors.inventory = e?.message || "Failed to load company inventory";
+                          return { data: { records: [] } };
+                      })
+                    : Promise.resolve({ data: { records: [] } }),
+            ]);
+            setTabErrors(nextErrors);
 
             const projs = projRes.data?.data || [];
-            const fetchedDeals = dRes.data?.records || [];
-            const fetchedInv = iRes.data?.records || iRes.data?.data || [];
+            const assetProps = assetsRes?.data?.data?.properties || [];
+            const assetDeals = assetsRes?.data?.data?.deals || [];
 
+            let projInv: any[] = [];
+            if (projs.length > 0) {
+                const projectIds = projs.map((p: any) => p._id).filter(Boolean).join(",");
+                if (projectIds) {
+                    const projInvRes = await api.get(`/inventory`, { params: { projectIds, limit: "200" } }).catch(() => null);
+                    projInv = projInvRes?.data?.records || projInvRes?.data?.data || [];
+                }
+            }
+
+            const dealMap = new Map<string, any>();
+            [...(dRes?.data?.records || []), ...assetDeals].forEach((d: any) => {
+                if (d?._id) dealMap.set(String(d._id), d);
+            });
+            const fetchedDeals = Array.from(dealMap.values());
+
+            const invMap = new Map<string, any>();
+            [...(iRes?.data?.records || iRes?.data?.data || []), ...assetProps, ...projInv].forEach((item: any) => {
+                if (item?._id) invMap.set(String(item._id), item);
+            });
+            const allInv = Array.from(invMap.values());
+
+            const ownedList: any[] = [];
+            const assocList: any[] = [];
+
+            allInv.forEach((inv: any) => {
+                const ownersArr = Array.isArray(inv.owners) ? inv.owners : [];
+                const associatesArr = Array.isArray(inv.associates) ? inv.associates : [];
+                const isOwnedByEmp = ownersArr.some((o: any) => empIdSet.has(String(o?._id || o)));
+                const matchedAssoc = associatesArr.find((a: any) =>
+                    empIdSet.has(String(a?.contact?._id || a?.contact || a?._id || ""))
+                );
+
+                if (isOwnedByEmp) {
+                    ownedList.push({ ...inv, _companyRelation: "Owner" });
+                } else if (matchedAssoc) {
+                    assocList.push({
+                        ...inv,
+                        _companyRelation: matchedAssoc.relationship || "Associate",
+                    });
+                } else {
+                    assocList.push({
+                        ...inv,
+                        _companyRelation: "Associated",
+                    });
+                }
+            });
+
+            const nextActs = Array.isArray(actRes?.data) ? actRes.data : Array.isArray(actRes) ? actRes : [];
             setProjects(projs);
             setDeals(fetchedDeals);
-            setInventory(fetchedInv);
-            setActivities(Array.isArray(actRes?.data) ? actRes.data : (Array.isArray(actRes) ? actRes : []));
+            setOwnedInventory(ownedList);
+            setAssociateInventory(assocList);
+            setActivities(nextActs);
 
-            const rev = fetchedDeals.filter((d: any) => d.stage === 'Closed').reduce((acc: number, curr: any) => acc + (curr.price || curr.amount || 0), 0);
-            setStats({ projects: projs.length, inventory: fetchedInv.length, deals: fetchedDeals.length, revenue: rev });
+            const rev = fetchedDeals
+                .filter((d: any) => {
+                    const s = lv(d.stage, "Stage", getLookupValue).toLowerCase();
+                    return s === "closed" || s === "closed won" || s === "won" || (s.includes("closed") && !s.includes("lost"));
+                })
+                .reduce((acc: number, curr: any) => acc + (Number(curr.price) || Number(curr.amount) || 0), 0);
+            const nextStats = {
+                projects: projs.length,
+                inventory: allInv.length,
+                deals: fetchedDeals.length,
+                revenue: rev,
+            };
+            setStats(nextStats);
+            writeDetailSnapshot("company", String(compId), {
+                company: comp,
+                stats: nextStats,
+                projects: projs,
+                ownedInventory: ownedList,
+                associateInventory: assocList,
+                deals: fetchedDeals,
+                employees: emps,
+                activities: nextActs,
+                timestamp: Date.now(),
+            }).catch(() => {});
         } catch (err) {
             console.error("Aggregation error:", err);
         }
     };
 
-    const fetchData = useCallback(async () => {
+    const fetchData = useCallback(async (isRefresh = false) => {
         if (!id) return;
-        setLoading(true);
+        const idStr = String(id);
+        const now = Date.now();
+        if (!isRefresh && lastFetchedIdRef.current === idStr && lastFetchRef.current && now - lastFetchRef.current < 120000) {
+            setLoading(false);
+            return;
+        }
+        if (lastFetchedIdRef.current !== idStr && !hasRenderedRef.current) {
+            const snap = await readDetailSnapshot<any>("company", idStr);
+            if (snap?.company) {
+                setCompany(snap.company);
+                if (snap.stats) setStats(snap.stats);
+                if (snap.projects) setProjects(snap.projects);
+                if (snap.ownedInventory) setOwnedInventory(snap.ownedInventory);
+                if (snap.associateInventory) setAssociateInventory(snap.associateInventory);
+                if (snap.deals) setDeals(snap.deals);
+                if (snap.employees) setEmployees(snap.employees);
+                if (snap.activities) setActivities(snap.activities);
+                hasRenderedRef.current = true;
+                setLoading(false);
+            } else {
+                setLoading(true);
+            }
+        }
         try {
             const res = await api.get(`/companies/${id}`);
             if (res.data?.success) {
                 const compData = res.data.data;
                 setCompany(compData);
-                await fetchAssociatedData(compData);
-                Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
-            } else {
+                hasRenderedRef.current = true;
+                setLoading(false);
+                lastFetchedIdRef.current = idStr;
+                lastFetchRef.current = Date.now();
+                // Load associated assets in background so company header/overview renders immediately
+                void fetchAssociatedData(compData);
+            } else if (!hasRenderedRef.current) {
                 Alert.alert("Error", "Company details not found");
             }
         } catch (error) {
             console.error("Failed to load company:", error);
-            Alert.alert("Error", "Could not load company details from server");
+            if (!hasRenderedRef.current) {
+                Alert.alert("Error", "Could not load company details from server");
+            }
         } finally {
             setLoading(false);
         }
@@ -146,359 +314,766 @@ export default function CompanyDetailScreen() {
         }, [fetchData])
     );
 
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * SCREEN_WIDTH, animated: true });
-    };
+    if (loading) {
+        return (
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <ActivityIndicator size="large" color={theme.primary} />
+            </View>
+        );
+    }
+    if (!company) {
+        return (
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <Text style={[styles.noData, { color: theme.textLight }]}>Company not found</Text>
+            </View>
+        );
+    }
 
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / SCREEN_WIDTH);
-        if (index !== activeTab) {
-            setActiveTab(index);
-        }
-    };
-
-    if (loading) return <View style={[styles.center, { backgroundColor: theme.background }]}><ActivityIndicator size="large" color={theme.primary} /></View>;
-    if (!company) return <View style={[styles.center, { backgroundColor: theme.background }]}><Text style={[styles.noData, { color: theme.textLight }]}>Company not found</Text></View>;
-
-    const isDark = theme.background === '#0F172A';
     const primaryPhone = company.phones?.[0]?.phoneNumber || company.authorizedSignatory?.mobile;
     const primaryEmail = company.emails?.[0]?.address || company.authorizedSignatory?.email;
+    const companyTypeLabel = lv(company.companyType, "CompanyType", getLookupValue);
+    const industryLabel = lv(company.industry, "Industry", getLookupValue);
+    const regOffice = company.addresses?.registeredOffice;
+    const regOfficeInline = [
+        regOffice?.area,
+        lv(regOffice?.city, "City", getLookupValue) !== "—" ? lv(regOffice?.city, "City", getLookupValue) : "",
+        lv(regOffice?.state, "State", getLookupValue) !== "—" ? lv(regOffice?.state, "State", getLookupValue) : "",
+    ]
+        .filter(Boolean)
+        .join(", ");
+    const regOfficeText = formatOfficeAddress(regOffice, getLookupValue);
+    const branchOfficeText = formatOfficeAddress(company.addresses?.branchOffice, getLookupValue);
+    const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
+
+    const handleCompleteActivity = (act: any) => {
+        router.push({
+            pathname: "/outcome",
+            params: {
+                id: act._id,
+                entityId: id,
+                entityType: "Company",
+                entityName: company.name,
+                actType: act.type,
+                mobile: primaryPhone || undefined,
+            },
+        });
+    };
+
+    const heroActions: HeroActionItem[] = [
+        {
+            key: "call",
+            label: "Call",
+            icon: "call-outline",
+            color: "#22C55E",
+            onPress: () =>
+                primaryPhone
+                    ? trackCall(primaryPhone, id as string, "Company", company.name)
+                    : Alert.alert("No Phone", "No contact number available"),
+        },
+        {
+            key: "whatsapp",
+            label: "WhatsApp",
+            icon: "logo-whatsapp",
+            color: "#25D366",
+            onPress: () =>
+                primaryPhone
+                    ? Linking.openURL(`https://wa.me/${primaryPhone.replace(/\D/g, "")}`)
+                    : Alert.alert("No WhatsApp", "No mobile number available"),
+        },
+        {
+            key: "sms",
+            label: "SMS",
+            icon: "chatbubble-outline",
+            color: "#FBBF24",
+            onPress: () =>
+                primaryPhone
+                    ? Linking.openURL(`sms:${primaryPhone}`)
+                    : Alert.alert("No Phone", "No contact number available"),
+        },
+        {
+            key: "email",
+            label: "Email",
+            icon: "mail-outline",
+            color: "#38BDF8",
+            onPress: () =>
+                primaryEmail
+                    ? Linking.openURL(`mailto:${primaryEmail}`)
+                    : Alert.alert("No Email", "No email address available"),
+        },
+        {
+            key: "activity",
+            label: "Activity",
+            icon: "calendar-outline",
+            color: "#A78BFA",
+            onPress: () => router.push(`/add-activity?id=${id}&type=Company`),
+        },
+    ];
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <SafeAreaView style={[styles.headerCard, { backgroundColor: theme.card }]}>
-                <View style={styles.headerTop}>
-                    <TouchableOpacity onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/companies")} style={[styles.backBtnCircle, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }]}>
-                        <Ionicons name="chevron-back" size={24} color={theme.text} />
-                    </TouchableOpacity>
-                    <View style={styles.headerTitleContainer}>
-                        <Text style={[styles.headerNamePremium, { color: theme.text }]} numberOfLines={1}>{company.name}</Text>
-                        <View style={styles.headerBadgeRow}>
-                            <View style={[styles.miniBadge, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.15)' : theme.primary + '15' }]}>
-                                <Text style={[styles.miniBadgeText, { color: isDark ? '#818CF8' : theme.primary }]}>{String(lv(company.companyType)).toUpperCase()}</Text>
-                            </View>
-                            <View style={[styles.miniBadge, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.15)' : theme.success + '15' }]}>
-                                <Text style={[styles.miniBadgeText, { color: isDark ? '#34D399' : theme.success }]}>{String(lv(company.industry)).toUpperCase()}</Text>
-                            </View>
-                        </View>
-                        <TouchableOpacity onPress={() => router.push(`/add-company?id=${id}`)} style={[styles.backBtnCircle, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }]}>
-                        <Ionicons name="create-outline" size={20} color={theme.primary} />
-                    </TouchableOpacity>
-                </View>
-                </View>
+            <DetailHeroHeader
+                title="Company Details"
+                onBack={() =>
+                    router.canGoBack() ? router.back() : router.replace("/(tabs)/companies")
+                }
+                onEdit={() => router.push(`/add-company?id=${id}`)}
+                name={company.name}
+                code={
+                    company.gstNumber
+                        ? `GST: ${company.gstNumber}`
+                        : company.panNumber
+                        ? `PAN: ${company.panNumber}`
+                        : `#${String(id).slice(-6).toUpperCase()}`
+                }
+                badgeLabel={companyTypeLabel !== "—" ? companyTypeLabel : undefined}
+                badgeColor="#2563EB"
+                stageLabel={
+                    [
+                        industryLabel !== "—" ? industryLabel : "",
+                        company.isPreferredPartner ? "Preferred Partner" : "",
+                    ]
+                        .filter(Boolean)
+                        .join(" · ") || undefined
+                }
+                stageDotColor="#10B981"
+                onStagePress={() => onTabPress(TABS.indexOf("Overview"))}
+                phonesText={primaryPhone || undefined}
+                onPhonePress={() =>
+                    primaryPhone
+                        ? trackCall(primaryPhone, id as string, "Company", company.name)
+                        : Alert.alert("No Phone", "No contact number available")
+                }
+                emailsText={primaryEmail || undefined}
+                onEmailPress={() =>
+                    primaryEmail
+                        ? Linking.openURL(`mailto:${primaryEmail}`)
+                        : Alert.alert("No Email", "No email address available")
+                }
+                addressText={regOfficeInline || undefined}
+                actions={heroActions}
+                lastActivityText={formatHeroDateTime(lastActTime)}
+                tabs={TABS}
+                activeTab={activeTab}
+                onTabPress={onTabPress}
+                tabScrollViewRef={tabScrollViewRef}
+            />
 
-                {/* Information Strategy Bar */}
-                <View style={[styles.strategyBar, { borderTopColor: theme.border, borderBottomColor: theme.border }]}>
-                    <View style={styles.strategyBlock}>
-                        <Text style={[styles.strategyLabel, { color: theme.textLight }]}>ASSIGNED TO</Text>
-                        <View style={styles.strategyValueRow}>
-                            <Ionicons name="person-circle" size={14} color={theme.primary} />
-                            <Text style={[styles.strategyValue, { color: theme.text }]} numberOfLines={1}>
-                                {lv(company.owner)}
-                            </Text>
-                        </View>
-                    </View>
-
-                    <View style={[styles.strategyDivider, { backgroundColor: theme.border }]} />
-
-                    <View style={styles.strategyBlock}>
-                        <Text style={[styles.strategyLabel, { color: theme.textLight }]}>TEAMS</Text>
-                        <View style={[styles.strategyValueRow, { flexWrap: 'wrap', gap: 4 }]}>
-                            {(() => {
-                                const teamData = lv(company.teams || company.team);
-                                if (Array.isArray(teamData)) {
-                                    return teamData.map((t, idx) => (
-                                        <View key={idx} style={[styles.teamMiniBadge, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.15)' : '#6366F1' + '10' }]}>
-                                            <Text style={[styles.teamMiniBadgeText, { color: isDark ? '#818CF8' : '#6366F1' }]}>{t}</Text>
-                                        </View>
-                                    ));
-                                }
-                                return (
-                                    <>
-                                        <Ionicons name="people-circle" size={14} color={isDark ? '#818CF8' : "#6366F1"} />
-                                        <Text style={[styles.strategyValue, { color: theme.text }]} numberOfLines={1}>
-                                            {teamData}
-                                        </Text>
-                                    </>
-                                );
-                            })()}
-                        </View>
-                    </View>
-                </View>
-
-                {/* Professional Action Hub */}
-                <View style={styles.modernActionHub}>
-                    {[
-                        { icon: 'call', color: theme.primary, onPress: () => primaryPhone ? trackCall(primaryPhone, id as string, "Company", company.name) : Alert.alert("No Phone", "No contact number available") },
-                        { icon: 'chatbox-ellipses', color: isDark ? '#A78BFA' : '#8B5CF6', onPress: () => primaryPhone ? Linking.openURL(`sms:${primaryPhone}`) : Alert.alert("No Phone", "No contact number available") },
-                        { icon: 'logo-whatsapp', color: isDark ? '#059669' : '#10B981', onPress: () => primaryPhone ? Linking.openURL(`https://wa.me/${primaryPhone.replace(/\D/g, '')}`) : Alert.alert("No WhatsApp", "No mobile number available") },
-                        { icon: 'mail', color: isDark ? '#FBBF24' : '#F59E0B', onPress: () => primaryEmail ? Linking.openURL(`mailto:${primaryEmail}`) : Alert.alert("No Email", "No email address available") },
-                        { icon: 'calendar', color: isDark ? '#F472B6' : '#EC4899', onPress: () => router.push(`/add-activity?id=${id}&type=Company`) },
-                    ].map((action, i) => (
-                        <TouchableOpacity key={i} style={[styles.modernHubBtn, { backgroundColor: action.color }]} onPress={action.onPress}>
-                            <Ionicons name={action.icon as any} size={20} color={"#fff"} />
-                        </TouchableOpacity>
-                    ))}
-                </View>
-
-                {/* Tabs Selector */}
-                <View style={styles.tabsContainer}>
-                    <ScrollView
-                        ref={tabScrollViewRef}
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.tabsScroll}
-                    >
-                        {TABS.map((tab, index) => (
-                            <TouchableOpacity
-                                key={tab}
-                                style={[styles.tabItem, activeTab === index && { borderBottomColor: theme.primary }]}
-                                onPress={() => onTabPress(index)}
-                            >
-                                <Text style={[styles.tabLabel, { color: activeTab === index ? theme.text : theme.textLight }]}>{tab.toUpperCase()}</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </ScrollView>
-                </View>
-            </SafeAreaView>
-
-            <Animated.ScrollView
+            <ScrollView
                 ref={contentScrollViewRef}
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onScroll={onScroll}
-                scrollEventThrottle={16}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
-                {/* 1. Overview */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        {/* Stats Summary */}
-                        <View style={[styles.statsSummaryCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.statSummaryItem}>
-                                <Text style={[styles.statSummaryValue, { color: theme.text }]}>{stats.projects}</Text>
-                                <Text style={[styles.statSummaryLabel, { color: theme.textLight }]}>PROJECTS</Text>
-                            </View>
-                            <View style={[styles.vDivider, { backgroundColor: theme.border }]} />
-                            <View style={styles.statSummaryItem}>
-                                <Text style={[styles.statSummaryValue, { color: theme.success }]}>{formatCurrency(stats.revenue)}</Text>
-                                <Text style={[styles.statSummaryLabel, { color: theme.textLight }]}>REVENUE</Text>
-                            </View>
-                            <View style={[styles.vDivider, { backgroundColor: theme.border }]} />
-                            <View style={styles.statSummaryItem}>
-                                <Text style={[styles.statSummaryValue, { color: theme.text }]}>{stats.deals}</Text>
-                                <Text style={[styles.statSummaryLabel, { color: theme.textLight }]}>DEALS</Text>
-                            </View>
+                {/* 0. Activities */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
                         </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Corporate Identity</Text>
-                            <InfoRow label="Industry" value={lv(company.industry)} icon="business-outline" />
-                            <InfoRow label="Sub-Category" value={lv(company.companySubCategory)} icon="list-outline" />
-                            <InfoRow label="Primary Phone" value={company.phones?.[0]?.phoneNumber} icon="call-outline" accent />
-                            <InfoRow label="Primary Email" value={company.emails?.[0]?.address} icon="mail-outline" />
-                            <InfoRow label="PAN Number" value={company.panNumber} icon="card-outline" />
-                            <InfoRow label="GST Number" value={company.gstNumber} icon="receipt-outline" />
-                            <InfoRow label="CIN Number" value={company.cinNumber} icon="finger-print-outline" />
-                            <InfoRow label="Website" value={company.website} icon="globe-outline" />
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Relationship Overview</Text>
-                            <InfoRow label="Source" value={lv(company.source)} icon="share-social-outline" />
-                            <InfoRow label="Preferred Partner" value={company.isPreferredPartner ? "Yes" : "No"} icon="star-outline" />
-                        </View>
-
-                        {company.authorizedSignatory && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Authorized Signatory</Text>
-                                <InfoRow label="Name" value={company.authorizedSignatory.name} icon="person-circle-outline" accent />
-                                <InfoRow label="Mobile" value={company.authorizedSignatory.mobile} icon="call-outline" />
-                                <InfoRow label="Email" value={company.authorizedSignatory.email} icon="mail-outline" />
-                            </View>
-                        )}
-                    </ScrollView>
+                    ) : null}
+                    <ActivityTimelineTab
+                        activities={activities}
+                        onCompleteActivity={handleCompleteActivity}
+                        onAddActivity={() => router.push(`/add-activity?id=${id}&type=Company`)}
+                    />
                 </View>
 
-                {/* 2. Address */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Registered Office</Text>
-                            <View style={styles.addressContainer}>
-                                <Ionicons name="location-outline" size={20} color={theme.primary} />
-                                <Text style={[styles.addressText, { color: theme.text }]}>
-                                    {company.addresses?.registeredOffice?.hNo} {company.addresses?.registeredOffice?.street}
-                                    {company.addresses?.registeredOffice?.area ? `, ${company.addresses?.registeredOffice?.area}` : ""}
-                                    {"\n"}{lv(company.addresses?.registeredOffice?.city)}, {lv(company.addresses?.registeredOffice?.state)}
-                                    {company.addresses?.registeredOffice?.pincode ? ` - ${company.addresses?.registeredOffice?.pincode}` : ""}
-                                    {company.addresses?.registeredOffice?.country ? `\n${lv(company.addresses?.registeredOffice?.country)}` : ""}
+                {/* 1. Overview */}
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        {/* Navy Stats Summary Banner matching Lead Details UI */}
+                        <View style={styles.navySnapshotBanner}>
+                            <View style={styles.navySnapCol}>
+                                <Text style={styles.navySnapLabel}>PROJECTS</Text>
+                                <Text style={styles.navySnapValue}>{stats.projects}</Text>
+                            </View>
+                            <View style={styles.navySnapDivider} />
+                            <View style={styles.navySnapCol}>
+                                <Text style={styles.navySnapLabel}>REVENUE</Text>
+                                <Text style={[styles.navySnapValue, { color: "#10B981" }]}>
+                                    {formatCurrency(stats.revenue)}
+                                </Text>
+                            </View>
+                            <View style={styles.navySnapDivider} />
+                            <View style={styles.navySnapCol}>
+                                <Text style={styles.navySnapLabel}>DEALS</Text>
+                                <Text style={[styles.navySnapValue, { color: "#60A5FA" }]}>
+                                    {stats.deals}
                                 </Text>
                             </View>
                         </View>
-                        {company.addresses?.branchOffice && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Branch Office</Text>
-                                <View style={styles.addressContainer}>
-                                    <Ionicons name="location-outline" size={20} color={theme.primary} />
-                                    <Text style={[styles.addressText, { color: theme.text }]}>
-                                        {company.addresses?.branchOffice?.hNo} {company.addresses?.branchOffice?.street}
-                                        {company.addresses?.branchOffice?.area ? `, ${company.addresses?.branchOffice?.area}` : ""}
-                                        {"\n"}{lv(company.addresses?.branchOffice?.city)}, {lv(company.addresses?.branchOffice?.state)}
-                                        {company.addresses?.branchOffice?.pincode ? ` - ${company.addresses?.branchOffice?.pincode}` : ""}
-                                        {company.addresses?.branchOffice?.country ? `\n${lv(company.addresses?.branchOffice?.country)}` : ""}
-                                    </Text>
-                                </View>
-                            </View>
+
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Corporate Identity"
+                                icon="business-outline"
+                                color="#2563EB"
+                            />
+                            <DetailInfoRow
+                                label="Industry"
+                                value={lv(company.industry, "Industry", getLookupValue)}
+                                icon="business-outline"
+                                iconColor="#2563EB"
+                            />
+                            <DetailInfoRow
+                                label="Sub-Category"
+                                value={lv(company.companySubCategory, "SubCategory", getLookupValue)}
+                                icon="list-outline"
+                                iconColor="#8B5CF6"
+                            />
+                            <DetailInfoRow
+                                label="Primary Phone"
+                                value={company.phones?.[0]?.phoneNumber}
+                                icon="call-outline"
+                                iconColor="#10B981"
+                                accent
+                            />
+                            <DetailInfoRow
+                                label="Primary Email"
+                                value={company.emails?.[0]?.address}
+                                icon="mail-outline"
+                                iconColor="#3B82F6"
+                            />
+                            <DetailInfoRow
+                                label="PAN Number"
+                                value={company.panNumber}
+                                icon="card-outline"
+                                iconColor="#D97706"
+                            />
+                            <DetailInfoRow
+                                label="GST Number"
+                                value={company.gstNumber}
+                                icon="receipt-outline"
+                                iconColor="#0891B2"
+                            />
+                            <DetailInfoRow
+                                label="CIN Number"
+                                value={company.cinNumber}
+                                icon="finger-print-outline"
+                                iconColor="#8B5CF6"
+                            />
+                            <DetailInfoRow
+                                label="Website"
+                                value={company.website}
+                                icon="globe-outline"
+                                iconColor="#2563EB"
+                            />
+                        </DetailCard>
+
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Assignment & Relationship"
+                                icon="people-outline"
+                                color="#8B5CF6"
+                            />
+                            <DetailInfoRow
+                                label="Assigned To"
+                                value={lv(company.owner, "Any", getLookupValue)}
+                                icon="person-circle-outline"
+                                iconColor="#2563EB"
+                                accent
+                            />
+                            <DetailInfoRow
+                                label="Team(s)"
+                                value={lv(company.teams || company.team, "Team", getLookupValue)}
+                                icon="people-outline"
+                                iconColor="#8B5CF6"
+                            />
+                            <DetailInfoRow
+                                label="Source"
+                                value={lv(company.source, "Source", getLookupValue)}
+                                icon="share-social-outline"
+                                iconColor="#0891B2"
+                            />
+                            <DetailInfoRow
+                                label="Preferred Partner"
+                                value={company.isPreferredPartner ? "Yes" : "No"}
+                                icon="star-outline"
+                                iconColor="#F59E0B"
+                            />
+                        </DetailCard>
+
+                        {company.authorizedSignatory && (
+                            <DetailCard>
+                                <DetailSectionHeader
+                                    title="Authorized Signatory"
+                                    icon="shield-checkmark-outline"
+                                    color="#10B981"
+                                />
+                                <DetailInfoRow
+                                    label="Name"
+                                    value={company.authorizedSignatory.name}
+                                    icon="person-circle-outline"
+                                    iconColor="#2563EB"
+                                    accent
+                                />
+                                <DetailInfoRow
+                                    label="Mobile"
+                                    value={company.authorizedSignatory.mobile}
+                                    icon="call-outline"
+                                    iconColor="#10B981"
+                                />
+                                <DetailInfoRow
+                                    label="Email"
+                                    value={company.authorizedSignatory.email}
+                                    icon="mail-outline"
+                                    iconColor="#3B82F6"
+                                />
+                            </DetailCard>
                         )}
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
+
+                {/* 2. Address */}
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Registered Office"
+                                icon="location-outline"
+                                color="#EF4444"
+                            />
+                            <View
+                                style={[
+                                    styles.addressCallout,
+                                    {
+                                        backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                                        borderColor: theme.border,
+                                    },
+                                ]}
+                            >
+                                <Ionicons name="location-outline" size={18} color="#EF4444" style={{ marginTop: 2 }} />
+                                <Text style={[styles.addressText, { color: theme.text }]}>
+                                    {regOfficeText || "No registered office address provided."}
+                                </Text>
+                            </View>
+                        </DetailCard>
+
+                        {company.addresses?.branchOffice && (
+                            <DetailCard>
+                                <DetailSectionHeader
+                                    title="Branch Office"
+                                    icon="navigate-outline"
+                                    color="#2563EB"
+                                />
+                                <View
+                                    style={[
+                                        styles.addressCallout,
+                                        {
+                                            backgroundColor: isDark
+                                                ? "rgba(255,255,255,0.03)"
+                                                : "#F8FAFC",
+                                            borderColor: theme.border,
+                                        },
+                                    ]}
+                                >
+                                    <Ionicons
+                                        name="location-outline"
+                                        size={18}
+                                        color="#2563EB"
+                                        style={{ marginTop: 2 }}
+                                    />
+                                    <Text style={[styles.addressText, { color: theme.text }]}>
+                                        {branchOfficeText || "No branch office address provided."}
+                                    </Text>
+                                </View>
+                            </DetailCard>
+                        )}
+                    </ScrollView>
+                </LazyDetailTab>
 
                 {/* 3. Employees */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 0 }]}>Employees / Key Contacts</Text>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                                    <View style={[styles.miniBadge, { backgroundColor: theme.primary + '15' }]}>
-                                        <Text style={[styles.miniBadgeText, { color: theme.primary }]}>{employees.length}</Text>
-                                    </View>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Employees / Key Contacts"
+                                icon="people-outline"
+                                color="#2563EB"
+                                count={employees.length}
+                                rightElement={
                                     <TouchableOpacity
-                                        style={{ backgroundColor: theme.primary, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}
+                                        style={styles.headerAddPill}
                                         onPress={() => router.push(`/add-employee?companyId=${id}`)}
+                                        activeOpacity={0.75}
                                     >
-                                        <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>ADD EMPLOYEE</Text>
+                                        <Text style={styles.headerAddPillText}>+ Add Employee</Text>
                                     </TouchableOpacity>
-                                </View>
-                            </View>
+                                }
+                            />
                             {employees.length === 0 ? (
-                                <Text style={[styles.emptyText, { fontSize: 13, marginTop: 10 }]}>No employees linked to this company.</Text>
+                                <DetailEmptyBox
+                                    icon="people-outline"
+                                    message="No employees linked to this company."
+                                />
                             ) : (
-                                <View style={{ marginTop: 15 }}>
-                                    {employees.map((emp, idx) => (
+                                employees.map((emp, idx) => {
+                                    const empName =
+                                        [emp.name, emp.surname].filter(Boolean).join(" ").trim() ||
+                                        lv(emp.fullName, "Any", getLookupValue);
+                                    const desig = lv(emp.designation, "Designation", getLookupValue);
+                                    const roleFallback =
+                                        desig !== "—"
+                                            ? desig
+                                            : lv(emp.professionSubCategory || emp.professionCategory, "ProfessionSubCategory", getLookupValue);
+                                    const roleDisplay = roleFallback !== "—" ? roleFallback : "Employee";
+
+                                    return (
                                         <TouchableOpacity
-                                            key={idx}
-                                            style={[styles.partyCard, { backgroundColor: theme.background }]}
-                                            onPress={() => router.push(`/contact-detail?id=${emp._id}`)}
+                                            key={emp._id || idx}
+                                            style={[
+                                                styles.partyCard,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => emp._id && router.push(`/contact-detail?id=${emp._id}`)}
                                         >
                                             <View style={styles.matchLeft}>
-                                                <View style={[styles.avatarMini, { backgroundColor: theme.primary + '10' }]}>
-                                                    <Text style={[styles.avatarMiniText, { color: theme.primary }]}>{getInitials(emp.name || emp.fullName)}</Text>
+                                                <View style={[styles.avatarMini, { backgroundColor: "#0B1E3D" }]}>
+                                                    <Text style={styles.avatarMiniText}>
+                                                        {getInitials(empName !== "—" ? empName : "EMP")}
+                                                    </Text>
                                                 </View>
-                                                <View>
-                                                    <Text style={[styles.matchUnit, { color: theme.text }]}>{emp.name || emp.fullName}</Text>
-                                                    <Text style={[styles.matchProject, { color: theme.textLight }]}>
-                                                        {lv(emp.designation) !== "—" ? lv(emp.designation) : "Employee"}
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={[styles.matchUnit, { color: theme.text }]}>
+                                                        {empName !== "—" ? empName : "Employee"}
+                                                    </Text>
+                                                    <Text
+                                                        style={[
+                                                            styles.matchProject,
+                                                            { color: theme.textSecondary },
+                                                        ]}
+                                                    >
+                                                        {roleDisplay}
                                                     </Text>
                                                 </View>
                                             </View>
                                             <Ionicons name="chevron-forward" size={16} color={theme.textLight} />
                                         </TouchableOpacity>
-                                    ))}
-                                </View>
+                                    );
+                                })
                             )}
-                        </View>
+                        </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
-                {/* 4. Activities */}
-                <View style={styles.tabContent}>
+                {/* 4. Deals */}
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent} error={tabErrors.deals || tabErrors.assets} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 0 }]}>Activity Timeline</Text>
-                                <TouchableOpacity onPress={() => router.push(`/add-activity?id=${id}&type=Company`)}>
-                                    <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
-                                </TouchableOpacity>
-                            </View>
-                            {activities.length === 0 ? (
-                                <Text style={styles.emptyText}>No activities recorded yet.</Text>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Associated Deals"
+                                icon="wallet-outline"
+                                color="#10B981"
+                                count={deals.length}
+                            />
+                            {deals.length === 0 ? (
+                                <DetailEmptyBox
+                                    icon="wallet-outline"
+                                    message="No deals found for this developer."
+                                />
                             ) : (
-                                activities.map((act, i) => (
-                                    <View key={i} style={[styles.timelineItem, { borderLeftColor: theme.border }]}>
-                                        <View style={[styles.timelineDot, { backgroundColor: theme.primary }]} />
-                                        <View style={styles.timelineBody}>
-                                            <View style={styles.timelineHeader}>
-                                                <Text style={[styles.timelineType, { color: theme.primary }]}>{String(act.type || "ACTIVITY").toUpperCase()}</Text>
-                                                <Text style={styles.timelineDate}>{new Date(act.createdAt).toLocaleDateString()}</Text>
+                                deals.map((d, i) => (
+                                    <TouchableOpacity
+                                        key={d._id || i}
+                                        style={[
+                                            styles.listItemCard,
+                                            {
+                                                backgroundColor: isDark
+                                                    ? "rgba(255,255,255,0.03)"
+                                                    : "#F8FAFC",
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                        onPress={() => router.push(`/deal-detail?id=${d._id}`)}
+                                    >
+                                        <View style={styles.listItemHeader}>
+                                            <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                Deal #{d._id?.substring(d._id.length - 6).toUpperCase()}
+                                            </Text>
+                                            <View
+                                                style={[
+                                                    styles.statusPill,
+                                                    {
+                                                        backgroundColor:
+                                                            d.stage === "Closed" ? "#10B98118" : "#2563EB18",
+                                                    },
+                                                ]}
+                                            >
+                                                <Text
+                                                    style={[
+                                                        styles.statusPillText,
+                                                        {
+                                                            color:
+                                                                d.stage === "Closed" ? "#059669" : "#2563EB",
+                                                        },
+                                                    ]}
+                                                >
+                                                    {String(lv(d.stage || "Pending")).toUpperCase()}
+                                                </Text>
                                             </View>
-                                            <Text style={[styles.timelineSubject, { color: theme.text }]}>{act.subject}</Text>
-                                            {(act.description || act.details?.note) && <Text style={[styles.timelineNote, { color: theme.textLight }]}>{act.description || act.details.note}</Text>}
                                         </View>
-                                    </View>
+                                        <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                            {d.projectName?.name || lv(d.projectName) || "Project"}
+                                        </Text>
+                                        <Text style={[styles.listItemPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
+                                            {formatCurrency(d.price)}
+                                        </Text>
+                                    </TouchableOpacity>
                                 ))
                             )}
-                        </View>
+                        </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
-                {/* 5. Deals */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        {deals.length === 0 ? (
-                            <Text style={[styles.emptyText, { color: theme.textLight }]}>No deals found for this developer.</Text>
-                        ) : (
-                            deals.map((d, i) => (
-                                <View key={i} style={[styles.listItemCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                    <View style={styles.listItemHeader}>
-                                        <Text style={[styles.listItemTitle, { color: theme.text }]}>Deal #{d._id?.substring(d._id.length - 6).toUpperCase()}</Text>
-                                        <View style={[styles.miniBadge, { backgroundColor: d.stage === 'Closed' ? theme.success + '20' : theme.primary + '20' }]}>
-                                            <Text style={[styles.miniBadgeText, { color: d.stage === 'Closed' ? theme.success : theme.primary }]}>{String(lv(d.stage || 'Pending')).toUpperCase()}</Text>
+                {/* 5. Inventory (Owned & Associated, No Price) */}
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent} error={tabErrors.inventory || tabErrors.assets} onRetry={() => fetchData(true)}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Owned Inventory"
+                                icon="home-outline"
+                                color="#2563EB"
+                                count={ownedInventory.length}
+                            />
+                            {ownedInventory.length === 0 ? (
+                                <DetailEmptyBox icon="home-outline" message="No owned inventory recorded." />
+                            ) : (
+                                ownedInventory.map((inv, i) => {
+                                    const statusText = lv(inv.status || "Available", "Status", getLookupValue);
+                                    const projText = lv(inv.projectName, "Any", getLookupValue);
+                                    const unitTypeText = lv(inv.unitType, "UnitType", getLookupValue);
+                                    return (
+                                        <TouchableOpacity
+                                            key={inv._id || i}
+                                            style={[
+                                                styles.listItemCard,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    Unit {inv.unitNo || inv.unitNumber || "—"}
+                                                </Text>
+                                                <View
+                                                    style={[
+                                                        styles.statusPill,
+                                                        {
+                                                            backgroundColor:
+                                                                statusText === "Available"
+                                                                    ? "#10B98118"
+                                                                    : "#EF444418",
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Text
+                                                        style={[
+                                                            styles.statusPillText,
+                                                            {
+                                                                color:
+                                                                    statusText === "Available"
+                                                                        ? "#059669"
+                                                                        : "#DC2626",
+                                                            },
+                                                        ]}
+                                                    >
+                                                        {statusText.toUpperCase()}
+                                                    </Text>
+                                                </View>
+                                            </View>
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                {[projText !== "—" ? projText : "", inv.block || "", unitTypeText !== "—" ? unitTypeText : ""]
+                                                    .filter(Boolean)
+                                                    .join(" • ") || "Property Unit"}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </DetailCard>
+
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Associated Inventory"
+                                icon="grid-outline"
+                                color="#4F46E5"
+                                count={associateInventory.length}
+                            />
+                            {associateInventory.length === 0 ? (
+                                <DetailEmptyBox icon="grid-outline" message="No associated inventory recorded." />
+                            ) : (
+                                associateInventory.map((inv, i) => {
+                                    const statusText = lv(inv.status || "Available", "Status", getLookupValue);
+                                    const projText = lv(inv.projectName, "Any", getLookupValue);
+                                    const unitTypeText = lv(inv.unitType, "UnitType", getLookupValue);
+                                    return (
+                                        <TouchableOpacity
+                                            key={inv._id || i}
+                                            style={[
+                                                styles.listItemCard,
+                                                {
+                                                    backgroundColor: isDark
+                                                        ? "rgba(255,255,255,0.03)"
+                                                        : "#F8FAFC",
+                                                    borderColor: theme.border,
+                                                },
+                                            ]}
+                                            onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    Unit {inv.unitNo || inv.unitNumber || "—"}
+                                                </Text>
+                                                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                                    {inv._companyRelation ? (
+                                                        <View style={[styles.statusPill, { backgroundColor: "#4F46E518" }]}>
+                                                            <Text style={[styles.statusPillText, { color: "#4F46E5" }]}>
+                                                                {String(inv._companyRelation).toUpperCase()}
+                                                            </Text>
+                                                        </View>
+                                                    ) : null}
+                                                    <View
+                                                        style={[
+                                                            styles.statusPill,
+                                                            {
+                                                                backgroundColor:
+                                                                    statusText === "Available"
+                                                                        ? "#10B98118"
+                                                                        : "#EF444418",
+                                                            },
+                                                        ]}
+                                                    >
+                                                        <Text
+                                                            style={[
+                                                                styles.statusPillText,
+                                                                {
+                                                                    color:
+                                                                        statusText === "Available"
+                                                                            ? "#059669"
+                                                                            : "#DC2626",
+                                                                },
+                                                            ]}
+                                                        >
+                                                            {statusText.toUpperCase()}
+                                                        </Text>
+                                                    </View>
+                                                </View>
+                                            </View>
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                {[projText !== "—" ? projText : "", inv.block || "", unitTypeText !== "—" ? unitTypeText : ""]
+                                                    .filter(Boolean)
+                                                    .join(" • ") || "Property Unit"}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </DetailCard>
+                    </ScrollView>
+                </LazyDetailTab>
+
+                {/* 6. Projects */}
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent} error={tabErrors.projects} onRetry={() => fetchData(true)}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title="Developer Projects"
+                                icon="layers-outline"
+                                color="#8B5CF6"
+                                count={projects.length}
+                            />
+                            {projects.length === 0 ? (
+                                <DetailEmptyBox icon="layers-outline" message="No projects listed." />
+                            ) : (
+                                projects.map((p, i) => (
+                                    <TouchableOpacity
+                                        key={p._id || i}
+                                        style={[
+                                            styles.listItemCard,
+                                            {
+                                                backgroundColor: isDark
+                                                    ? "rgba(255,255,255,0.03)"
+                                                    : "#F8FAFC",
+                                                borderColor: theme.border,
+                                            },
+                                        ]}
+                                        onPress={() => router.push(`/project-detail?id=${p._id}`)}
+                                    >
+                                        <View style={styles.listItemHeader}>
+                                            <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                {p.name}
+                                            </Text>
+                                            <Ionicons
+                                                name="chevron-forward"
+                                                size={16}
+                                                color={theme.textLight}
+                                            />
                                         </View>
-                                    </View>
-                                    <Text style={[styles.listItemSub, { color: theme.textLight }]}>{d.projectName?.name || "Project"}</Text>
-                                    <Text style={[styles.listItemPrice, { color: theme.primary }]}>{formatCurrency(d.price)}</Text>
-                                </View>
-                            ))
-                        )}
+                                        <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                            {lv(p.category, "Category", getLookupValue)}
+                                        </Text>
+                                    </TouchableOpacity>
+                                ))
+                            )}
+                        </DetailCard>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
+            </ScrollView>
 
-                {/* 6. Inventory */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        {inventory.length === 0 ? (
-                            <Text style={[styles.emptyText, { color: theme.textLight }]}>No inventory recorded.</Text>
-                        ) : (
-                            inventory.map((inv, i) => (
-                                <View key={i} style={[styles.listItemCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                    <View style={styles.listItemHeader}>
-                                        <Text style={[styles.listItemTitle, { color: theme.text }]}>Unit {inv.unitNo || inv.unitNumber}</Text>
-                                        <View style={[styles.miniBadge, { backgroundColor: inv.status === 'Available' ? theme.success + '20' : theme.danger + '20' }]}>
-                                            <Text style={[styles.miniBadgeText, { color: inv.status === 'Available' ? theme.success : theme.danger }]}>{lv(inv.status || 'Available').toUpperCase()}</Text>
-                                        </View>
-                                    </View>
-                                    <Text style={[styles.listItemSub, { color: theme.textLight }]}>{inv.projectName}</Text>
-                                    <Text style={[styles.listItemPrice, { color: theme.primary }]}>{formatCurrency(inv.price)}</Text>
-                                </View>
-                            ))
-                        )}
-                    </ScrollView>
-                </View>
+            {/* Lead-Style Floating "+" Action Button */}
+            <TouchableOpacity
+                style={[styles.fab, { backgroundColor: "#5B5CE6", shadowColor: "#5B5CE6" }]}
+                onPress={() => setIsQuickAddOpen(true)}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Quick add action"
+            >
+                <Ionicons name="add" size={28} color="#fff" />
+            </TouchableOpacity>
 
-                {/* 7. Projects */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        {projects.length === 0 ? (
-                            <Text style={[styles.emptyText, { color: theme.textLight }]}>No projects listed.</Text>
-                        ) : (
-                            projects.map((p, i) => (
-                                <TouchableOpacity key={i} style={[styles.listItemCard, { backgroundColor: theme.card, borderColor: theme.border }]} onPress={() => router.push(`/project-detail?id=${p._id}`)}>
-                                    <View style={styles.listItemHeader}>
-                                        <Text style={[styles.listItemTitle, { color: theme.text }]}>{p.name}</Text>
-                                        <Ionicons name="chevron-forward" size={16} color={theme.textLight} />
-                                    </View>
-                                    <Text style={[styles.listItemSub, { color: theme.textLight }]}>{lv(p.category)}</Text>
-                                </TouchableOpacity>
-                            ))
-                        )}
-                    </ScrollView>
-                </View>
-            </Animated.ScrollView>
+            <QuickAddActionModal
+                visible={isQuickAddOpen}
+                onClose={() => setIsQuickAddOpen(false)}
+                title="Company Quick Actions"
+                options={[
+                    {
+                        key: "activity",
+                        label: "Log Activity",
+                        subtitle: "Record a meeting, call, or follow-up",
+                        icon: "time-outline",
+                        color: "#2563EB",
+                        onPress: () => router.push(`/add-activity?id=${id}&type=Company`),
+                    },
+                    {
+                        key: "employee",
+                        label: "Add Employee",
+                        subtitle: "Link a point of contact to this company",
+                        icon: "person-add-outline",
+                        color: "#10B981",
+                        onPress: () => router.push(`/add-employee?companyId=${id}`),
+                    },
+                    {
+                        key: "edit",
+                        label: "Edit Company",
+                        subtitle: "Update GST, PAN, offices, or signatory",
+                        icon: "create-outline",
+                        color: "#8B5CF6",
+                        onPress: () => router.push(`/add-company?id=${id}`),
+                    },
+                ]}
+            />
         </View>
     );
 }
@@ -506,73 +1081,92 @@ export default function CompanyDetailScreen() {
 const styles = StyleSheet.create({
     container: { flex: 1 },
     center: { flex: 1, justifyContent: "center", alignItems: "center" },
-    headerCard: { paddingBottom: 10, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 10, elevation: 5, zIndex: 10 },
-    headerTop: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingTop: 12, paddingBottom: 16, gap: 15 },
-    backBtnCircle: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.05)', alignItems: 'center', justifyContent: 'center' },
-    headerTitleContainer: { flex: 1 },
-    headerNamePremium: { fontSize: 22, fontWeight: '900', letterSpacing: -0.5 },
-    headerBadgeRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
-    miniBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-    miniBadgeText: { fontSize: 10, fontWeight: '800' },
-    modernActionHub: { flexDirection: 'row', justifyContent: 'center', gap: 20, paddingVertical: 15 },
-    modernHubBtn: { width: 50, height: 50, borderRadius: 25, justifyContent: 'center', alignItems: 'center', elevation: 8, shadowOpacity: 0.3, shadowRadius: 10 },
-    tabsContainer: { marginTop: 10 },
-    tabsScroll: { paddingHorizontal: 20, gap: 25 },
-    tabItem: { paddingVertical: 12, borderBottomWidth: 3, borderBottomColor: 'transparent' },
-    tabLabel: { fontSize: 13, fontWeight: '800' },
-    tabContent: { width: SCREEN_WIDTH },
-    innerScroll: { padding: 20, paddingBottom: 100 },
-    card: { padding: 20, borderRadius: 24, borderWidth: 1, marginBottom: 16, shadowColor: "#000", shadowOpacity: 0.03, shadowRadius: 10, elevation: 2 },
-    cardTitle: { fontSize: 15, fontWeight: '800', marginBottom: 16 },
-    infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1 },
-    infoLabel: { fontSize: 13, fontWeight: '600' },
-    infoValue: { fontSize: 14, fontWeight: '700', flex: 1, textAlign: 'right', marginLeft: 10 },
-    statsSummaryCard: { flexDirection: 'row', padding: 20, borderRadius: 24, borderWidth: 1, marginBottom: 20, justifyContent: 'space-between', alignItems: 'center' },
-    statSummaryItem: { flex: 1, alignItems: 'center' },
-    statSummaryValue: { fontSize: 18, fontWeight: '900' },
-    statSummaryLabel: { fontSize: 9, fontWeight: '800', marginTop: 4 },
-    vDivider: { width: 1, height: '60%' },
-    addressContainer: { flexDirection: 'row', gap: 12, alignItems: 'flex-start', marginTop: 8 },
-    addressText: { fontSize: 14, fontWeight: '600', lineHeight: 22, flex: 1 },
-    listItemCard: { padding: 16, borderRadius: 18, borderWidth: 1, marginBottom: 12 },
-    listItemHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-    listItemTitle: { fontSize: 15, fontWeight: '800' },
-    listItemSub: { fontSize: 13, fontWeight: '600', marginBottom: 8 },
-    listItemPrice: { fontSize: 14, fontWeight: '800' },
-    emptyText: { textAlign: 'center', padding: 30, fontSize: 14, fontWeight: '600', opacity: 0.6 },
-    noData: { fontSize: 16, fontWeight: "600" },
-    sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 },
-    partyCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 12, borderRadius: 16, marginBottom: 8 },
-    matchLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    avatarMini: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-    avatarMiniText: { fontSize: 12, fontWeight: '800' },
-    matchUnit: { fontSize: 14, fontWeight: '800' },
-    matchProject: { fontSize: 12, fontWeight: '600', marginTop: 2 },
-    strategyBar: { flexDirection: 'row', borderTopWidth: 1, borderBottomWidth: 1, paddingVertical: 12, marginHorizontal: 20, marginBottom: 5 },
-    strategyBlock: { flex: 1, paddingHorizontal: 10 },
-    strategyDivider: { width: 1, height: '100%', opacity: 0.3 },
-    strategyLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 1, marginBottom: 4 },
-    strategyValueRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    strategyValue: { fontSize: 13, fontWeight: '700' },
-    timelineItem: { borderLeftWidth: 2, marginLeft: 10, paddingLeft: 20, paddingBottom: 25 },
-    timelineDot: { width: 12, height: 12, borderRadius: 6, position: 'absolute', left: -7, top: 0 },
-    timelineBody: { marginTop: -4 },
-    timelineHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
-    timelineType: { fontSize: 10, fontWeight: '800' },
-    timelineDate: { fontSize: 10, color: '#94a3b8', fontWeight: '600' },
-    timelineSubject: { fontSize: 14, fontWeight: '700', marginBottom: 4 },
-    timelineNote: { fontSize: 12, lineHeight: 18 },
+    noData: { fontSize: 16, fontWeight: "700" },
+    tabContent: { flex: 1 },
+    innerScroll: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 100 },
 
-    teamMiniBadge: {
-        paddingHorizontal: 8,
-        paddingVertical: 3,
-        borderRadius: 6,
-        borderWidth: 1,
-        borderColor: 'rgba(99, 102, 241, 0.2)',
+    navySnapshotBanner: {
+        backgroundColor: "#0B1E3D",
+        borderRadius: 16,
+        padding: 16,
+        flexDirection: "row",
+        alignItems: "center",
+        marginBottom: 14,
     },
-    teamMiniBadgeText: {
-        fontSize: 9,
-        fontWeight: '800',
-        textTransform: 'uppercase',
+    navySnapCol: { flex: 1, alignItems: "center" },
+    navySnapLabel: {
+        fontSize: 9.5,
+        fontWeight: "700",
+        color: "#94A3B8",
+        letterSpacing: 0.6,
+        marginBottom: 4,
+    },
+    navySnapValue: { fontSize: 16, fontWeight: "800", color: "#FFFFFF" },
+    navySnapDivider: { width: 1, height: 28, backgroundColor: "rgba(255,255,255,0.14)" },
+
+    headerAddPill: {
+        backgroundColor: "#2563EB15",
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+    },
+    headerAddPillText: { color: "#2563EB", fontSize: 11.5, fontWeight: "700" },
+
+    addressCallout: {
+        flexDirection: "row",
+        gap: 10,
+        alignItems: "flex-start",
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    addressText: { fontSize: 13.5, fontWeight: "500", lineHeight: 21, flex: 1 },
+
+    partyCard: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        padding: 12,
+        borderRadius: 14,
+        borderWidth: 1,
+        marginBottom: 8,
+    },
+    matchLeft: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
+    avatarMini: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
+    avatarMiniText: { fontSize: 12.5, fontWeight: "800", color: "#FFFFFF" },
+    matchUnit: { fontSize: 14.5, fontWeight: "800" },
+    matchProject: { fontSize: 12, fontWeight: "600", marginTop: 2 },
+
+    listItemCard: {
+        padding: 14,
+        borderRadius: 14,
+        borderWidth: 1,
+        marginBottom: 10,
+    },
+    listItemHeader: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 4,
+    },
+    listItemTitle: { fontSize: 14.5, fontWeight: "800" },
+    listItemSub: { fontSize: 12.5, fontWeight: "600", marginBottom: 6 },
+    listItemPrice: { fontSize: 15, fontWeight: "800" },
+    statusPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7 },
+    statusPillText: { fontSize: 10, fontWeight: "800" },
+
+    fab: {
+        position: "absolute",
+        bottom: 28,
+        right: 20,
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        justifyContent: "center",
+        alignItems: "center",
+        elevation: 8,
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+        shadowOffset: { width: 0, height: 5 },
     },
 });

@@ -1,22 +1,33 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
-    RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert
+    View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput,
+    RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
 import api from "@/services/api";
-import { safeApiCall } from "@/services/api.helpers";
+import { getBookings } from "@/services/bookings.service";
+import { shareContent } from "@/utils/share";
+import { safeApiCallSingle } from "@/services/api.helpers";
+import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import { printBookingDocument } from "@/utils/bookingPrint";
 
 function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void }) {
     const { theme } = useTheme();
     const isCredit = item.type === 'Credit';
+    const parsedDate = item.date ? new Date(item.date) : null;
+    const dateLabel = parsedDate && !Number.isNaN(parsedDate.getTime()) && parsedDate.getFullYear() >= 2000
+        ? parsedDate.toLocaleDateString()
+        : '—';
     return (
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
             <View style={styles.cardInfo}>
                 <Text style={[styles.clientName, { color: theme.text }]}>{item.clientName || "General Payment"}</Text>
                 <Text style={[styles.itemName, { color: theme.textLight }]}>{item.reference || "Transaction"}</Text>
-                <Text style={[styles.itemDate, { color: theme.border }]}>{new Date(item.date).toLocaleDateString()}</Text>
+                <Text style={[styles.itemDate, { color: theme.textLight }]}>{dateLabel}</Text>
             </View>
             <View style={styles.cardRight}>
                 <View style={styles.amountWrap}>
@@ -38,16 +49,137 @@ function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void 
 }
 
 export default function AccountsScreen() {
-    const { theme } = useTheme();
-    const [transactions, setTransactions] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
+    const router = useRouter();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const isDark = accents.isDark;
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
     // Action Hub State
     const [selectedItem, setSelectedItem] = useState<any>(null);
     const [hubVisible, setHubVisible] = useState(false);
     const slideAnim = useRef(new Animated.Value(350)).current;
+
+    const [statsCollectedTotal, setStatsCollectedTotal] = useState<number | null>(null);
+
+    const fetchCollectedStats = useCallback(async () => {
+        const res = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
+        if (!res.error && res.data) {
+            const payload: any = res.data?.data || res.data;
+            if (typeof payload?.totalPaidValue === 'number') {
+                setStatsCollectedTotal(payload.totalPaidValue);
+            }
+        }
+    }, []);
+
+    useEffect(() => {
+        fetchCollectedStats();
+    }, [fetchCollectedStats]);
+
+    const mapBookingsToLedger = useCallback((bookings: any[]) => {
+        return (bookings || []).flatMap((b: any) => {
+            const leadFull = [b.lead?.name, b.lead?.surname].filter(Boolean).join(" ").trim();
+            const partyName = b.customer?.buyer?.name || leadFull || b.lead?.fullName || "General Client";
+            const ref = b.applicationNo || b.id || (b._id ? `#${String(b._id).slice(-6).toUpperCase()}` : "Booking");
+            const fallbackDate = b.bookingDate || b.dealDate || b.createdAt;
+
+            const schedule = Array.isArray(b.paymentSchedule) ? b.paymentSchedule : [];
+            const scheduleRows = schedule.flatMap((sch: any, sIdx: number) => {
+                const nested = Array.isArray(sch.transactions) && sch.transactions.length > 0
+                    ? sch.transactions.map((t: any, tIdx: number) => ({
+                        _id: `${b._id}_sch_${sch._id || sIdx}_tx_${t._id || tIdx}`,
+                        bookingId: b._id,
+                        paymentId: t._id || sch._id,
+                        receiptUrl: t.receiptUrl || sch.receiptUrl || null,
+                        clientName: partyName,
+                        reference: `${ref} • ${sch.paymentPurpose || sch.label || 'Installment'} • ${t.paymentMode || sch.paymentMode || 'Paid'}`,
+                        date: t.paidDate || t.date || sch.paidDate || fallbackDate,
+                        amount: Number(t.amount || 0),
+                        type: 'Credit',
+                        status: t.status || (Number(sch.paidAmount || 0) >= Number(sch.dueAmount || 0) ? 'Paid' : (t.paymentMode || 'Paid')),
+                    }))
+                    : (Number(sch.paidAmount || 0) > 0
+                        ? [{
+                            _id: `${b._id}_sch_${sch._id || sIdx}`,
+                            bookingId: b._id,
+                            paymentId: sch._id,
+                            receiptUrl: sch.receiptUrl || null,
+                            clientName: partyName,
+                            reference: `${ref} • ${sch.paymentPurpose || sch.label || 'Installment'}`,
+                            date: sch.paidDate || fallbackDate,
+                            amount: Number(sch.paidAmount || 0),
+                            type: 'Credit',
+                            status: Number(sch.paidAmount || 0) >= Number(sch.dueAmount || 0) ? 'Paid' : (sch.status || sch.paymentMode || 'Paid'),
+                        }]
+                        : []);
+                return nested;
+            });
+
+            if (scheduleRows.length > 0) return scheduleRows;
+
+            if (Array.isArray(b.transactions) && b.transactions.length > 0) {
+                return b.transactions.map((t: any, idx: number) => ({
+                    _id: `${b._id}_tx_${t._id || idx}`,
+                    bookingId: b._id,
+                    paymentId: t._id,
+                    clientName: partyName,
+                    reference: `${ref} • ${t.paymentMode || 'Payment'}`,
+                    date: t.paidDate || t.date || fallbackDate,
+                    amount: Number(t.amount || 0),
+                    type: 'Credit',
+                    status: t.status || t.paymentMode || 'Paid',
+                }));
+            }
+
+            if (Number(b.totalPaidAmount || 0) > 0) {
+                return [{
+                    _id: `${b._id}_paid`,
+                    bookingId: b._id,
+                    clientName: partyName,
+                    reference: `${ref} • Collected`,
+                    date: fallbackDate,
+                    amount: Number(b.totalPaidAmount),
+                    type: 'Credit',
+                    status: 'Paid',
+                }];
+            }
+
+            return [];
+        }).filter((row: any) => row && row.amount > 0);
+    }, []);
+
+    const {
+        items: transactions,
+        search,
+        setSearch,
+        loading,
+        searching,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefresh,
+    } = usePaginatedSearch<any>({
+        limit: 25,
+        debounceMs: 350,
+        cacheKey: "@cache_accounts_ledger_v2",
+        fetcher: (params, opts) => getBookings(params, opts),
+        buildParams: ({ search: q, page: pg, limit: lim }) => ({
+            page: String(pg),
+            limit: String(lim),
+            view: "compact",
+            includeStats: "false",
+            includeFacets: "false",
+            ...(q ? { search: q } : {}),
+        }),
+        extractItems: (res) => {
+            const bookings = res?.records || res?.data || (Array.isArray(res) ? res : []);
+            return mapBookingsToLedger(bookings);
+        },
+        onResponse: () => {
+            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
+        },
+    });
 
     const openHub = (item: any) => {
         setSelectedItem(item);
@@ -71,31 +203,14 @@ export default function AccountsScreen() {
         });
     };
 
-    const fetchLedger = useCallback(async () => {
-        const result = await safeApiCall<any>(() => api.get("/bookings"));
-        if (!result.error) {
-            const data = result.data as any;
-            const bookings = data?.records || data || [];
-            const lines = bookings.flatMap((b: any) => [
-                { _id: b._id + '_token', clientName: b.lead?.name, reference: b.applicationNo, date: b.bookingDate, amount: b.tokenAmount, type: 'Credit', status: 'Token' },
-                b.agreementAmount ? { _id: b._id + '_aggr', clientName: b.lead?.name, reference: b.applicationNo, date: b.agreementDate, amount: b.agreementAmount, type: 'Credit', status: 'Agreement' } : null
-            ]).filter(Boolean);
-            setTransactions(lines);
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
-        }
-        setLoading(false);
-        setRefreshing(false);
-    }, []);
-
-    useEffect(() => { fetchLedger(); }, []);
-
-    const totalIn = transactions.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+    const pageCollected = transactions.reduce((acc, curr) => acc + (curr.amount || 0), 0);
+    const totalIn = statsCollectedTotal !== null ? statsCollectedTotal : pageCollected;
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
             <View style={[styles.header, { backgroundColor: theme.card }]}>
                 <Text style={[styles.title, { color: theme.text }]}>Accounts Ledger</Text>
-                <View style={[styles.summaryCard, { backgroundColor: theme.primary }]}>
+                <View style={[styles.summaryCard, { backgroundColor: accents.primary }]}>
                     <View>
                         <Text style={styles.sumLabel}>Total Collected</Text>
                         <Text style={styles.sumValue}>₹{totalIn.toLocaleString("en-IN")}</Text>
@@ -103,10 +218,27 @@ export default function AccountsScreen() {
                     <Ionicons name="wallet-outline" size={32} color="#fff" />
                     <View style={styles.glowEffect} />
                 </View>
+
+                <View style={[styles.searchBox, { backgroundColor: isDark ? "rgba(255,255,255,0.06)" : "#F8FAFC", borderColor: theme.border }]}>
+                    <Ionicons name="search" size={16} color={theme.textLight} />
+                    <TextInput
+                        style={[styles.searchInput, { color: theme.text }]}
+                        placeholder="Search client, booking ID, reference..."
+                        placeholderTextColor={theme.textLight}
+                        value={search}
+                        onChangeText={setSearch}
+                    />
+                    {searching && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />}
+                    {search.length > 0 && (
+                        <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
+                            <Ionicons name="close-circle" size={16} color={theme.textLight} />
+                        </TouchableOpacity>
+                    )}
+                </View>
             </View>
 
-            {loading ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+            {loading && transactions.length === 0 ? (
+                <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
             ) : (
                 <Animated.FlatList
                     data={transactions}
@@ -119,7 +251,10 @@ export default function AccountsScreen() {
                         />
                     )}
                     contentContainerStyle={styles.list}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchLedger(); }} tintColor={theme.primary} />}
+                    onEndReached={loadMore}
+                    onEndReachedThreshold={0.5}
+                    ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primary} style={{ marginVertical: 16 }} /> : null}
+                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefresh(); fetchCollectedStats(); }} tintColor={accents.primary} />}
                     ListEmptyComponent={
                         <View style={styles.empty}>
                             <Ionicons name="receipt-outline" size={60} color={theme.border} />
@@ -131,52 +266,107 @@ export default function AccountsScreen() {
 
             {/* Action Hub Modal */}
             <Modal transparent visible={hubVisible} animationType="none" onRequestClose={closeHub}>
-                <Pressable style={actionHubStyles.modalOverlay} onPress={closeHub}>
-                    <Animated.View style={[actionHubStyles.sheetContainer, { transform: [{ translateY: slideAnim }] }]}>
-                        <View style={actionHubStyles.sheetHandle} />
-                        <View style={actionHubStyles.sheetHeader}>
-                            <Text style={actionHubStyles.sheetTitle}>Payment Actions</Text>
-                            <Text style={actionHubStyles.sheetSub}>{selectedItem?.clientName || "General Transaction"}</Text>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={closeHub}>
+                    {(() => {
+                        const acctColor = selectedItem?.type === 'Credit' ? '#10B981' : '#EF4444';
+                        return (
+                        <Animated.View
+                            style={[
+                                actionSheetStyles.sheetContainer,
+                                {
+                                    backgroundColor: isDark ? (theme.card || '#181818') : '#FFFFFF',
+                                    borderColor: theme.border,
+                                    borderTopWidth: isDark ? 1 : 0,
+                                    transform: [{ translateY: slideAnim }],
+                                },
+                            ]}
+                        >
+                        <ActionSheetHeader
+                            title="Payment Actions"
+                            subtitle={selectedItem?.clientName || "General Transaction"}
+                            accentColor={acctColor}
+                            icon="wallet"
+                            onClose={closeHub}
+                            accessibilityLabel="Close payment actions"
+                        />
+
+                        <View style={actionSheetStyles.sheetBody}>
+                            <View style={actionSheetStyles.actionGrid}>
+                                <ActionGridTile
+                                    icon="document-text"
+                                    label="View Receipt"
+                                    color="#64748B"
+                                    onPress={async () => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        if (!item?.bookingId) {
+                                            Alert.alert("Receipt Unavailable", "No booking linked to this entry.");
+                                            return;
+                                        }
+                                        if (item.receiptUrl && /^https?:\/\//i.test(String(item.receiptUrl))) {
+                                            await Linking.openURL(String(item.receiptUrl));
+                                            return;
+                                        }
+                                        const printed = await printBookingDocument(String(item.bookingId), "Token Receipt");
+                                        if (!printed) {
+                                            router.push({ pathname: "/booking-detail", params: { id: String(item.bookingId) } });
+                                        }
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="share-social"
+                                    label="Share"
+                                    color="#2563EB"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        if (!item) return;
+                                        shareContent({
+                                            title: "Payment Confirmation",
+                                            message: [
+                                                `Client: ${item.clientName || "General Client"}`,
+                                                `Reference: ${item.reference || "Transaction"}`,
+                                                `Amount: ₹${Number(item.amount || 0).toLocaleString("en-IN")}`,
+                                                `Status: ${item.status || "Paid"}`,
+                                                item.date ? `Date: ${new Date(item.date).toLocaleDateString()}` : null,
+                                            ].filter(Boolean).join("\n"),
+                                        });
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="add-circle"
+                                    label="Activity"
+                                    color="#0EA5E9"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        router.push({
+                                            pathname: "/add-activity",
+                                            params: {
+                                                ...(item?.bookingId ? { id: String(item.bookingId), type: "Deal" } : {}),
+                                                subject: `Payment Follow-up: ${item?.clientName || "Client"}`,
+                                            },
+                                        });
+                                    }}
+                                />
+                                <ActionGridTile
+                                    icon="create"
+                                    label="Edit"
+                                    color="#DB2777"
+                                    onPress={() => {
+                                        const item = selectedItem;
+                                        closeHub();
+                                        router.push({
+                                            pathname: "/(tabs)/bookings",
+                                            params: item?.bookingId ? { bookingId: String(item.bookingId) } : undefined,
+                                        });
+                                    }}
+                                />
+                            </View>
                         </View>
-
-                        <View style={actionHubStyles.actionGrid}>
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Receipt", "Generating receipt PDF..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#F1F5F9" }]}>
-                                    <Ionicons name="document-text" size={24} color="#64748B" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>View Receipt</Text>
-                            </TouchableOpacity >
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Share", "Sharing payment confirmation..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#EFF6FF" }]}>
-                                    <Ionicons name="share-social" size={24} color="#3B82F6" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>Share</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Activity", "Recording payment follow-up..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#F0F9FF" }]}>
-                                    <Ionicons name="add-circle" size={24} color="#0EA5E9" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>Activity</Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity style={actionHubStyles.actionItem} onPress={() => {
-                                Alert.alert("Edit", "Redirecting to entry correction..."); closeHub();
-                            }}>
-                                <View style={[actionHubStyles.actionIcon, { backgroundColor: "#FDF2F8" }]}>
-                                    <Ionicons name="create" size={24} color="#DB2777" />
-                                </View>
-                                <Text style={actionHubStyles.actionLabel}>Edit</Text>
-                            </TouchableOpacity>
-                        </View >
-                    </Animated.View >
+                        </Animated.View >
+                        );
+                    })()}
                 </Pressable >
             </Modal >
         </View>
@@ -188,6 +378,8 @@ const styles = StyleSheet.create({
     header: { padding: 20, paddingTop: 56, borderBottomLeftRadius: 30, borderBottomRightRadius: 30, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 15, elevation: 5 },
     title: { fontSize: 24, fontWeight: "800", marginBottom: 20 },
     summaryCard: { borderRadius: 24, padding: 24, flexDirection: "row", justifyContent: "space-between", alignItems: "center", position: 'relative', overflow: 'hidden' },
+    searchBox: { flexDirection: "row", alignItems: "center", borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, height: 42, marginTop: 14 },
+    searchInput: { flex: 1, marginLeft: 8, fontSize: 14, fontWeight: "600" },
     sumLabel: { color: "rgba(255,255,255,0.7)", fontSize: 13, fontWeight: "700", textTransform: "uppercase", letterSpacing: 1 },
     sumValue: { color: "#fff", fontSize: 28, fontWeight: "800", marginTop: 4 },
     glowEffect: { position: 'absolute', top: -50, right: -50, width: 150, height: 150, borderRadius: 75, backgroundColor: 'rgba(255,255,255,0.1)' },

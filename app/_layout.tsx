@@ -8,10 +8,11 @@ import {
     TouchableOpacity,
     Platform,
 } from "react-native";
+import { APP_MAX_WIDTH, useResponsiveLayout } from "../utils/responsive";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StatusBar } from "expo-status-bar";
-import { AuthProvider } from "../context/AuthContext";
+import { AuthProvider, useAuth } from "../context/AuthContext";
 import { UserProvider } from "../context/UserContext";
 import { ProjectProvider } from "../context/ProjectContext";
 import { ThemeProvider } from "../context/ThemeContext";
@@ -21,9 +22,12 @@ import { CallTrackingProvider } from "../context/CallTrackingContext";
 import { NotificationProvider } from "../context/NotificationContext";
 import * as SplashScreen from "expo-splash-screen";
 import { useCallMonitor } from "../utils/CallMonitor";
+import { OfflineSyncProvider } from "../hooks/useOfflineSync";
+import { reportError } from "../services/observability.service";
 import { useFonts } from "expo-font";
 import { Ionicons } from "@expo/vector-icons";
 import Toast from "react-native-toast-message";
+import BiometricLockGate from "../components/auth/BiometricLockGate";
 
 // ── Prevent native splash from auto-hiding ──────────────────────────────────
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -55,7 +59,7 @@ class ErrorBoundary extends React.Component<
         return { hasError: true, error };
     }
     componentDidCatch(error: any, errorInfo: any) {
-        console.error("[RootBoundary] Fatal:", error, errorInfo);
+        reportError('crash', error, { boundary: 'RootErrorBoundary', hasComponentStack: Boolean(errorInfo?.componentStack) });
         SplashScreen.hideAsync().catch(() => {});
     }
     render() {
@@ -66,8 +70,22 @@ class ErrorBoundary extends React.Component<
     }
 }
 
-function NavigatorContent() {
+function NavigatorContent({ fontsReady }: { fontsReady: boolean }) {
     useCallMonitor();
+    const { loading: authLoading } = useAuth();
+    const [authTimeoutReached, setAuthTimeoutReached] = React.useState(false);
+
+    React.useEffect(() => {
+        const timer = setTimeout(() => setAuthTimeoutReached(true), 3000);
+        return () => clearTimeout(timer);
+    }, []);
+
+    React.useEffect(() => {
+        if (fontsReady && (!authLoading || authTimeoutReached)) {
+            SplashScreen.hideAsync().catch(() => {});
+        }
+    }, [fontsReady, authLoading, authTimeoutReached]);
+
     return (
         <Stack
             screenOptions={{
@@ -84,24 +102,27 @@ function NavigatorContent() {
     );
 }
 
-function RootContent() {
+function RootContent({ fontsReady }: { fontsReady: boolean }) {
     return (
         <AuthProvider>
-            <NotificationProvider>
-                <UserProvider>
-                    <ProjectProvider>
-                        <ThemeProvider>
-                            <LookupProvider>
-                                <DepartmentProvider>
-                                    <CallTrackingProvider>
-                                        <NavigatorContent />
-                                    </CallTrackingProvider>
-                                </DepartmentProvider>
-                            </LookupProvider>
-                        </ThemeProvider>
-                    </ProjectProvider>
-                </UserProvider>
-            </NotificationProvider>
+            <OfflineSyncProvider>
+                <NotificationProvider>
+                    <UserProvider>
+                        <ProjectProvider>
+                            <ThemeProvider>
+                                <LookupProvider>
+                                    <DepartmentProvider>
+                                        <CallTrackingProvider>
+                                            <NavigatorContent fontsReady={fontsReady} />
+                                            <BiometricLockGate />
+                                        </CallTrackingProvider>
+                                    </DepartmentProvider>
+                                </LookupProvider>
+                            </ThemeProvider>
+                        </ProjectProvider>
+                    </UserProvider>
+                </NotificationProvider>
+            </OfflineSyncProvider>
         </AuthProvider>
     );
 }
@@ -117,7 +138,7 @@ export default function RootLayout() {
         const ErrorUtils = (global as any).ErrorUtils;
         const previousHandler = ErrorUtils.getGlobalHandler?.();
         ErrorUtils.setGlobalHandler((error: any, isFatal: boolean) => {
-          console.error('[GlobalError] Uncaught error:', error);
+          reportError('crash', error, { globalHandler: true, isFatal: Boolean(isFatal) });
           SplashScreen.hideAsync().catch(() => {});
           if (previousHandler) previousHandler(error, isFatal);
         });
@@ -138,15 +159,9 @@ export default function RootLayout() {
         }
     }, [fontError]);
 
-    const readyToHide = fontsLoaded || fontError || splashTimedOut;
+    const readyToHide = Boolean(fontsLoaded || fontError || splashTimedOut);
 
-    // Force hide splash screen via React side-effect as soon as readyToHide is true
-    React.useEffect(() => {
-        if (readyToHide) {
-            console.log("[RootLayout] Hiding native splash screen...");
-            SplashScreen.hideAsync().catch(() => {});
-        }
-    }, [readyToHide]);
+    const { isWideViewport } = useResponsiveLayout();
 
     // If nothing is ready yet, keep the splash on screen (blank view underneath)
     if (!readyToHide) {
@@ -154,24 +169,42 @@ export default function RootLayout() {
     }
 
     return (
-        <View style={styles.root}>
-            <StatusBar style="light" />
-            <ErrorBoundary>
-                <SafeAreaProvider style={styles.root}>
-                    <GestureHandlerRootView style={styles.flex}>
-                        <RootContent />
-                    </GestureHandlerRootView>
-                </SafeAreaProvider>
-            </ErrorBoundary>
-            <Toast />
+        <View style={[styles.outerBackdrop, isWideViewport && styles.outerBackdropWide]}>
+            <View style={[styles.root, isWideViewport && styles.rootWide]}>
+                <StatusBar style="light" />
+                <ErrorBoundary>
+                    <SafeAreaProvider style={styles.flex}>
+                        <GestureHandlerRootView style={styles.flex}>
+                            <RootContent fontsReady={readyToHide} />
+                        </GestureHandlerRootView>
+                    </SafeAreaProvider>
+                </ErrorBoundary>
+                <Toast />
+            </View>
         </View>
     );
 }
 
 const styles = StyleSheet.create({
-    root: {
+    outerBackdrop: {
         flex: 1,
         backgroundColor: "#121212",
+    },
+    outerBackdropWide: {
+        backgroundColor: "#0B1120",
+    },
+    root: {
+        flex: 1,
+        width: "100%",
+        backgroundColor: "#121212",
+    },
+    rootWide: {
+        maxWidth: APP_MAX_WIDTH,
+        alignSelf: "center",
+        borderLeftWidth: 1,
+        borderRightWidth: 1,
+        borderColor: "rgba(148, 163, 184, 0.16)",
+        overflow: "hidden",
     },
     flex: {
         flex: 1,

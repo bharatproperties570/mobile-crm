@@ -31,10 +31,13 @@ export interface Inventory {
     createdAt?: string;
     associatedContact?: string;
     associatedPhone?: string;
+    hasDeal?: boolean;
+    dealIntents?: string[];
+    primaryDealIntent?: string | null;
 }
 
-export const getInventory = async (params?: Record<string, string>) => {
-    const res = await api.get("/inventory", { params: { limit: "200", ...params } });
+export const getInventory = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
+    const res = await api.get("/inventory", { params: { limit: "200", ...params }, signal: options?.signal });
     return res.data;
 };
 
@@ -61,5 +64,43 @@ export const getInventoryHistoryByContact = async (contactId: string) => {
 export const deleteInventory = async (id: string) => {
     const res = await api.delete(`/inventory/${id}`);
     return res.data;
+};
+
+export const getSuggestedOwners = async (id: string) => {
+    const res = await api.get(`/inventory/${encodeURIComponent(id)}/suggested-owners`);
+    return res.data;
+};
+
+export const getAuthorityVerificationLinks = async (inventoryId: string) => {
+    const res = await api.get(`/authority/links/${encodeURIComponent(inventoryId)}`);
+    return res.data;
+};
+
+export const getAuthorityVerificationHistory = async (inventoryId: string) => {
+    const res = await api.get(`/authority/history/${encodeURIComponent(inventoryId)}`);
+    return res.data;
+};
+
+export const getInventoryMatchingLeads = async (inventoryId: string) => {
+    const res = await api.get("/inventory/match", { params: { inventoryId } });
+    return res.data;
+};
+
+export const getInventoryBlocks = async (projects: string[] | string): Promise<string[]> => {
+    const list = Array.isArray(projects)
+        ? projects.map((p) => String(p || "").trim()).filter(Boolean)
+        : [String(projects || "").trim()].filter(Boolean);
+    if (list.length === 0) return [];
+    const res = await api.get("/inventory/blocks", { params: { project: list.join(",") } });
+    const rawBlocks = res.data?.blocks || res.data?.data || [];
+    if (!Array.isArray(rawBlocks)) return [];
+    return Array.from(
+        new Set(
+            rawBlocks
+                .map((b: any) => (typeof b === "object" && b !== null ? (b.name || b.block || b.lookup_value || "") : String(b || "")))
+                .map((s: string) => s.trim())
+                .filter(Boolean)
+        )
+    );
 };
 

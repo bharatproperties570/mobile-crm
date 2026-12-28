@@ -1,46 +1,91 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import {
-    View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    ActivityIndicator, Linking, Alert, Dimensions,
-    Animated, FlatList, Modal, Share
+    View,
+    Text,
+    StyleSheet,
+    ScrollView,
+    TouchableOpacity,
+    ActivityIndicator,
+    Linking,
+    Alert,
+    Dimensions,
+    Animated,
+    Modal,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { shareContent } from "@/utils/share";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
+import { getDocumentLifecycleInfo } from "@/utils/inventoryDocuments";
 import { Ionicons } from "@expo/vector-icons";
-import { getLeadById, leadName, getMatchingInventory, type Lead } from "@/services/leads.service";
-import { getActivities, getOrCreateCallActivity, getUnifiedTimeline } from "@/services/activities.service";
+import {
+    getLeadById,
+    leadName,
+    convertLeadToContact,
+    MatchTuneParams,
+    recalculateLeadScore,
+    markLeadAsLost,
+    reviveLead,
+} from "@/services/leads.service";
+import { useAuthOptional } from "@/context/AuthContext";
+import {
+    LossSummaryCard,
+    TerminalClosureModal,
+    RevivalPromptModal,
+    isEntityLost,
+    isManagerOrAdminUser,
+} from "@/components/detail/TerminalLifecycleControls";
+import { getUnifiedTimeline } from "@/services/activities.service";
 import { getInventoryByContact } from "@/services/inventory.service";
 import { getMatchingDeals } from "@/services/deals.service";
+import { UnifiedMatchCenter } from "@/components/detail/UnifiedMatchCenter";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
-import { STAGE_COLORS } from "@/services/stageEngine.service";
+import { useUsers } from "@/context/UserContext";
+import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+    getDetailMemoryCache,
+    getSeededDetailEntity,
+    writeDetailSnapshot,
+    deleteDetailSnapshot,
+} from "@/utils/detailCache";
+import { emitSyncEvent, SyncEvents } from "@/utils/sync-events";
 import { useLeadIntelligence } from "@/hooks/useLeadIntelligence";
+import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
+import { useDetailTabSync } from "@/hooks/useDetailTabSync";
+import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
+import { ContactLeadDetailsTab } from "@/components/detail/ContactLeadDetailsTab";
+import JourneyIntel, { JourneyMilestoneDef } from "@/components/detail/JourneyIntel";
+import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
+import { DetailTabErrorBanner, LazyDetailTab } from "@/components/detail/DetailPrimitives";
+import { useAppWidth } from "@/utils/responsive";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_lead_detail_";
 
-const TABS = ["Requirement", "Details", "Intelligence", "Activities", "Match", "Inventory", "Resources"];
+const TABS = [
+    "Activities",
+    "Details",
+    "Requirement",
+    "Match",
+    "Inventory",
+    "Intelligence",
+    "Documents",
+];
 
-function lv(field: unknown): string {
-    if (!field) return "";
-    if (Array.isArray(field)) {
-        return field.map(item => lv(item)).filter(Boolean).join(", ");
-    }
-    if (typeof field === "object" && field !== null) {
-        if ("lookup_value" in field) return (field as any).lookup_value || "";
-        if ("fullName" in field) return (field as any).fullName || "";
-        if ("name" in field) return (field as any).name || "";
-    }
-    const val = String(field).trim();
-    if (val === "—" || val === "undefined" || val === "null" || val === "None") return "";
-    return val;
+function lv(
+    field: unknown,
+    getLookupValue?: (type: string, val: any) => string,
+    findUser?: (id: string) => any,
+    findTeam?: (id: string) => any
+): string {
+    return resolveDisplayValue(field, { typeHint: "Any", getLookupValue, findUser, findTeam, fallback: "" });
 }
 
 function getLeadScore(lead: any, isDark = false) {
-    const bgOpacity = isDark ? '20' : '10';
+    const bgOpacity = isDark ? "20" : "10";
     const scoreVal = lead.leadScore || lead.intent_index || 50;
     let color = "#64748B";
     if (scoreVal >= 81) color = "#8B5CF6";
@@ -49,102 +94,242 @@ function getLeadScore(lead: any, isDark = false) {
     return { val: scoreVal, color, bg: color + bgOpacity };
 }
 
-function InfoRow({ label, value, accent, icon }: { label: string; value: string; accent?: boolean; icon?: any }) {
+function SectionHeader({
+    title,
+    icon,
+    color = "#2563EB",
+    count,
+    rightElement,
+}: {
+    title: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    color?: string;
+    count?: number;
+    rightElement?: React.ReactNode;
+}) {
     const { theme } = useTheme();
-    if (!value || value === "—" || value === "") return null;
     return (
-        <View style={[styles.infoRow, { borderBottomColor: theme.border }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                {icon && <Ionicons name={icon} size={14} color={theme.textLight} />}
-                <Text style={[styles.infoLabel, { color: theme.textLight }]}>{label}</Text>
+        <View style={styles.sectionHeaderRow}>
+            <View style={styles.sectionTitleGroup}>
+                <View style={[styles.sectionIconBadge, { backgroundColor: color + "15" }]}>
+                    <Ionicons name={icon} size={16} color={color} />
+                </View>
+                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 0 }]}>{title}</Text>
+                {count !== undefined && (
+                    <Text style={[styles.sectionCountText, { color: theme.textSecondary }]}>{count}</Text>
+                )}
             </View>
-            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: theme.primary }]}>{value}</Text>
+            {rightElement}
+        </View>
+    );
+}
+
+function InfoRow({
+    label,
+    value,
+    accent,
+    icon,
+    iconColor,
+}: {
+    label: string;
+    value: any;
+    accent?: boolean;
+    icon?: any;
+    iconColor?: string;
+}) {
+    const { theme, isDarkMode } = useTheme();
+    const displayVal = typeof value === "object" && value !== null
+        ? resolveDisplayValue(value, { fallback: "" })
+        : String(value ?? "").trim();
+    if (!displayVal || displayVal === "—") return null;
+    const tint = iconColor || (accent ? "#2563EB" : "#64748B");
+    return (
+        <View
+            style={[
+                styles.infoRow,
+                { borderBottomColor: isDarkMode ? "rgba(255,255,255,0.06)" : "#F1F5F9" },
+            ]}
+        >
+            <View style={styles.infoLabelGroup}>
+                {icon && (
+                    <View style={[styles.infoIconBadge, { backgroundColor: tint + "14" }]}>
+                        <Ionicons name={icon} size={13} color={tint} />
+                    </View>
+                )}
+                <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>{label}</Text>
+            </View>
+            <Text style={[styles.infoValue, { color: theme.text }, accent && { color: "#2563EB" }]}>
+                {displayVal}
+            </Text>
         </View>
     );
 }
 
 function resolvePhoneFromObject(obj: any): string {
     if (!obj) return "";
-    if (typeof obj === 'string') return obj;
+    if (typeof obj === "string") return obj;
     if (obj.mobile) return String(obj.mobile);
     if (obj.phone) return String(obj.phone);
     if (Array.isArray(obj.phones) && obj.phones.length > 0) {
         return String(obj.phones[0].number || obj.phones[0]);
     }
+    if (obj.contactDetails) return resolvePhoneFromObject(obj.contactDetails);
     return "";
+}
+
+function resolveAllPhones(obj: any): string {
+    if (!obj) return "";
+    const nums: string[] = [];
+    const pushUnique = (val: unknown) => {
+        const s = String(val || "").trim();
+        if (s && s !== "—" && !nums.includes(s)) nums.push(s);
+    };
+    pushUnique(obj.mobile);
+    pushUnique(obj.phone);
+    if (Array.isArray(obj.phones)) {
+        obj.phones.forEach((p: any) => pushUnique(p?.number ?? p));
+    }
+    if (obj.contactDetails) {
+        pushUnique(obj.contactDetails.mobile);
+        if (Array.isArray(obj.contactDetails.phones)) {
+            obj.contactDetails.phones.forEach((p: any) => pushUnique(p?.number ?? p));
+        }
+    }
+    return nums.join(", ");
 }
 
 function resolveEmailFromObject(obj: any): string {
     if (!obj) return "";
-    if (typeof obj === 'string') return obj;
+    if (typeof obj === "string") return obj;
     if (obj.email) return String(obj.email);
     if (Array.isArray(obj.emails) && obj.emails.length > 0) {
         return String(obj.emails[0].address || obj.emails[0]);
     }
+    if (obj.contactDetails) return resolveEmailFromObject(obj.contactDetails);
     return "";
 }
 
-const RibbonButton = ({ icon, color, onPress }: { icon: any; color: string; onPress: () => void }) => {
-    const { theme } = useTheme();
-    const isDark = theme.background === '#0F172A';
-    return (
-        <TouchableOpacity 
-            style={[styles.ribbonBtn, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#fff', borderColor: isDark ? 'rgba(255,255,255,0.1)' : theme.border, borderWidth: 1 }]} 
-            onPress={onPress}
-            activeOpacity={0.7}
-        >
-            <Ionicons name={icon} size={20} color={color} />
-        </TouchableOpacity>
-    );
-};
+function resolveAllEmails(obj: any): string {
+    if (!obj) return "";
+    const emails: string[] = [];
+    const pushUnique = (val: unknown) => {
+        const s = String(val || "").trim();
+        if (s && s !== "—" && !emails.includes(s)) emails.push(s);
+    };
+    pushUnique(obj.email);
+    if (Array.isArray(obj.emails)) {
+        obj.emails.forEach((e: any) => pushUnique(e?.address ?? e));
+    }
+    if (obj.contactDetails) {
+        pushUnique(obj.contactDetails.email);
+        if (Array.isArray(obj.contactDetails.emails)) {
+            obj.contactDetails.emails.forEach((e: any) => pushUnique(e?.address ?? e));
+        }
+    }
+    return emails.join(", ");
+}
+
+function formatPersonalAddress(addr: any, getLookupValue: (t: string, v: any) => string): string {
+    if (!addr) return "";
+    const resolveLookupOrRaw = (type: string, val: any) => {
+        const direct = lv(val);
+        if (direct && !/^[a-f0-9]{24}$/i.test(direct)) return direct;
+        const looked = getLookupValue(type, val);
+        return looked && looked !== "—" ? looked : "";
+    };
+    return [
+        addr.hNo || "",
+        addr.street || "",
+        addr.area || "",
+        resolveLookupOrRaw("Location", addr.location),
+        resolveLookupOrRaw("City", addr.city),
+        resolveLookupOrRaw("State", addr.state),
+        resolveLookupOrRaw("Country", addr.country),
+        addr.pinCode || addr.pincode || "",
+    ]
+        .filter(Boolean)
+        .join(", ");
+}
 
 export default function LeadDetailScreen() {
-    const insets = useSafeAreaInsets();
     const { trackCall } = useCallTracking();
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const { id, tab } = useLocalSearchParams<{ id: string; tab?: string }>();
     const router = useRouter();
-    const { theme } = useTheme();
-    const isDark = theme.background === '#0F172A';
+    const { theme, isDarkMode: isDark } = useTheme();
+    const appWidth = useAppWidth();
     const { getLookupValue } = useLookup();
+    const { findUser, findTeam } = useUsers();
 
+    const initialCached = id ? getDetailMemoryCache<any>("lead", String(id))?.data : null;
+    const initialSeeded = !initialCached && id ? getSeededDetailEntity<any>("lead", String(id)) : null;
 
-    const [lead, setLead] = useState<any>(null);
-    const [activities, setActivities] = useState<any[]>([]);
-    const [matchingDeals, setMatchingDeals] = useState<any[]>([]);
-    const [ownedInventory, setOwnedInventory] = useState<any[]>([]);
-    const [loading, setLoading] = useState(true);
+    const [lead, setLead] = useState<any>(() => initialCached?.lead || initialSeeded || null);
+    const auth = useAuthOptional();
+    const user = auth?.user ?? null;
+    const [showMarkLostModal, setShowMarkLostModal] = useState(false);
+    const [showReviveModal, setShowReviveModal] = useState(false);
+    const [lifecycleSubmitting, setLifecycleSubmitting] = useState(false);
+    const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+    const [matchingDeals, setMatchingDeals] = useState<any[]>(() => initialCached?.matchingDeals || []);
+    const [matchExcluded, setMatchExcluded] = useState<any[]>([]);
+    const [matchSuggestions, setMatchSuggestions] = useState<any[]>([]);
+    const [matchLoading, setMatchLoading] = useState(false);
+    const [ownedInventory, setOwnedInventory] = useState<any[]>(() => initialCached?.ownedInventory || []);
+    const hasInitialRenderData = Boolean(initialCached?.lead || initialSeeded);
+    const [loading, setLoading] = useState(!hasInitialRenderData);
+    const hasRenderedRef = useRef(hasInitialRenderData);
 
-    // --- Phase D: Manual Match Dispatch States ---
-    const [isSendModalVisible, setIsSendModalVisible] = useState(false);
-    const [selectedDealIds, setSelectedDealIds] = useState<string[]>([]); // For multi-send
-    const [selectedChannels, setSelectedChannels] = useState(['whatsapp', 'email']); // Default
-    const [isSending, setIsSending] = useState(false);
-    const [activeTab, setActiveTab] = useState(0);
-    const [selectedStageIntel, setSelectedStageIntel] = useState<{ id: string, label: string, color: string, activities: any[], days: number } | null>(null);
+    const {
+        activeTab,
+        setActiveTab,
+        tabScrollViewRef,
+        contentScrollViewRef,
+        onTabPress,
+        shouldRenderTab,
+        scrollProps,
+    } = useDetailTabSync({ tabCount: TABS.length, pageWidth: appWidth });
+    const [tabErrors, setTabErrors] = useState<Record<string, string | null>>({});
+    const [selectedStageIntel, setSelectedStageIntel] = useState<{
+        id: string;
+        label: string;
+        color: string;
+        activities: any[];
+        days: number;
+    } | null>(null);
+    const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
     const lastFetchRef = useRef<number>(0);
 
-    const scrollX = useRef(new Animated.Value(0)).current;
-    const tabScrollViewRef = useRef<ScrollView>(null);
-    const contentScrollViewRef = useRef<ScrollView>(null);
-    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const fadeAnim = useRef(new Animated.Value(hasInitialRenderData ? 1 : 0)).current;
 
-    const [stageHistory, setStageHistory] = useState<any[]>([]);
+    const [stageHistory, setStageHistory] = useState<any[]>(() => initialCached?.stageHistory || []);
+    const [leadScoreInfo, setLeadScoreInfo] = useState<any>(null);
     const [deleting, setDeleting] = useState(false);
 
+    const { documents: phase11Docs, handlePreview: handleDocPreview, refreshDocuments } = useDocumentManager({
+        entityType: "Lead",
+        entityId: id as string,
+        legacyDocuments: lead?.documents || [],
+    });
+    const hasFocusedDocsRef = useRef<boolean>(false);
+
     const handleDelete = () => {
+        if (deleting) return;
         Alert.alert(
             "Delete Lead",
             "Are you sure you want to permanently delete this lead? This action cannot be undone.",
             [
                 { text: "Cancel", style: "cancel" },
-                { 
-                    text: "Delete", 
-                    style: "destructive", 
+                {
+                    text: "Delete",
+                    style: "destructive",
                     onPress: async () => {
                         setDeleting(true);
                         try {
                             const res = await api.delete(`/leads/${id}`);
                             if (res.status === 200 || res.status === 204) {
+                                await AsyncStorage.removeItem(`${CACHE_KEY_PREFIX}${id}`).catch(() => {});
+                                deleteDetailSnapshot?.("lead", String(id)).catch?.(() => {});
+                                emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: String(id), deleted: true });
                                 Alert.alert("Success", "Lead deleted successfully.");
                                 router.replace("/(tabs)/leads");
                             } else {
@@ -156,102 +341,158 @@ export default function LeadDetailScreen() {
                         } finally {
                             setDeleting(false);
                         }
-                    }
-                }
+                    },
+                },
             ]
         );
     };
 
-    const fetchData = useCallback(async (isRefresh = false) => {
-        if (!id) {
-            console.warn("[LeadDetail] No ID provided in search params");
-            setLoading(false);
-            return;
-        }
+    const fetchData = useCallback(
+        async (isRefresh = false) => {
+            if (!id) {
+                console.warn("[LeadDetail] No ID provided in search params");
+                setLoading(false);
+                return;
+            }
 
-        const cacheKey = `${CACHE_KEY_PREFIX}${id}`;
-        const now = Date.now();
-        
-        // Prevent excessive re-fetches within 2 minutes unless forced
-        if (!isRefresh && lastFetchRef.current && (now - lastFetchRef.current < 120000)) {
-            setLoading(false);
-            return;
-        }
+            const cacheKey = `${CACHE_KEY_PREFIX}${id}`;
+            const now = Date.now();
 
-        try {
-            console.log("[LeadDetail] Fetching data for ID:", id);
-            
-            // 1. Load from Cache for Instant UI
-            if (loading) {
-                const cachedData = await AsyncStorage.getItem(cacheKey);
-                if (cachedData) {
-                    try {
-                        const parsed = JSON.parse(cachedData);
-                        setLead(parsed.lead);
-                        setActivities(parsed.activities || []);
-                        setMatchingDeals(parsed.matchingDeals || []);
-                        setOwnedInventory(parsed.ownedInventory || []);
-                        setStageHistory(parsed.stageHistory || []);
-                        setLoading(false);
-                        Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
-                    } catch (e) {
-                        console.warn("[LeadDetail] Cache parse error");
+            if (!isRefresh && lastFetchRef.current && now - lastFetchRef.current < 120000) {
+                setLoading(false);
+                return;
+            }
+
+            try {
+                if (!hasRenderedRef.current) {
+                    const cachedData = await AsyncStorage.getItem(cacheKey);
+                    if (cachedData) {
+                        try {
+                            const parsed = JSON.parse(cachedData);
+                            if (parsed.lead) {
+                                setLead(parsed.lead);
+                                setActivities(parsed.activities || []);
+                                setMatchingDeals(parsed.matchingDeals || []);
+                                setOwnedInventory(parsed.ownedInventory || []);
+                                setStageHistory(parsed.stageHistory || []);
+                                hasRenderedRef.current = true;
+                                setLoading(false);
+                                fadeAnim.setValue(1);
+                            }
+                        } catch {
+                            console.warn("[LeadDetail] Cache parse error");
+                        }
                     }
                 }
+
+                // Phase 1 (Critical Path): Fetch lead first & render immediately; secondary tabs hydrate in parallel
+                const nextErrors: Record<string, string | null> = {};
+                const secondaryPromise = Promise.all([
+                    getUnifiedTimeline("Lead", id as string).catch((e) => {
+                        nextErrors.activities = e?.message || "Failed to load activity timeline";
+                        console.warn("Timeline Fetch Error:", e);
+                        return null;
+                    }),
+                    getMatchingDeals(id as string).catch((e) => {
+                        nextErrors.match = e?.message || "Failed to load matching deals";
+                        console.warn("Match Fetch Error:", e);
+                        return null;
+                    }),
+                    api.get(`/stage-engine/leads/${id}/history`).catch((e) => {
+                        nextErrors.intelligence = e?.message || "Failed to load stage intelligence";
+                        console.warn("History Fetch Error:", e);
+                        return null;
+                    }),
+                    api.get(`/stage-engine/leads/scores`, { params: { leadId: id } }).catch(() => null),
+                ]);
+
+                const leadRes = await getLeadById(id as string).catch((e) => {
+                    console.warn("Lead Fetch Error:", e);
+                    return null;
+                });
+
+                const currentLead = leadRes?.data ?? leadRes;
+                if (!currentLead) {
+                    console.warn("[LeadDetail] Lead not found in API response");
+                } else {
+                    setLead(currentLead);
+                    if (!hasRenderedRef.current) {
+                        hasRenderedRef.current = true;
+                        setLoading(false);
+                        Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                    }
+                }
+
+                // Start owned inventory in parallel with secondary endpoints rather than sequentially after them
+                const ownedInventoryPromise = currentLead?.contactDetails?._id
+                    ? getInventoryByContact(currentLead.contactDetails._id).catch((e: any) => {
+                          nextErrors.inventory = e?.message || "Failed to load linked inventory";
+                          return null;
+                      })
+                    : Promise.resolve(null);
+
+                const [[timelineRes, matchRes, historyRes, scoreRes], ownedRes] = await Promise.all([
+                    secondaryPromise,
+                    ownedInventoryPromise,
+                ]);
+                setTabErrors(nextErrors);
+
+                const currentActivities = Array.isArray(timelineRes?.data)
+                    ? timelineRes.data
+                    : Array.isArray(timelineRes)
+                    ? timelineRes
+                    : [];
+                const currentMatchingDeals = Array.isArray(matchRes?.data)
+                    ? matchRes.data
+                    : Array.isArray(matchRes)
+                    ? matchRes
+                    : [];
+                const currentExcluded = Array.isArray(matchRes?.excluded) ? matchRes.excluded : [];
+                const currentSuggestions = Array.isArray(matchRes?.suggestions) ? matchRes.suggestions : [];
+                const currentHistory = historyRes?.data?.stageHistory || [];
+                const scoreMap = scoreRes?.data?.scores || {};
+                const currentScoreInfo = id ? (scoreMap[String(id)] || null) : null;
+
+                const currentOwnedInventory: any[] = Array.isArray(ownedRes?.records)
+                    ? ownedRes.records
+                    : Array.isArray(ownedRes?.data)
+                    ? ownedRes.data
+                    : Array.isArray(ownedRes)
+                    ? ownedRes
+                    : [];
+
+                setActivities(currentActivities);
+                setMatchingDeals(currentMatchingDeals);
+                setMatchExcluded(currentExcluded);
+                setMatchSuggestions(currentSuggestions);
+                setOwnedInventory(currentOwnedInventory);
+                setStageHistory(currentHistory);
+                setLeadScoreInfo(currentScoreInfo);
+                lastFetchRef.current = Date.now();
+
+                if (currentLead) {
+                    writeDetailSnapshot("lead", String(id), {
+                        lead: currentLead,
+                        activities: currentActivities,
+                        matchingDeals: currentMatchingDeals,
+                        ownedInventory: currentOwnedInventory,
+                        stageHistory: currentHistory,
+                        timestamp: Date.now(),
+                    }).catch(() => {});
+                }
+
+                if (!hasRenderedRef.current) {
+                    hasRenderedRef.current = true;
+                    Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+                }
+            } catch (error) {
+                console.error("Lead Detail Fetch Critical Error:", error);
+            } finally {
+                setLoading(false);
             }
-
-            // 2. Parallel API Fetch
-            const [leadRes, timelineRes, matchRes, historyRes] = await Promise.all([
-                getLeadById(id as string).catch(e => { console.warn("Lead Fetch Error:", e); return null; }),
-                getUnifiedTimeline("Lead", id as string).catch(e => { console.warn("Timeline Fetch Error:", e); return null; }),
-                getMatchingDeals(id as string).catch(e => { console.warn("Match Fetch Error:", e); return null; }),
-                api.get(`/stage-engine/leads/${id}/history`).catch(e => { console.warn("History Fetch Error:", e); return null; })
-            ]);
-
-            const currentLead = leadRes?.data ?? leadRes;
-            
-            if (!currentLead) {
-                console.warn("[LeadDetail] Lead not found in API response");
-                // If we didn't have cache, we stay with lead=null and show "Lead not found"
-            }
-
-            const currentActivities = Array.isArray(timelineRes?.data) ? timelineRes.data : (Array.isArray(timelineRes) ? timelineRes : []);
-            const currentMatchingDeals = Array.isArray(matchRes?.data) ? matchRes.data : (Array.isArray(matchRes) ? matchRes : []);
-            const currentHistory = historyRes?.data?.stageHistory || [];
-            
-            let currentOwnedInventory: any[] = [];
-            if (currentLead && currentLead.contactDetails?._id) {
-                try {
-                    const ownedRes = await getInventoryByContact(currentLead.contactDetails._id).catch(() => null);
-                    currentOwnedInventory = Array.isArray(ownedRes?.records) ? ownedRes.records : (Array.isArray(ownedRes?.data) ? ownedRes.data : (Array.isArray(ownedRes) ? ownedRes : []));
-                } catch (e) { console.warn("Owned Inventory Error"); }
-            }
-
-            // Sync States
-            setLead(currentLead);
-            setActivities(currentActivities);
-            setMatchingDeals(currentMatchingDeals);
-            setOwnedInventory(currentOwnedInventory);
-            setStageHistory(currentHistory);
-            lastFetchRef.current = Date.now();
-
-            // Persist to Cache
-            AsyncStorage.setItem(cacheKey, JSON.stringify({
-                lead: currentLead,
-                activities: currentActivities,
-                matchingDeals: currentMatchingDeals,
-                ownedInventory: currentOwnedInventory,
-                stageHistory: currentHistory,
-                timestamp: Date.now()
-            })).catch(() => {});
-
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
-        } catch (error) {
-            console.error("Lead Detail Fetch Critical Error:", error);
-        } finally {
-            setLoading(false);
-        }
-    }, [id, loading, fadeAnim]);
+        },
+        [id, fadeAnim]
+    );
 
     useFocusEffect(
         useCallback(() => {
@@ -259,823 +500,699 @@ export default function LeadDetailScreen() {
         }, [fetchData])
     );
 
-    // Global Sync Listener
+    useFocusEffect(
+        useCallback(() => {
+            if (hasFocusedDocsRef.current) {
+                refreshDocuments();
+            } else {
+                hasFocusedDocsRef.current = true;
+            }
+        }, [refreshDocuments])
+    );
+
     useEffect(() => {
-        const { DeviceEventEmitter } = require('react-native');
+        const { DeviceEventEmitter } = require("react-native");
         const { SyncEvents } = require("@/utils/sync-events");
-        
+
         const handleSync = (detail: any) => {
             console.log("[LeadDetail] Sync event received, forcing refresh:", detail);
-            fetchData(true); // Force refresh bypassing the 2-minute cache
+            fetchData(true);
         };
 
         const sub1 = DeviceEventEmitter.addListener(SyncEvents.ACTIVITY_COMPLETED, handleSync);
         const sub2 = DeviceEventEmitter.addListener(SyncEvents.LEAD_UPDATED, handleSync);
         const sub3 = DeviceEventEmitter.addListener(SyncEvents.NOTE_ADDED, handleSync);
+        const sub4 = DeviceEventEmitter.addListener(SyncEvents.INVENTORY_UPDATED, handleSync);
 
         return () => {
             sub1.remove();
             sub2.remove();
             sub3.remove();
+            sub4.remove();
         };
     }, [fetchData]);
 
-    const onTabPress = (index: number) => {
-        setActiveTab(index);
-        contentScrollViewRef.current?.scrollTo({ x: index * SCREEN_WIDTH, animated: true });
-    };
-
-    const onScroll = (event: any) => {
-        const offsetX = event.nativeEvent.contentOffset.x;
-        const index = Math.round(offsetX / SCREEN_WIDTH);
-        if (index !== activeTab) {
-            setActiveTab(index);
+    const refreshMatches = useCallback(async (tune?: MatchTuneParams) => {
+        if (!id) return;
+        setMatchLoading(true);
+        try {
+            const matchRes = tune ? await getMatchingDeals(id as string, tune) : await getMatchingDeals(id as string);
+            const list = Array.isArray(matchRes?.data)
+                ? matchRes.data
+                : Array.isArray(matchRes)
+                ? matchRes
+                : [];
+            setMatchingDeals(list);
+            setMatchExcluded(Array.isArray(matchRes?.excluded) ? matchRes.excluded : []);
+            setMatchSuggestions(Array.isArray(matchRes?.suggestions) ? matchRes.suggestions : []);
+        } catch (err) {
+            console.warn("Match Refresh Error:", err);
+        } finally {
+            setMatchLoading(false);
         }
-    };
+    }, [id]);
 
-    const intel = useLeadIntelligence(lead, activities);
-    
-    if (loading) return <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>;
-    if (!lead) return <View style={styles.center}><Text style={styles.noData}>Lead not found</Text></View>;
+    useEffect(() => {
+        if (String(tab || "").toLowerCase() === "match") {
+            const matchIdx = TABS.indexOf("Match");
+            if (matchIdx >= 0) {
+                setActiveTab(matchIdx);
+                setTimeout(() => {
+                    contentScrollViewRef.current?.scrollTo({ x: matchIdx * appWidth, animated: false });
+                }, 50);
+            }
+        }
+    }, [tab, appWidth, setActiveTab, contentScrollViewRef]);
+
+    const intel = useLeadIntelligence(lead, activities, stageHistory, matchingDeals, leadScoreInfo);
+
+    if (loading) {
+        return (
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <ActivityIndicator size="large" color={theme.primary} />
+            </View>
+        );
+    }
+    if (!lead) {
+        return (
+            <View style={[styles.center, { backgroundColor: theme.background }]}>
+                <Text style={[styles.noData, { color: theme.text }]}>Lead not found</Text>
+            </View>
+        );
+    }
 
     const score = getLeadScore(lead, isDark);
-    const name = leadName(lead);
+    const baseName = leadName(lead);
+    const rawLeadTitle = getLookupValue("Title", lead.contactDetails?.title || (lead as any).salutation);
+    const leadTitlePrefix = rawLeadTitle && rawLeadTitle !== "—" ? rawLeadTitle.trim() : "";
+    const name =
+        leadTitlePrefix && !baseName.toLowerCase().startsWith(leadTitlePrefix.toLowerCase())
+            ? `${leadTitlePrefix} ${baseName}`.trim()
+            : baseName;
+    const primaryPhone = resolvePhoneFromObject(lead);
+    const allPhones = resolveAllPhones(lead);
+    const primaryEmail = resolveEmailFromObject(lead);
+    const allEmails = resolveAllEmails(lead);
+    const completePersonalAddress = formatPersonalAddress(lead.contactDetails?.personalAddress, getLookupValue);
+    const locFallbackAddress = [
+        getLookupValue("City", lead.locCity),
+        lead.locArea,
+        getLookupValue("Location", lead.location),
+    ]
+        .filter((v) => v && v !== "—")
+        .join(", ");
+    const heroAddress = completePersonalAddress || locFallbackAddress;
+
+    const resolvedStageRaw = getLookupValue("Stage", lead?.stage);
+    const resolvedStage =
+        resolvedStageRaw && resolvedStageRaw !== "—"
+            ? resolvedStageRaw
+            : lv(lead?.stage, getLookupValue, findUser, findTeam) || "Incoming";
+
+    const rawClass = String(lead.lead_classification || "").trim();
+    const derivedTemp =
+        rawClass ||
+        (score.val >= 70 ? "Hot" : score.val >= 40 ? "Warm" : "Cold");
+    const tempColor =
+        derivedTemp.toLowerCase().includes("hot")
+            ? "#DC2626"
+            : derivedTemp.toLowerCase().includes("warm")
+            ? "#D97706"
+            : "#2563EB";
+
+    const shareLeadSummary = () => {
+        const details: string[] = [];
+        details.push(`Lead ID: ${lead.leadId || id}`);
+
+        const req = getLookupValue("Requirement", lead.requirement);
+        if (req && req !== "—") details.push(`Requirement: ${req}`);
+
+        const propType = getLookupValue("PropertyType", lead.propertyType);
+        if (propType && propType !== "—") details.push(`Category: ${propType}`);
+
+        const subType = getLookupValue("SubType", lead.subType);
+        if (subType && subType !== "—") details.push(`Sub Category: ${subType}`);
+
+        const proj = lv(lead.project, getLookupValue, findUser, findTeam);
+        if (proj) details.push(`Project: ${proj}`);
+
+        const budget = getLookupValue("Budget", lead.budget);
+        if (budget && budget !== "—") details.push(`Budget: ${budget}`);
+
+        if (lead.budgetMin || lead.budgetMax) {
+            details.push(`Budget Range: ₹${lead.budgetMin || 0} - ₹${lead.budgetMax || 0}`);
+        }
+
+        const loc = [getLookupValue("City", lead.locCity), lead.locArea, getLookupValue("Location", lead.location)]
+            .filter((v) => v && v !== "—")
+            .join(", ");
+        if (loc) details.push(`Location Preference: ${loc}`);
+
+        const unit = getLookupValue("UnitType", lead.unitType);
+        if (unit && unit !== "—") details.push(`Unit Type: ${unit}`);
+
+        if (lead.areaMin || lead.areaMax) {
+            details.push(`Area Range: ${lead.areaMin || 0} - ${lead.areaMax || 0} ${lead.areaMetric || ""}`);
+        }
+
+        if (lead.purpose && lead.purpose !== "—") details.push(`Purpose: ${lead.purpose}`);
+        if (lead.timeline && lead.timeline !== "—") details.push(`Timeline: ${lead.timeline}`);
+        if (lead.furnishing && lead.furnishing !== "—") details.push(`Furnishing: ${lead.furnishing}`);
+        if (lead.funding && lead.funding !== "—") details.push(`Funding: ${lead.funding}`);
+
+        shareContent({
+            title: "Lead Details",
+            message: details.join("\n"),
+        });
+    };
+
+    const heroActions: HeroActionItem[] = [
+        {
+            key: "call",
+            label: "Call",
+            icon: "call-outline",
+            color: "#22C55E",
+            onPress: () =>
+                primaryPhone
+                    ? trackCall(primaryPhone, id!, "Lead", name)
+                    : Alert.alert("No Phone", "Contact number not available"),
+        },
+        {
+            key: "whatsapp",
+            label: "WhatsApp",
+            icon: "logo-whatsapp",
+            color: "#25D366",
+            onPress: () =>
+                primaryPhone
+                    ? Linking.openURL(`https://wa.me/${primaryPhone.replace(/\D/g, "")}`)
+                    : Alert.alert("No Phone", "Contact number not available"),
+        },
+        {
+            key: "email",
+            label: "Email",
+            icon: "mail-outline",
+            color: "#38BDF8",
+            onPress: () =>
+                primaryEmail
+                    ? Linking.openURL(`mailto:${primaryEmail}`)
+                    : Alert.alert("No Email", "Email address not available"),
+        },
+        {
+            key: "sms",
+            label: "SMS",
+            icon: "chatbubble-outline",
+            color: "#FBBF24",
+            onPress: () =>
+                primaryPhone
+                    ? Linking.openURL(`sms:${primaryPhone}`)
+                    : Alert.alert("No Phone", "Contact number not available"),
+        },
+        {
+            key: "share",
+            label: "Share",
+            icon: "share-social-outline",
+            color: "#A78BFA",
+            onPress: shareLeadSummary,
+        },
+        ...(isEntityLost(lead, resolvedStage)
+            ? [
+                  {
+                      key: "revive",
+                      label: "Revive",
+                      icon: (isManagerOrAdminUser(user) ? "refresh-circle-outline" : "lock-closed-outline") as any,
+                      color: isManagerOrAdminUser(user) ? "#10B981" : "#94A3B8",
+                      onPress: () => {
+                          if (!isManagerOrAdminUser(user)) {
+                              Alert.alert("Permission Denied", "Only Managers or Admins can revive a closed lead.");
+                              return;
+                          }
+                          setShowReviveModal(true);
+                      },
+                  },
+              ]
+            : []),
+    ];
+
+    const lastActTime = activities?.[0]?.timestamp || activities?.[0]?.createdAt;
+
+    const handleCompleteActivity = (act: any) => {
+        router.push({
+            pathname: "/outcome",
+            params: {
+                id: act._id,
+                entityId: id,
+                entityType: "Lead",
+                entityName: name,
+                actType: act.type,
+                mobile: lead.mobile,
+            },
+        });
+    };
+
+    const journeyMilestones: JourneyMilestoneDef[] = [
+        {
+            id: "incoming",
+            label: "Incoming",
+            subStages: ["New", "Incoming", "Incoming Lead", "Fresh", "Fresh Lead", "Uncontacted"],
+            icon: "information-circle-outline",
+            color: "#6366f1",
+        },
+        {
+            id: "prospect",
+            label: "Prospect",
+            subStages: ["Prospect", "Qualified", "Contacted", "Attempt", "Follow Up", "Callback", "Interested"],
+            icon: "people-outline",
+            color: "#8b5cf6",
+        },
+        {
+            id: "opportunity",
+            label: "Opportunity",
+            subStages: ["Opportunity", "Site Visit", "Site Visit Scheduled", "Site Visit Done", "Demo", "Proposal", "Quote"],
+            icon: "trending-up-outline",
+            color: "#f59e0b",
+        },
+        {
+            id: "negotiations",
+            label: "Negotiations",
+            subStages: ["Negotiation", "Negotiations", "Booking", "Booked", "Token", "Hold"],
+            icon: "home-outline",
+            color: "#f97316",
+        },
+        {
+            id: "closed",
+            label: "Closed",
+            subStages: ["Closed Won", "Won", "Closed Lost", "Lost", "Unqualified", "Stalled", "Closed"],
+            icon: "checkmark-circle-outline",
+            color: "#10b981",
+        },
+    ];
+
+    const leadActor =
+        lead.assignment?.assignedTo?.fullName ||
+        lead.assignment?.assignedTo?.name ||
+        lead.assignedTo?.fullName ||
+        lead.assignedTo?.name ||
+        "Profile Note";
+    const noteTimestamp = lead.updatedAt || lead.createdAt;
+    const profileNotes = [
+        { label: "Lead Notes", text: String(lead.notes || ""), createdAt: noteTimestamp, actor: leadActor },
+        { label: "Lead Description", text: String(lead.description || ""), createdAt: noteTimestamp, actor: leadActor },
+        { label: "Contact Bio / Notes", text: String(lead.contactDetails?.description || ""), createdAt: noteTimestamp, actor: leadActor },
+    ];
 
     return (
         <View style={[styles.container, { backgroundColor: theme.background }]}>
-            <SafeAreaView style={[styles.headerCard, { backgroundColor: theme.card }]} edges={['top', 'left', 'right']}>
-                <View style={[styles.headerTop, { backgroundColor: isDark ? theme.glassBg : theme.card }]}>
-                    <TouchableOpacity 
-                        onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/leads")} 
-                        style={[styles.backBtnCircle, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }]}
-                    >
-                        <Ionicons name="chevron-back" size={22} color={theme.text} />
-                    </TouchableOpacity>
-                    <View style={styles.headerTitleContainer}>
-                        <Text style={[styles.headerNamePremium, { color: theme.text }]} numberOfLines={1}>{name}</Text>
-                        <View style={styles.headerBadgeRow}>
-                            <View style={[styles.miniBadge, { backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : theme.primary + '20' }]}>
-                                <Text style={[styles.miniBadgeText, { color: isDark ? theme.textSecondary : theme.primary }]}>{lead.mobile}</Text>
-                            </View>
-                            {!!lead.email ? (
-                                <View style={[styles.miniBadge, { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : theme.border + '40' }]}>
-                                    <Text style={[styles.miniBadgeText, { color: theme.textLight }]}>{lead.email}</Text>
-                                </View>
-                            ) : null}
-                        </View>
-                    </View>
-                    <View style={styles.scoreContainer}>
-                        <View style={[styles.scoreRing, { borderColor: score.color + (isDark ? '40' : '20') }]}>
-                            <Text style={[styles.scoreValue, { color: score.color }]}>{score.val}</Text>
-                        </View>
-                    </View>
-                </View>
+            <DetailHeroHeader
+                title="Lead Details"
+                onBack={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)/leads"))}
+                onEdit={() => router.push(`/add-lead?id=${id}`)}
+                onDelete={handleDelete}
+                name={name}
+                code={lead.leadId ? `#${lead.leadId}` : `#${String(id).slice(-6).toUpperCase()}`}
+                badgeLabel={derivedTemp}
+                badgeColor={tempColor}
+                scoreValue={score.val}
+                scoreColor={score.color}
+                phonesText={allPhones}
+                onPhonePress={() =>
+                    primaryPhone
+                        ? trackCall(primaryPhone, id!, "Lead", name)
+                        : Alert.alert("No Phone", "Contact number not available")
+                }
+                emailsText={allEmails}
+                onEmailPress={() =>
+                    primaryEmail
+                        ? Linking.openURL(`mailto:${primaryEmail}`)
+                        : Alert.alert("No Email", "Email address not available")
+                }
+                addressText={heroAddress}
+                headerMiddleContent={
+                    <JourneyIntel
+                        milestones={journeyMilestones}
+                        resolvedStage={resolvedStage}
+                        activities={activities}
+                        stageHistory={stageHistory}
+                        variant="hero"
+                        onSelectStage={setSelectedStageIntel}
+                    />
+                }
+                actions={heroActions}
+                lastActivityText={formatHeroDateTime(lastActTime)}
+                tabs={TABS}
+                activeTab={activeTab}
+                onTabPress={onTabPress}
+                tabScrollViewRef={tabScrollViewRef}
+            />
 
-                <View style={[styles.strategyBar, { borderTopColor: theme.border, borderBottomColor: theme.border }]}>
-                    {/* Block 1: Marketing Intel (Left) */}
-                    <View style={styles.strategyBlock}>
-                        <Text style={[styles.strategyLabel, { color: theme.textLight }]}>MARKETING INTEL</Text>
-                        <View style={{ gap: 4 }}>
-                            <View style={styles.strategyValueRow}>
-                                <Ionicons name="megaphone-outline" size={12} color={theme.primary} />
-                                <Text style={[styles.strategyValue, { color: theme.text, fontSize: 11 }]} numberOfLines={1}>
-                                    {lv(lead.source) || "Direct"}
-                                </Text>
-                            </View>
-                            {(!!lead.subSource || (lead.tags && lead.tags.length > 0)) && (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                                    {!!lead.subSource && (
-                                        <Text style={{ fontSize: 9, color: theme.textSecondary, fontWeight: '700' }}>• {lv(lead.subSource)}</Text>
-                                    )}
-                                    {Array.isArray(lead.tags) && lead.tags.slice(0, 2).map((t: string, i: number) => (
-                                        <View key={i} style={{ backgroundColor: theme.primary + '15', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 }}>
-                                            <Text style={{ fontSize: 8, color: theme.primary, fontWeight: '800' }}>#{t.toUpperCase()}</Text>
-                                        </View>
-                                    ))}
-                                </View>
-                            )}
-                        </View>
-                    </View>
-
-                    <View style={[styles.strategyDivider, { backgroundColor: theme.border }]} />
-
-                    {/* Block 2: Assignment Data (Center & Right) */}
-                    <View style={[styles.strategyBlock, { flex: 2, paddingLeft: 10 }]}>
-                        <Text style={[styles.strategyLabel, { color: theme.textLight, textAlign: 'left', letterSpacing: 0.5 }]}>ASSIGNMENT</Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-                            <View style={{ flex: 1, paddingRight: 8 }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                    <View style={{ backgroundColor: theme.primary + '15', padding: 3, borderRadius: 4 }}>
-                                        <Ionicons name="people" size={11} color={theme.primary} />
-                                    </View>
-                                    <Text style={[styles.strategyValue, { color: theme.text, fontSize: 11, fontWeight: '700' }]} numberOfLines={1}>
-                                        {lead.assignment?.team?.length > 0 ? lv(lead.assignment.team) : (lead.teams?.length > 0 ? lv(lead.teams) : "No Team")}
-                                    </Text>
-                                </View>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                                    <View style={{ backgroundColor: theme.border + '30', padding: 3, borderRadius: 4 }}>
-                                        <Ionicons name="person" size={11} color={theme.textLight} />
-                                    </View>
-                                    <Text style={{ fontSize: 10, color: theme.textLight, fontWeight: '600' }} numberOfLines={1}>
-                                        {lead.assignment?.assignedTo ? lv(lead.assignment.assignedTo) : (lead.owner ? lv(lead.owner) : "Unassigned")}
-                                    </Text>
-                                </View>
-                            </View>
-                            <View style={{ alignItems: 'flex-end', justifyContent: 'center' }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: lead.visibility === 'private' ? '#EF444415' : '#10B98115', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8 }}>
-                                    <Ionicons 
-                                        name={lead.visibility === 'private' ? "lock-closed" : "earth"} 
-                                        size={10} 
-                                        color={lead.visibility === 'private' ? "#EF4444" : "#10B981"} 
-                                    />
-                                    <Text style={{ fontSize: 9, color: lead.visibility === 'private' ? "#EF4444" : "#10B981", fontWeight: '800', textTransform: 'uppercase' }}>
-                                        {lead.visibility === 'private' ? 'Private' : 'Public'}
-                                    </Text>
-                                </View>
-                                <Text style={{ fontSize: 9, color: theme.textLight, fontWeight: '500', marginTop: 4 }}>
-                                    {new Date(lead.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
-                                </Text>
-                            </View>
-                        </View>
-                    </View>
-                </View>
-
-
-                <View style={{ marginTop: 15 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '900', color: theme.textLight, paddingHorizontal: 20, marginBottom: 8, letterSpacing: 1 }}>JOURNEY INTEL</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, gap: 10 }}>
-                        {[
-                            { id: 'incoming', label: 'Incoming', subStages: ['New', 'Incoming', 'Incoming Lead'], icon: "information-circle-outline", color: '#6366f1' },
-                            { id: 'prospect', label: 'Prospect', subStages: ['Prospect', 'Qualified'], icon: "people-outline", color: '#8b5cf6' },
-                            { id: 'opportunity', label: 'Opportunity', subStages: ['Opportunity'], icon: "trending-up-outline", color: '#f59e0b' },
-                            { id: 'negotiations', label: 'Negotiations', subStages: ['Negotiation', 'Booking', 'Booked'], icon: "home-outline", color: '#f97316' },
-                            { id: 'closed', label: 'Closed', subStages: ['Closed Won', 'Won', 'Closed Lost', 'Lost', 'Unqualified', 'Stalled'], icon: "checkmark-circle-outline", color: '#10b981' }
-                        ].map((ms, idx) => {
-                            const resolvedStage = String(getLookupValue('Stage', lead?.stage) || lv(lead?.stage) || 'Incoming').trim();
-                            const currentStageLabel = resolvedStage.toLowerCase();
-                            const isCurrent = ms.subStages.some(ss => ss.toLowerCase() === currentStageLabel || currentStageLabel.includes(ss.toLowerCase()));
-                            
-                            let dynamicColor = ms.color;
-                            let displayLabel = ms.label.toUpperCase();
-
-                            if (ms.id === 'closed' && isCurrent) {
-                                if (currentStageLabel.includes('won')) {
-                                    dynamicColor = '#10B981'; // Green for Won
-                                } else if (currentStageLabel.includes('lost') || currentStageLabel.includes('stalled')) {
-                                    dynamicColor = '#EF4444'; // Red for Lost
-                                } else if (currentStageLabel.includes('unqualified')) {
-                                    dynamicColor = '#64748B'; // Gray for Unqualified
-                                }
-                                displayLabel = `CLOSED (${resolvedStage.toUpperCase()})`;
-                            }
-
-                            const stageActivities = Array.isArray(activities) ? activities.filter(a => {
-                                const t = new Date(a.timestamp || a.createdAt);
-                                const hist = Array.isArray(stageHistory) ? stageHistory.find(h => ms.subStages.some(ss => ss.toLowerCase() === (h.stage || "").toLowerCase())) : null;
-                                if (!hist) return false;
-                                return new Date(hist.enteredAt) <= t && (!hist.exitedAt || t <= new Date(hist.exitedAt));
-                            }) : [];
-
-                            const histItem = Array.isArray(stageHistory) ? stageHistory.find(h => ms.subStages.some(ss => ss.toLowerCase() === (h.stage || "").toLowerCase())) : null;
-                            const days = histItem ? Math.ceil(Math.abs((histItem.exitedAt ? new Date(histItem.exitedAt).getTime() : Date.now()) - new Date(histItem.enteredAt).getTime()) / (1000 * 60 * 60 * 24)) : 0;
-
-                            return (
-                                <TouchableOpacity 
-                                    key={ms.id} 
-                                    activeOpacity={0.7}
-                                    onPress={() => setSelectedStageIntel({ id: ms.id, label: displayLabel, color: dynamicColor, activities: stageActivities, days })}
-                                    style={[
-                                        styles.enterpriseArrow, 
-                                        { backgroundColor: isCurrent ? dynamicColor + '15' : 'transparent', borderColor: isCurrent ? dynamicColor : theme.border },
-                                        isCurrent && { borderLeftWidth: 4, borderLeftColor: dynamicColor }
-                                    ]}
-                                >
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                                        <Text style={{ fontSize: 12, fontWeight: '900', color: isCurrent ? dynamicColor : theme.text }}>{displayLabel}</Text>
-                                        <Ionicons name={ms.icon as any} size={14} color={isCurrent ? dynamicColor : theme.textLight} />
-                                    </View>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                            <Ionicons name="time-outline" size={10} color={theme.textLight} />
-                                            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.textLight }}>{days}d</Text>
-                                        </View>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                            <Ionicons name="flash-outline" size={10} color={theme.textLight} />
-                                            <Text style={{ fontSize: 10, fontWeight: '700', color: theme.textLight }}>{stageActivities.length} acts</Text>
-                                        </View>
-                                    </View>
-                                    {isCurrent && <View style={[styles.pulseDot, { backgroundColor: ms.color }]} />}
-                                </TouchableOpacity>
-                            );
-                        })}
-                    </ScrollView>
-                </View>
-
-                <View style={[styles.actionRibbonContainer, { backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : '#f8fafc', borderColor: theme.border }]}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.actionRibbonScroll}>
-                        <RibbonButton 
-                            icon="call" 
-                            color={theme.primary} 
-                            onPress={() => {
-                                const phone = resolvePhoneFromObject(lead);
-                                phone ? trackCall(phone, id!, "Lead", name) : Alert.alert("No Phone", "Contact number not available");
-                            }}
-                        />
-                        <RibbonButton 
-                            icon="logo-whatsapp" 
-                            color="#128C7E" 
-                            onPress={() => {
-                                const phone = resolvePhoneFromObject(lead);
-                                phone ? Linking.openURL(`https://wa.me/${phone.replace(/\D/g, "")}`) : Alert.alert("No Phone", "Contact number not available");
-                            }} 
-                        />
-                        <RibbonButton 
-                            icon="chatbubble-ellipses" 
-                            color="#3B82F6" 
-                            onPress={() => {
-                                const phone = resolvePhoneFromObject(lead);
-                                phone ? Linking.openURL(`sms:${phone}`) : Alert.alert("No Phone", "Contact number not available");
-                            }} 
-                        />
-                        <RibbonButton 
-                            icon="mail" 
-                            color="#8B5CF6" 
-                            onPress={() => {
-                                const email = resolveEmailFromObject(lead);
-                                email ? Linking.openURL(`mailto:${email}`) : Alert.alert("No Email", "Email address not available");
-                            }} 
-                        />
-                        <RibbonButton 
-                            icon="share-social" 
-                            color="#64748B" 
-                            onPress={() => {
-                                const details = [];
-                                details.push(`Lead ID: ${lead.leadId || id}`);
-                                
-                                const req = getLookupValue("Requirement", lead.requirement);
-                                if (req && req !== '—') details.push(`Requirement: ${req}`);
-                                
-                                const propType = getLookupValue("PropertyType", lead.propertyType);
-                                if (propType && propType !== '—') details.push(`Category: ${propType}`);
-                                
-                                const subType = getLookupValue("SubType", lead.subType);
-                                if (subType && subType !== '—') details.push(`Sub Category: ${subType}`);
-                                
-                                const proj = lv(lead.project);
-                                if (proj) details.push(`Project: ${proj}`);
-                                
-                                const budget = getLookupValue("Budget", lead.budget);
-                                if (budget && budget !== '—') details.push(`Budget: ${budget}`);
-                                
-                                if (lead.budgetMin || lead.budgetMax) details.push(`Budget Range: ₹${lead.budgetMin || 0} - ₹${lead.budgetMax || 0}`);
-                                
-                                const loc = [getLookupValue("City", lead.locCity), lead.locArea, getLookupValue("Location", lead.location)].filter(v => v && v !== "—").join(", ");
-                                if (loc) details.push(`Location Preference: ${loc}`);
-
-                                const unit = getLookupValue("UnitType", lead.unitType);
-                                if (unit && unit !== '—') details.push(`Unit Type: ${unit}`);
-                                
-                                if (lead.areaMin || lead.areaMax) details.push(`Area Range: ${lead.areaMin || 0} - ${lead.areaMax || 0} ${lead.areaMetric || ''}`);
-                                
-                                if (lead.purpose && lead.purpose !== '—') details.push(`Purpose: ${lead.purpose}`);
-                                if (lead.timeline && lead.timeline !== '—') details.push(`Timeline: ${lead.timeline}`);
-                                if (lead.furnishing && lead.furnishing !== '—') details.push(`Furnishing: ${lead.furnishing}`);
-                                if (lead.funding && lead.funding !== '—') details.push(`Funding: ${lead.funding}`);
-                                
-                                Share.share({ message: details.join('\n') }).catch(() => Alert.alert("Error", "Could not share lead"));
-                            }} 
-                        />
-                    </ScrollView>
-                </View>
-
-                <View>
-                    <ScrollView
-                        ref={tabScrollViewRef}
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.tabsScroll}
-                    >
-                        {TABS.map((tab, i) => (
-                            <TouchableOpacity
-                                key={tab}
-                                onPress={() => onTabPress(i)}
-                                style={[styles.tabItem, activeTab === i && { borderBottomColor: theme.primary }]}
-                            >
-                                <Text style={[styles.tabLabel, { color: activeTab === i ? theme.primary : theme.textLight }]}>{tab}</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </ScrollView>
-                </View>
-            </SafeAreaView>
-
-            {/* Horizontal Swipeable Content */}
+            {/* Horizontal Swipeable Tab Content */}
             <ScrollView
                 ref={contentScrollViewRef}
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
-                onMomentumScrollEnd={onScroll}
+                {...scrollProps}
                 style={{ flex: 1 }}
             >
-                {/* 1. Requirement */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Core Requirements</Text>
-                            <InfoRow label="Main Need" value={getLookupValue("Requirement", lead.requirement)} icon="cart-outline" accent />
-                            <InfoRow label="Category" value={getLookupValue("PropertyType", lead.propertyType)} icon="grid-outline" />
-                            <InfoRow label="Sub Category" value={getLookupValue("SubType", lead.subType)} icon="list-outline" />
-                            <InfoRow label="Project" value={lv(lead.project)} icon="business-outline" />
-                            <InfoRow label="Budget" value={getLookupValue("Budget", lead.budget)} icon="wallet-outline" accent />
-                            <InfoRow label="Min - Max" value={(lead.budgetMin || lead.budgetMax) ? `₹${lead.budgetMin || 0} - ₹${lead.budgetMax || 0}` : ""} icon="cash-outline" />
-                            <InfoRow label="Location Preference" value={[getLookupValue("City", lead.locCity), lead.locArea, getLookupValue("Location", lead.location)].filter(v => v && v !== "—").join(", ")} icon="map-outline" />
+                {/* 0. Activities */}
+                <View style={[styles.tabContent, { width: appWidth }]}>
+                    {tabErrors.activities ? (
+                        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+                            <DetailTabErrorBanner message={tabErrors.activities} onRetry={() => fetchData(true)} />
                         </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Specifications</Text>
-                            <InfoRow label="Unit Type" value={getLookupValue("UnitType", lead.unitType)} icon="cube-outline" />
-                            <InfoRow label="Facing" value={Array.isArray(lead.facing) ? lead.facing.map((t: any) => getLookupValue("Facing", t) !== "—" ? getLookupValue("Facing", t) : lv(t)).join(", ") : getLookupValue("Facing", lead.facing)} icon="compass-outline" />
-                            <InfoRow label="Direction" value={Array.isArray(lead.direction) ? lead.direction.map((t: any) => getLookupValue("Direction", t) !== "—" ? getLookupValue("Direction", t) : lv(t)).join(", ") : getLookupValue("Direction", lead.direction)} icon="navigate-outline" />
-                            <InfoRow label="Road Width" value={Array.isArray(lead.roadWidth) ? lead.roadWidth.map((t: any) => getLookupValue("RoadWidth", t) !== "—" ? getLookupValue("RoadWidth", t) : lv(t)).join(", ") : getLookupValue("RoadWidth", lead.roadWidth)} icon="swap-horizontal-outline" />
-
-                            <InfoRow label="Area Range" value={(lead.areaMin || lead.areaMax) ? `${lead.areaMin || 0} - ${lead.areaMax || 0} ${lead.areaMetric || ''}` : ""} icon="resize-outline" />
-                            <InfoRow label="Purpose" value={lead.purpose} icon="bulb-outline" />
-                            <InfoRow label="Timeline" value={lead.timeline} icon="time-outline" />
-                            <InfoRow label="Furnishing" value={lead.furnishing} icon="bed-outline" />
-                            <InfoRow label="Funding" value={lead.funding} icon="analytics-outline" />
-                        </View>
-                    </ScrollView>
+                    ) : null}
+                    <ActivityTimelineTab
+                        activities={activities}
+                        profileNotes={profileNotes}
+                        onCompleteActivity={handleCompleteActivity}
+                        onAddActivity={() => router.push(`/add-activity?id=${id}&type=Lead`)}
+                    />
                 </View>
 
-                {/* 2. Details */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Lead Information</Text>
-                            <InfoRow label="First Name" value={lead.firstName} icon="person-outline" />
-                            <InfoRow label="Last Name" value={lead.lastName} icon="person-outline" />
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Personal & Address</Text>
-                            <InfoRow label="Title" value={getLookupValue("Title", lead.contactDetails?.title)} icon="person-circle-outline" />
-                            <InfoRow label="Father's Name" value={lead.contactDetails?.fatherName} icon="people-outline" />
-                            <InfoRow label="Gender" value={lead.contactDetails?.gender} icon="transgender-outline" />
-                            <InfoRow label="Date of Birth" value={lead.contactDetails?.birthDate ? new Date(lead.contactDetails.birthDate).toLocaleDateString() : ""} icon="calendar-outline" />
-
-                            <View style={{ marginTop: 12, borderTopWidth: 1, borderTopColor: theme.border, paddingTop: 12 }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-                                    <Ionicons name="location-outline" size={14} color={theme.textLight} />
-                                    <Text style={{ fontSize: 13, fontWeight: '600', color: theme.textLight }}>Complete Address</Text>
-                                </View>
-                                <Text style={{ fontSize: 13, color: theme.text, lineHeight: 20 }}>
-                                    {[
-                                        lead.contactDetails?.personalAddress?.hNo || "",
-                                        lead.contactDetails?.personalAddress?.street || "",
-                                        lead.contactDetails?.personalAddress?.area || "",
-                                        lv(lead.contactDetails?.personalAddress?.location) || "",
-                                        lv(lead.contactDetails?.personalAddress?.city) || "",
-                                        lv(lead.contactDetails?.personalAddress?.state) || "",
-                                        lead.contactDetails?.personalAddress?.pinCode || ""
-                                    ].filter(Boolean).join(", ") || "No address provided"}
-                                </Text>
-                            </View>
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 12 }]}>Professional Profile</Text>
-                            {(lv(lead.contactDetails?.designation) !== "—" || lv(lead.contactDetails?.company) !== "—" || lv(lead.designation) !== "—" || lv(lead.company) !== "—") ? (
-                                <View style={{ marginBottom: 16 }}>
-                                    <Text style={{ fontSize: 18, fontWeight: '800', color: theme.primary }}>
-                                        {getLookupValue("ProfessionalDesignation", lead.contactDetails?.designation || lead.designation) !== "—" 
-                                            ? getLookupValue("ProfessionalDesignation", lead.contactDetails?.designation || lead.designation) 
-                                            : "Professional"}
-                                    </Text>
-
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                                        <Ionicons name="business-outline" size={14} color={theme.textLight} />
-                                        <Text style={{ fontSize: 15, fontWeight: '700', color: theme.text }}>
-                                            {lead.contactDetails?.company || lead.company || "Organization"}
-                                        </Text>
-                                    </View>
-                                </View>
-                            ) : null}
-
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-                                {getLookupValue("ProfessionalCategory", lead.contactDetails?.professionCategory || lead.professionCategory) !== "—" && (
-                                    <View style={{ backgroundColor: theme.border + '30', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 }}>
-                                        <Text style={{ fontSize: 11, fontWeight: '800', color: theme.textLight }}>
-                                            {String(getLookupValue("ProfessionalCategory", lead.contactDetails?.professionCategory || lead.professionCategory) || "").toUpperCase()}
-                                        </Text>
-                                    </View>
-                                )}
-                                {getLookupValue("ProfessionalSubCategory", lead.contactDetails?.professionSubCategory || lead.professionSubCategory) !== "—" && (
-                                    <View style={[styles.miniBadge, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.15)' : theme.primary + '10' }]}>
-                                        <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#60A5FA' : theme.primary }}>
-                                            {getLookupValue("ProfessionalSubCategory", lead.contactDetails?.professionSubCategory || lead.professionSubCategory)}
-                                        </Text>
-                                    </View>
-                                )}
-                            </View>
-
-
-                            <View style={{ marginTop: 12 }}>
-                                <InfoRow label="Work Office" value={lead.contactDetails?.workOffice || lead.workOffice} icon="location-outline" />
-                            </View>
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Bio & Personal Status</Text>
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
-                                <InfoRow label="Gender" value={lead.contactDetails?.gender} icon="transgender-outline" />
-                                <InfoRow label="Marital Status" value={lead.contactDetails?.maritalStatus} icon="heart-outline" />
-                            </View>
-                            <View style={{ borderTopWidth: 1, borderTopColor: theme.border + '50', paddingTop: 8 }}>
-                                <InfoRow label="Date of Birth" value={lead.contactDetails?.birthDate ? new Date(lead.contactDetails.birthDate).toLocaleDateString() : ""} icon="calendar-outline" />
-                                <InfoRow label="Anniversary" value={lead.contactDetails?.anniversaryDate ? new Date(lead.contactDetails.anniversaryDate).toLocaleDateString() : ""} icon="heart-circle-outline" />
-                            </View>
-                            {lead.contactDetails?.description ? (
-                                <View style={{ marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: theme.border + '20', borderLeftWidth: 3, borderLeftColor: theme.primary }}>
-                                    <Text style={{ fontSize: 13, color: theme.text, lineHeight: 20, fontStyle: 'italic' }}>{lead.contactDetails.description}</Text>
-                                </View>
-                            ) : null}
-                        </View>
-
-                        {lead.contactDetails?.educations?.length > 0 && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Education</Text>
-                                {lead.contactDetails.educations.map((ed: any, i: number) => (
-                                    <View key={i} style={{ marginBottom: i < lead.contactDetails.educations.length - 1 ? 12 : 0 }}>
-                                        <InfoRow label="Education" value={lv(ed.education)} icon="school-outline" />
-                                        <InfoRow label="Degree" value={lv(ed.degree)} icon="ribbon-outline" />
-                                        <InfoRow label="School" value={ed.school} icon="location-outline" />
-                                    </View>
-                                ))}
-                            </View>
-                        )}
-
-                        {(lead.contactDetails?.loans?.length > 0 || lead.contactDetails?.incomes?.length > 0) && (
-                            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                                <Text style={[styles.cardTitle, { color: theme.text }]}>Financial Details</Text>
-                                {lead.contactDetails.loans?.map((ln: any, i: number) => (
-                                    <InfoRow key={`loan-${i}`} label={`${lv(ln.loanType)} Loan`} value={`₹${ln.loanAmount} (${lv(ln.bank)})`} icon="cash-outline" />
-                                ))}
-                                {lead.contactDetails.incomes?.map((inc: any, i: number) => (
-                                    <InfoRow key={`inc-${i}`} label={lv(inc.incomeType)} value={`₹${inc.amount}`} icon="wallet-outline" />
-                                ))}
-                            </View>
-                        )}
+                {/* 1. Details */}
+                <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <LossSummaryCard
+                            closingDetails={lead?.closingDetails}
+                            stageLabel={resolvedStage}
+                            entityType="Lead"
+                        />
+                        <ContactLeadDetailsTab
+                            record={lead}
+                            recordType="lead"
+                            getLookupValue={getLookupValue}
+                            findUser={findUser}
+                            findTeam={findTeam}
+                        />
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
-                {/* 3. Intelligence */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, borderLeftWidth: 4, borderLeftColor: intel?.purchaseIntent.color }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>AI Intelligence Summary</Text>
-                            <View style={styles.intelGrid}>
-                                <View style={styles.intelBox}>
-                                    <Text style={[styles.intelLabel, { color: theme.textLight }]}>PURCHASE INTENT</Text>
-                                    <Text style={[styles.intelValue, { color: intel?.purchaseIntent.color }]}>{intel?.purchaseIntent.level} {intel?.purchaseIntent.emoji}</Text>
-                                </View>
-                                <View style={styles.intelBox}>
-                                    <Text style={[styles.intelLabel, { color: theme.textLight }]}>RISK LEVEL</Text>
-                                    <Text style={[styles.intelValue, { color: intel?.riskLevel.color }]}>{intel?.riskLevel.status}</Text>
-                                </View>
-                            </View>
-                            <View style={[styles.playbook, { backgroundColor: theme.primary + '10', borderColor: theme.primary + '30' }]}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                                    <Ionicons name="flash" size={14} color={theme.primary} />
-                                    <Text style={[styles.playbookTitle, { color: theme.primary }]}>AGENT PLAYBOOK</Text>
-                                </View>
-                                <Text style={[styles.playbookText, { color: theme.text }]}>{intel?.playbookAction}</Text>
-                            </View>
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Closing Probability Timeline</Text>
-                            <View style={{ marginTop: 10 }}>
-                                <View style={{ height: 8, backgroundColor: theme.border + '50', borderRadius: 4, overflow: 'hidden', marginBottom: 15 }}>
-                                    <View style={{ width: `${intel?.closingProbability.score || 0}%` as any, height: '100%', backgroundColor: theme.primary }} />
-                                </View>
-                                {intel?.closingProbability.stages.map((st, i) => (
-                                    <View key={i} style={styles.probRow}>
-                                        <View style={[styles.probDot, { backgroundColor: st.status === 'completed' ? theme.primary : (st.status === 'active' ? '#EF4444' : theme.border) }]} />
-                                        <Text style={[styles.probLabel, { color: st.status === 'pending' ? theme.textLight : theme.text }]}>{st.label}</Text>
-                                        <Text style={[styles.probVal, { color: theme.textLight }]}>{st.prob}%</Text>
-                                    </View>
-                                ))}
-                            </View>
-                        </View>
-
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Strategic Risk Analysis</Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 5 }}>
-                                <View style={[styles.riskIcon, { backgroundColor: intel?.riskLevel.color + '20' }]}>
-                                    <Ionicons name="warning" size={20} color={intel?.riskLevel.color} />
-                                </View>
-                                <View>
-                                    <Text style={[styles.riskStatus, { color: intel?.riskLevel.color }]}>{intel?.riskLevel.status}</Text>
-                                    <Text style={[styles.riskReason, { color: theme.textSecondary }]}>{intel?.riskLevel.reason}</Text>
-                                </View>
-                            </View>
-                        </View>
-                    </ScrollView>
-                </View>
-
-                {/* 4. Activities */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 0 }]}>Activity History</Text>
-                                <TouchableOpacity onPress={() => router.push(`/add-activity?id=${id}&type=Lead`)}>
-                                    <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
-                                </TouchableOpacity>
-                            </View>
-                            {Array.isArray(activities) && activities.length === 0 ? (
-                                <Text style={styles.emptyText}>No activities recorded yet.</Text>
-                            ) : (
-                                Array.isArray(activities) && activities.map((act, i) => {
-                                    const isAudit = act.source === "audit";
-                                    let icon: any = "time-outline";
-                                    let color = theme.primary;
-
-                                    if (isAudit) {
-                                        icon = "time-outline";
-                                        color = isDark ? "#A78BFA" : "#8B5CF6";
-                                    } else if (act.type.toLowerCase().includes("call")) {
-                                        icon = "call-outline";
-                                        color = isDark ? "#60A5FA" : "#3B82F6";
-                                    } else if (act.type.toLowerCase().includes("task")) {
-                                        icon = "checkbox-outline";
-                                        color = isDark ? "#FBBF24" : "#F59E0B";
-                                    } else if (act.type.toLowerCase().includes("email")) {
-                                        icon = "mail-outline";
-                                        color = isDark ? "#F87171" : "#EF4444";
-                                    }
-
-                                    return (
-                                        <View key={i} style={[styles.timelineItem, { borderLeftColor: theme.border }]}>
-                                            <View style={[styles.timelineDot, { backgroundColor: color }]}>
-                                                <Ionicons name={icon} size={8} color="#fff" />
-                                            </View>
-                                            <View style={[styles.timelineBody, { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)' }, isAudit && { borderLeftWidth: 3, borderLeftColor: color }]}>
-                                                <View style={styles.timelineHeader}>
-                                                    <Text style={[styles.timelineType, { color: color }]}>
-                                                        {isAudit ? "AUDIT LOG" : String(act.type || "ACTIVITY").toUpperCase()}
-                                                    </Text>
-                                                    <Text style={styles.timelineDate}>{new Date(act.timestamp || act.createdAt).toLocaleDateString()}</Text>
-                                                </View>
-                                                <Text style={[styles.timelineSubject, { color: theme.text }]}>{act.title || act.subject}</Text>
-                                                {!!(act.description || act.details?.note) && (
-                                                    <Text style={[styles.timelineNote, { color: theme.textLight }]}>
-                                                        {act.description || act.details?.note}
-                                                    </Text>
-                                                )}
-                                                {!!act.actor && <Text style={{ fontSize: 10, color: theme.primary, fontWeight: '700', marginTop: 4 }}>By {act.actor}</Text>}
-                                                {!isAudit && act.status !== 'Completed' && (
-                                                    <TouchableOpacity
-                                                        onPress={() => router.push({
-                                                            pathname: '/outcome',
-                                                            params: {
-                                                                id: act._id,
-                                                                entityId: id,
-                                                                entityType: 'Lead',
-                                                                entityName: name,
-                                                                actType: act.type,
-                                                                mobile: lead.mobile
-                                                            }
-                                                        })}
-                                                        style={{
-                                                            marginTop: 10,
-                                                            paddingVertical: 6,
-                                                            paddingHorizontal: 12,
-                                                            backgroundColor: color + '15',
-                                                            borderRadius: 8,
-                                                            alignSelf: 'flex-start',
-                                                            flexDirection: 'row',
-                                                            alignItems: 'center',
-                                                            gap: 6,
-                                                            borderWidth: 1,
-                                                            borderColor: color + '30'
-                                                        }}
-                                                    >
-                                                        <Ionicons name="checkmark-circle" size={14} color={color} />
-                                                        <Text style={{ color: color, fontSize: 11, fontWeight: '700' }}>Complete</Text>
-                                                    </TouchableOpacity>
-                                                )}
-                                            </View>
+                {/* 2. Requirement */}
+                <LazyDetailTab active={shouldRenderTab(2)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader
+                                title="Core Requirements"
+                                icon="cart-outline"
+                                color="#2563EB"
+                                rightElement={
+                                    lead.requirement ? (
+                                        <View style={[styles.navyMiniPill, { backgroundColor: "#0B1E3D" }]}>
+                                            <Text style={styles.navyMiniPillText}>
+                                                {getLookupValue("Requirement", lead.requirement)}
+                                            </Text>
                                         </View>
-                                    );
-                                })
-                            )}
+                                    ) : undefined
+                                }
+                            />
+                            <InfoRow
+                                label="Sub Requirement"
+                                value={getLookupValue("SubRequirement", lead.subRequirement)}
+                                icon="git-compare-outline"
+                                iconColor="#8B5CF6"
+                            />
+                            <InfoRow
+                                label="Category"
+                                value={getLookupValue("PropertyType", lead.propertyType)}
+                                icon="grid-outline"
+                                iconColor="#0891B2"
+                            />
+                            <InfoRow
+                                label="Sub Category"
+                                value={getLookupValue("SubType", lead.subType)}
+                                icon="list-outline"
+                                iconColor="#2563EB"
+                            />
+                            <InfoRow
+                                label="Project"
+                                value={lv(lead.project) || lv(lead.projectName)}
+                                icon="business-outline"
+                                iconColor="#059669"
+                            />
+                            <InfoRow
+                                label="Budget"
+                                value={getLookupValue("Budget", lead.budget)}
+                                icon="wallet-outline"
+                                iconColor="#10B981"
+                                accent
+                            />
+                            <InfoRow
+                                label="Min - Max"
+                                value={
+                                    lead.budgetMin || lead.budgetMax
+                                        ? `₹${lead.budgetMin || 0} - ₹${lead.budgetMax || 0}`
+                                        : ""
+                                }
+                                icon="cash-outline"
+                                iconColor="#10B981"
+                            />
+                            <InfoRow
+                                label="Location Preference"
+                                value={locFallbackAddress}
+                                icon="map-outline"
+                                iconColor="#EF4444"
+                            />
+                            <InfoRow
+                                label="Unit / Block"
+                                value={
+                                    lead.propertyNo
+                                        ? `${lead.propertyNo}${lead.propertyNoEnd ? ` - ${lead.propertyNoEnd}` : ""}`
+                                        : ""
+                                }
+                                icon="home-outline"
+                                iconColor="#D97706"
+                            />
+                        </View>
+
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader title="Specifications" icon="options-outline" color="#8B5CF6" />
+                            <InfoRow
+                                label="Unit Type"
+                                value={getLookupValue("UnitType", lead.unitType)}
+                                icon="cube-outline"
+                                iconColor="#8B5CF6"
+                            />
+                            <InfoRow
+                                label="Facing"
+                                value={
+                                    Array.isArray(lead.facing)
+                                        ? lead.facing
+                                              .map((t: any) =>
+                                                  getLookupValue("Facing", t) !== "—"
+                                                      ? getLookupValue("Facing", t)
+                                                      : lv(t)
+                                              )
+                                              .join(", ")
+                                        : getLookupValue("Facing", lead.facing)
+                                }
+                                icon="compass-outline"
+                                iconColor="#0891B2"
+                            />
+                            <InfoRow
+                                label="Direction"
+                                value={
+                                    Array.isArray(lead.direction)
+                                        ? lead.direction
+                                              .map((t: any) =>
+                                                  getLookupValue("Direction", t) !== "—"
+                                                      ? getLookupValue("Direction", t)
+                                                      : lv(t)
+                                              )
+                                              .join(", ")
+                                        : getLookupValue("Direction", lead.direction)
+                                }
+                                icon="navigate-outline"
+                                iconColor="#2563EB"
+                            />
+                            <InfoRow
+                                label="Road Width"
+                                value={
+                                    Array.isArray(lead.roadWidth)
+                                        ? lead.roadWidth
+                                              .map((t: any) =>
+                                                  getLookupValue("RoadWidth", t) !== "—"
+                                                      ? getLookupValue("RoadWidth", t)
+                                                      : lv(t)
+                                              )
+                                              .join(", ")
+                                        : getLookupValue("RoadWidth", lead.roadWidth)
+                                }
+                                icon="swap-horizontal-outline"
+                                iconColor="#D97706"
+                            />
+                            <InfoRow
+                                label="Area Range"
+                                value={
+                                    lead.areaMin || lead.areaMax
+                                        ? `${lead.areaMin || 0} - ${lead.areaMax || 0} ${lead.areaMetric || ""}`
+                                        : ""
+                                }
+                                icon="resize-outline"
+                                iconColor="#10B981"
+                            />
+                            <InfoRow label="Purpose" value={lv(lead.purpose, getLookupValue)} icon="bulb-outline" iconColor="#F59E0B" />
+                            <InfoRow label="Timeline" value={lv(lead.timeline, getLookupValue)} icon="time-outline" iconColor="#3B82F6" />
+                            <InfoRow label="Furnishing" value={lv(lead.furnishing, getLookupValue)} icon="bed-outline" iconColor="#8B5CF6" />
+                            <InfoRow label="Funding" value={lv(lead.funding, getLookupValue)} icon="analytics-outline" iconColor="#059669" />
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
-                {/* 5. Match */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 0 }]}>Intelligent Deal Matches</Text>
-                                {selectedDealIds.length > 0 && (
-                                    <TouchableOpacity 
-                                        style={[styles.bulkSendBtn, { backgroundColor: theme.primary }]}
-                                        onPress={() => setIsSendModalVisible(true)}
-                                    >
-                                        <Text style={styles.bulkSendBtnText}>Share {selectedDealIds.length} Items</Text>
-                                        <Ionicons name="flash" size={12} color="#fff" />
-                                    </TouchableOpacity>
-                                )}
-                            </View>
+                {/* 3. Match (Unified Match Center) */}
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.match} onRetry={() => fetchData(true)}>
+                    <UnifiedMatchCenter
+                        mode="lead"
+                        entityId={String(id || "")}
+                        entity={lead}
+                        matches={matchingDeals}
+                        excluded={matchExcluded}
+                        suggestions={matchSuggestions}
+                        loading={matchLoading}
+                        onRefreshMatches={refreshMatches}
+                        onPostDispatch={() => refreshMatches()}
+                    />
+                </LazyDetailTab>
 
-                            {Array.isArray(matchingDeals) && matchingDeals.length === 0 ? (
-                                <View style={{ padding: 40, alignItems: 'center' }}>
-                                    <Ionicons name="sad-outline" size={48} color={theme.border} />
-                                    <Text style={{ marginTop: 12, color: theme.textLight, fontSize: 16, fontWeight: '600' }}>No perfect property matches found.</Text>
-                                </View>
-                            ) : (
-                                Array.isArray(matchingDeals) && matchingDeals.map((deal: any, i: number) => {
-                                    const isSelected = selectedDealIds.includes(deal._id);
-                                    const score = deal.score || deal.matchPercentage || 0;
-                                    const isHighMatch = score > 80;
-                                    
-                                    let scoreColor = '#EF4444'; 
-                                    if (isHighMatch) scoreColor = '#F59E0B'; // Premium Golden
-                                    else if (score >= 70) scoreColor = '#10B981';
-                                    else if (score >= 40) scoreColor = '#F59E0B';
-
-                                    return (
-                                        <View key={i} style={[
-                                            styles.matchItem, 
-                                            { borderBottomColor: theme.border },
-                                            isHighMatch && { backgroundColor: isDark ? 'rgba(253, 224, 71, 0.05)' : '#FEF08A20', borderLeftWidth: 4, borderLeftColor: '#FBBF24', paddingLeft: 16 },
-                                            isSelected && !isHighMatch && { backgroundColor: theme.primary + '05' }
-                                        ]}>
-                                             <TouchableOpacity 
-                                                 style={{ marginRight: 15, justifyContent: 'center' }}
-                                                 onPress={() => {
-                                                     if (isSelected) {
-                                                         setSelectedDealIds(selectedDealIds.filter(id => id !== deal._id));
-                                                     } else {
-                                                         setSelectedDealIds([...selectedDealIds, deal._id]);
-                                                     }
-                                                 }}
-                                             >
-                                                 <Ionicons 
-                                                     name={isSelected ? "checkbox" : "square-outline"} 
-                                                     size={22} 
-                                                     color={isSelected ? theme.primary : theme.textLight} 
-                                                 />
-                                             </TouchableOpacity>
-
-                                             <TouchableOpacity 
-                                                 style={styles.matchLeft}
-                                                 onPress={() => router.push(`/deal-detail?id=${deal._id}`)}
-                                             >
-                                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                                                     <View style={[styles.scorePill, { backgroundColor: isHighMatch ? scoreColor : (isDark ? scoreColor + '25' : scoreColor + '15'), borderColor: isHighMatch ? scoreColor : (isDark ? scoreColor + '40' : scoreColor + '30') }]}>
-                                                         <Text style={[styles.scorePillText, { color: isHighMatch ? '#fff' : (isDark ? (score >= 70 ? '#34D399' : (score >= 40 ? '#FBBF24' : '#F87171')) : scoreColor) }]}>{score}% Match</Text>
-                                                     </View>
-                                                     <Text style={[styles.matchUnit, { color: theme.text }]} numberOfLines={1}>
-                                                         {isHighMatch && <Ionicons name="star" size={14} color="#F59E0B" />} {deal.unitNo || deal.unitNumber || "Matched Item"}
-                                                     </Text>
-                                                 </View>
-                                                 
-                                                 <Text style={[styles.matchProject, { color: theme.textLight }]} numberOfLines={1}>{lv(deal.projectName)} • {lv(deal.block)}</Text>
-                                                 
-                                                 <View style={styles.matchDetailTags}>
-                                                     {(deal.matchDetails || []).slice(0, 3).map((tag: string, idx: number) => {
-                                                         let tagBg = theme.primary + '08';
-                                                         let tagColor = theme.primary;
-                                                         if (tag.includes("Budget")) { tagBg = '#DCFCE7'; tagColor = '#15803D'; }
-                                                         if (tag.includes("Orientation")) { tagBg = '#FEF3C7'; tagColor = '#92400E'; }
-                                                         if (tag.includes("Unit") || tag.includes("Category")) { tagBg = '#E0F2FE'; tagColor = '#0369A1'; }
-                                                         if (tag.includes("Location") || tag.includes("Project") || tag.includes("Sector") || tag.includes("City")) { tagBg = "#F3E8FF"; tagColor = "#7E22CE"; }
-                                                         return (
-                                                             <View key={idx} style={[styles.matchDetailTag, { backgroundColor: tagBg }]}>
-                                                                  <Text style={[styles.matchDetailTagText, { color: tagColor }]}>{tag}</Text>
-                                                                 </View>
-                                                         );
-                                                     })}
-                                                 </View>
-
-                                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
-                                                     <TouchableOpacity 
-                                                        style={[styles.miniActionBtn, { backgroundColor: '#25D36615' }]} 
-                                                        onPress={() => {
-                                                            setSelectedDealIds([deal._id]);
-                                                            setSelectedChannels(['whatsapp']);
-                                                            setIsSendModalVisible(true);
-                                                        }}
-                                                     >
-                                                         <Ionicons name="logo-whatsapp" size={14} color="#25D366" />
-                                                         <Text style={{ fontSize: 10, fontWeight: '700', color: '#25D366' }}>WA</Text>
-                                                     </TouchableOpacity>
-                                                     <TouchableOpacity 
-                                                        style={[styles.miniActionBtn, { backgroundColor: '#3B82F615' }]}
-                                                        onPress={() => {
-                                                            setSelectedDealIds([deal._id]);
-                                                            setSelectedChannels(['sms']);
-                                                            setIsSendModalVisible(true);
-                                                        }}
-                                                     >
-                                                         <Ionicons name="chatbubble-ellipses" size={14} color="#3B82F6" />
-                                                         <Text style={{ fontSize: 10, fontWeight: '700', color: '#3B82F6' }}>SMS</Text>
-                                                     </TouchableOpacity>
-                                                     <TouchableOpacity 
-                                                        style={[styles.miniActionBtn, { backgroundColor: '#8B5CF615' }]}
-                                                        onPress={() => {
-                                                            setSelectedDealIds([deal._id]);
-                                                            setSelectedChannels(['email']);
-                                                            setIsSendModalVisible(true);
-                                                        }}
-                                                     >
-                                                         <Ionicons name="mail" size={14} color="#8B5CF6" />
-                                                         <Text style={{ fontSize: 10, fontWeight: '700', color: '#8B5CF6' }}>Email</Text>
-                                                     </TouchableOpacity>
-
-                                                     {deal.lastDispatch && (
-                                                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, backgroundColor: '#10B98115', borderColor: '#10B98130', borderWidth: 1 }}>
-                                                             <Ionicons name="checkmark-done-circle" size={12} color="#10B981" />
-                                                             <Text style={{ fontSize: 8, fontWeight: '800', color: '#10B981' }}>
-                                                                 {new Date(deal.lastDispatch.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }).toUpperCase()}
-                                                             </Text>
-                                                         </View>
-                                                     )}
-                                                 </View>
-                                             </TouchableOpacity>
-
-                                             <View style={styles.matchRight}>
-                                                 <Text style={[styles.matchPrice, { color: theme.primary }]}>₹{deal.price || deal.quotePrice || 0}</Text>
-                                                 <View style={[styles.statusBadge, { backgroundColor: '#10B981' + '10' }]}>
-                                                     <Text style={[styles.statusBadgeText, { color: '#10B981' }]}>{lv(deal.stage) || 'Active'}</Text>
-                                                 </View>
-                                             </View>
-                                        </View>
-                                    );
-                                })
-                            )}
-                        </View>
-                    </ScrollView>
-                </View>
-
-                {/* 6. Inventory */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={[styles.cardTitle, { color: theme.text }]}>Owned / Associated Units</Text>
+                {/* 4. Inventory */}
+                <LazyDetailTab active={shouldRenderTab(4)} width={appWidth} style={styles.tabContent} error={tabErrors.inventory} onRetry={() => fetchData(true)}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader
+                                title="Owned / Associated Units"
+                                icon="business-outline"
+                                color="#2563EB"
+                                count={Array.isArray(ownedInventory) ? ownedInventory.length : 0}
+                            />
                             {Array.isArray(ownedInventory) && ownedInventory.length === 0 ? (
-                                <View style={{ padding: 20, alignItems: 'center', justifyContent: 'center' }}>
-                                    <Ionicons name="business-outline" size={40} color={theme.border} style={{ marginBottom: 10 }} />
-                                    <Text style={[styles.emptyText, { fontSize: 13 }]}>No inventory linked to this contact.</Text>
+                                <View
+                                    style={[
+                                        styles.themedEmptyBox,
+                                        {
+                                            borderColor: theme.border,
+                                            backgroundColor: isDark ? "rgba(255,255,255,0.02)" : "#F8FAFC",
+                                        },
+                                    ]}
+                                >
+                                    <Ionicons name="business-outline" size={32} color={theme.textLight} />
+                                    <Text style={[styles.themedEmptyText, { color: theme.textSecondary }]}>
+                                        No inventory linked to this contact.
+                                    </Text>
                                 </View>
                             ) : (
-                                Array.isArray(ownedInventory) && ownedInventory.map((inv, i) => {
+                                Array.isArray(ownedInventory) &&
+                                ownedInventory.map((inv, i) => {
                                     const contactId = lead?.contactDetails?._id;
-                                    const isOwner = Array.isArray(inv.owners) && inv.owners.some((o: any) => String(o._id || o) === String(contactId));
-                                    
+                                    const isOwner =
+                                        Array.isArray(inv.owners) &&
+                                        inv.owners.some((o: any) => String(o._id || o) === String(contactId));
+
                                     return (
-                                        <TouchableOpacity key={i} style={[styles.matchItem, { borderBottomWidth: 0, paddingVertical: 14, paddingHorizontal: 14, backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#F8FAFC', borderRadius: 12, marginBottom: 12, borderWidth: 1, borderColor: isDark ? 'rgba(255,255,255,0.05)' : '#E2E8F0' }]} onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}>
-                                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%' }}>
+                                        <TouchableOpacity
+                                            key={i}
+                                            style={[
+                                                styles.inventoryCardItem,
+                                                {
+                                                    backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                                                    borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                                                },
+                                            ]}
+                                            onPress={() => router.push(`/inventory-detail?id=${inv._id}`)}
+                                        >
+                                            <View style={styles.inventoryCardInner}>
                                                 <View style={{ flex: 1, paddingRight: 10 }}>
-                                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                                                        <View style={{ backgroundColor: theme.primary + '15', padding: 5, borderRadius: 6 }}>
-                                                            <Ionicons name="business" size={14} color={theme.primary} />
+                                                    <View style={styles.inventoryTitleRow}>
+                                                        <View style={[styles.sectionIconBadge, { backgroundColor: "#2563EB15" }]}>
+                                                            <Ionicons name="business" size={14} color="#2563EB" />
                                                         </View>
-                                                        <Text style={{ fontSize: 15, fontWeight: '800', color: theme.text, letterSpacing: 0.3 }} numberOfLines={1}>
+                                                        <Text style={[styles.inventoryUnitTitle, { color: theme.text }]} numberOfLines={1}>
                                                             {String(inv.unitNumber || inv.unitNo || "Unit")}
                                                         </Text>
                                                     </View>
-                                                    
-                                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                                                        <Ionicons name="location-outline" size={12} color={theme.textLight} />
-                                                        <Text style={{ fontSize: 13, color: theme.textSecondary, fontWeight: '600' }} numberOfLines={1}>
-                                                            {lv(inv.projectName)}{inv.block ? ` • ${lv(inv.block)}` : ''}
+
+                                                    <View style={styles.inventoryMetaRow}>
+                                                        <Ionicons name="location-outline" size={12} color="#EF4444" />
+                                                        <Text style={[styles.inventoryMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                            {lv(inv.projectName)}
+                                                            {inv.block ? ` • ${lv(inv.block)}` : ""}
                                                         </Text>
                                                     </View>
-                                                    
-                                                    {(inv.sizeLabel || inv.size) && (
-                                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 }}>
-                                                            <Ionicons name="resize-outline" size={12} color={theme.textLight} />
-                                                            <Text style={{ fontSize: 12, color: theme.textSecondary, fontWeight: '600' }} numberOfLines={1}>
-                                                                {inv.sizeLabel || inv.size} {inv.sizeUnit ? `(${inv.sizeUnit})` : ''}
-                                                            </Text>
-                                                        </View>
-                                                    )}
+
+                                                    {(() => {
+                                                        const rawSize = inv.sizeLabel || inv.size;
+                                                        let sizeText = "";
+                                                        if (rawSize && typeof rawSize === "object") {
+                                                            const val = rawSize.value ?? rawSize.label ?? rawSize.name ?? rawSize.lookup_value;
+                                                            const unit = rawSize.unit || inv.sizeUnit || "";
+                                                            if (val !== undefined && val !== null && String(val).trim() !== "") {
+                                                                sizeText = `${val}${unit ? ` (${unit})` : ""}`;
+                                                            }
+                                                        } else if (rawSize) {
+                                                            const label = lv(rawSize, getLookupValue);
+                                                            if (label) sizeText = `${label}${inv.sizeUnit ? ` (${inv.sizeUnit})` : ""}`;
+                                                        }
+                                                        if (!sizeText) return null;
+                                                        return (
+                                                            <View style={styles.inventoryMetaRow}>
+                                                                <Ionicons name="resize-outline" size={12} color="#10B981" />
+                                                                <Text style={[styles.inventoryMetaText, { color: theme.textSecondary }]} numberOfLines={1}>
+                                                                    {sizeText}
+                                                                </Text>
+                                                            </View>
+                                                        );
+                                                    })()}
                                                 </View>
-                                                
-                                                <View style={{ alignItems: 'flex-end', justifyContent: 'space-between', height: '100%', minHeight: 65 }}>
-                                                    <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: isOwner ? theme.primary + '15' : '#F59E0B15' }}>
-                                                        <Ionicons name={isOwner ? "key" : "people"} size={10} color={isOwner ? theme.primary : '#F59E0B'} style={{ marginRight: 4 }} />
-                                                        <Text style={{ fontSize: 10, color: isOwner ? theme.primary : '#F59E0B', fontWeight: '800', letterSpacing: 0.5 }}>
-                                                            {isOwner ? 'OWNER' : 'ASSOCIATE'}
+
+                                                <View style={styles.inventoryRightCol}>
+                                                    <View
+                                                        style={[
+                                                            styles.inventoryRolePill,
+                                                            {
+                                                                backgroundColor: isOwner ? "#0B1E3D" : "#F59E0B18",
+                                                            },
+                                                        ]}
+                                                    >
+                                                        <Ionicons
+                                                            name={isOwner ? "key" : "people"}
+                                                            size={10}
+                                                            color={isOwner ? "#60A5FA" : "#D97706"}
+                                                            style={{ marginRight: 4 }}
+                                                        />
+                                                        <Text
+                                                            style={{
+                                                                fontSize: 10,
+                                                                color: isOwner ? "#FFFFFF" : "#D97706",
+                                                                fontWeight: "800",
+                                                                letterSpacing: 0.4,
+                                                            }}
+                                                        >
+                                                            {isOwner ? "OWNER" : "ASSOCIATE"}
                                                         </Text>
                                                     </View>
-                                                    <Text style={{ fontSize: 16, fontWeight: '800', color: theme.text, marginTop: 'auto' }}>
-                                                        ₹{inv.price ? Number(inv.price).toLocaleString('en-IN') : "N/A"}
+                                                    <Text style={[styles.inventoryPriceText, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
+                                                        ₹{inv.price ? Number(inv.price).toLocaleString("en-IN") : "N/A"}
                                                     </Text>
                                                 </View>
                                             </View>
@@ -1085,45 +1202,402 @@ export default function LeadDetailScreen() {
                             )}
                         </View>
                     </ScrollView>
-                </View>
+                </LazyDetailTab>
 
-                {/* 7. Resources */}
-                <View style={styles.tabContent}>
-                    <ScrollView contentContainerStyle={styles.innerScroll}>
-                        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <View style={styles.sectionHeader}>
-                                <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 0 }]}>Documents</Text>
-                                <TouchableOpacity onPress={() => router.push(`/add-document?id=${id}&type=Lead`)}>
-                                    <Text style={{ color: theme.primary, fontWeight: '700' }}>+ Add</Text>
-                                </TouchableOpacity>
-                            </View>
-                            {(!lead.documents || lead.documents.length === 0) ? (
-                                <Text style={styles.emptyText}>No documents uploaded.</Text>
-                            ) : (
-                                lead.documents.map((doc: any, i: number) => (
-                                    <View key={i} style={[styles.docItem, { borderBottomColor: theme.border }]}>
-                                        <Ionicons name="document-text" size={20} color={theme.primary} />
-                                        <View style={styles.docInfo}>
-                                            <Text style={[styles.docName, { color: theme.text }]}>{doc.documentType || "Document"}</Text>
-                                            <Text style={[styles.docMeta, { color: theme.textLight }]}>{doc.documentNo}</Text>
-                                        </View>
-                                        {doc.url && <TouchableOpacity onPress={() => Linking.openURL(doc.url)}><Ionicons name="eye-outline" size={20} color={theme.primary} /></TouchableOpacity>}
+                {/* 5. Intelligence */}
+                <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabContent} error={tabErrors.intelligence} onRetry={() => fetchData(true)}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader
+                                title="AI Intelligence Summary"
+                                icon="flash-outline"
+                                color="#2563EB"
+                                rightElement={
+                                    <View style={[styles.navyMiniPill, { backgroundColor: "#0B1E3D" }]}>
+                                        <Text style={styles.navyMiniPillText}>
+                                            Score {intel?.closingProbability.score || 0}%
+                                        </Text>
                                     </View>
-                                ))
+                                }
+                            />
+
+                            {/* Navy Insight Banner matching Hero Header */}
+                            <View style={styles.navyIntelBanner}>
+                                <View style={styles.navyIntelCol}>
+                                    <Text style={styles.navyIntelLabel}>PURCHASE INTENT</Text>
+                                    <Text style={[styles.navyIntelValue, { color: intel?.purchaseIntent.color || "#60A5FA" }]}>
+                                        {intel?.purchaseIntent.level} {intel?.purchaseIntent.emoji}
+                                    </Text>
+                                </View>
+                                <View style={styles.navyIntelDivider} />
+                                <View style={styles.navyIntelCol}>
+                                    <Text style={styles.navyIntelLabel}>RISK LEVEL</Text>
+                                    <Text style={[styles.navyIntelValue, { color: intel?.riskLevel.color || "#10B981" }]}>
+                                        {intel?.riskLevel.status}
+                                    </Text>
+                                </View>
+                            </View>
+
+                            <View
+                                style={[
+                                    styles.playbook,
+                                    {
+                                        backgroundColor: isDark ? "rgba(37, 99, 235, 0.12)" : "#EFF6FF",
+                                        borderColor: "#2563EB35",
+                                    },
+                                ]}
+                            >
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                                    <Ionicons name="flash" size={14} color="#2563EB" />
+                                    <Text style={[styles.playbookTitle, { color: "#2563EB" }]}>AGENT PLAYBOOK</Text>
+                                </View>
+                                <Text style={[styles.playbookText, { color: theme.text }]}>{intel?.playbookAction}</Text>
+                            </View>
+                        </View>
+
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader
+                                title="Closing Probability Timeline"
+                                icon="analytics-outline"
+                                color="#8B5CF6"
+                            />
+                            <View style={{ marginTop: 4 }}>
+                                <View
+                                    style={{
+                                        height: 8,
+                                        backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                                        borderRadius: 4,
+                                        overflow: "hidden",
+                                        marginBottom: 16,
+                                    }}
+                                >
+                                    <View
+                                        style={{
+                                            width: `${intel?.closingProbability.score || 0}%` as any,
+                                            height: "100%",
+                                            backgroundColor: "#2563EB",
+                                            borderRadius: 4,
+                                        }}
+                                    />
+                                </View>
+                                {intel?.closingProbability.stages.map((st, i) => (
+                                    <View key={i} style={styles.probRow}>
+                                        <View
+                                            style={[
+                                                styles.probDot,
+                                                {
+                                                    backgroundColor:
+                                                        st.status === "completed"
+                                                            ? "#10B981"
+                                                            : st.status === "active"
+                                                            ? "#2563EB"
+                                                            : "#94A3B8",
+                                                },
+                                            ]}
+                                        />
+                                        <Text
+                                            style={[
+                                                styles.probLabel,
+                                                { color: st.status === "pending" ? theme.textLight : theme.text },
+                                            ]}
+                                        >
+                                            {st.label}
+                                        </Text>
+                                        <View
+                                            style={[
+                                                styles.probBadgePill,
+                                                { backgroundColor: isDark ? "rgba(255,255,255,0.06)" : "#F1F5F9" },
+                                            ]}
+                                        >
+                                            <Text style={[styles.probVal, { color: theme.textSecondary }]}>{st.prob}%</Text>
+                                        </View>
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
+
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader
+                                title="Strategic Risk Analysis"
+                                icon="shield-checkmark-outline"
+                                color={intel?.riskLevel.color || "#10B981"}
+                            />
+                            <View
+                                style={[
+                                    styles.riskBannerCard,
+                                    {
+                                        backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                                        borderColor: (intel?.riskLevel.color || "#10B981") + "35",
+                                    },
+                                ]}
+                            >
+                                <View
+                                    style={[
+                                        styles.riskIcon,
+                                        { backgroundColor: (intel?.riskLevel.color || "#10B981") + "18" },
+                                    ]}
+                                >
+                                    <Ionicons name="warning" size={20} color={intel?.riskLevel.color} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={[styles.riskStatus, { color: intel?.riskLevel.color }]}>
+                                        {intel?.riskLevel.status}
+                                    </Text>
+                                    <Text style={[styles.riskReason, { color: theme.textSecondary }]}>
+                                        {intel?.riskLevel.reason}
+                                    </Text>
+                                </View>
+                            </View>
+                        </View>
+                    </ScrollView>
+                </LazyDetailTab>
+
+                {/* 6. Docs (Preserving Phase 11 lifecycle rules + legacy documents) */}
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <View
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: isDark ? theme.card : "#FFFFFF",
+                                    borderColor: theme.border,
+                                },
+                            ]}
+                        >
+                            <SectionHeader
+                                title="Documents"
+                                icon="document-text-outline"
+                                color="#2563EB"
+                                count={Array.isArray(phase11Docs) ? phase11Docs.length : 0}
+                                rightElement={
+                                    <TouchableOpacity
+                                        onPress={() => router.push(`/add-document?id=${id}&type=Lead`)}
+                                        style={styles.headerAddPill}
+                                        activeOpacity={0.75}
+                                    >
+                                        <Text style={styles.headerAddPillText}>+ Add</Text>
+                                    </TouchableOpacity>
+                                }
+                            />
+                            {!phase11Docs || phase11Docs.length === 0 ? (
+                                <View
+                                    style={[
+                                        styles.themedEmptyBox,
+                                        {
+                                            borderColor: theme.border,
+                                            backgroundColor: isDark ? "rgba(255,255,255,0.02)" : "#F8FAFC",
+                                        },
+                                    ]}
+                                >
+                                    <Ionicons name="document-text-outline" size={32} color={theme.textLight} />
+                                    <Text style={[styles.themedEmptyText, { color: theme.textSecondary }]}>
+                                        No documents uploaded.
+                                    </Text>
+                                </View>
+                            ) : (
+                                phase11Docs.map((doc: NormalizedDocument, i: number) => {
+                                    const docType =
+                                        doc.source === "phase11"
+                                            ? doc.originalData.metadata?.documentType ||
+                                              doc.originalData.metadata?.type ||
+                                              doc.name
+                                            : doc.originalData.documentType || doc.name;
+                                    const docNo =
+                                        doc.source === "phase11"
+                                            ? doc.originalData.metadata?.documentNo ||
+                                              doc.originalData.metadata?.documentNumber
+                                            : doc.originalData.documentNo;
+                                    const lifecycle = getDocumentLifecycleInfo(doc);
+                                    const docTint = lifecycle.tintColor || "#2563EB";
+
+                                    return (
+                                        <View
+                                            key={doc.id || i}
+                                            style={[
+                                                styles.docCardRow,
+                                                {
+                                                    backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC",
+                                                    borderColor: isDark ? "rgba(255,255,255,0.08)" : "#E2E8F0",
+                                                },
+                                            ]}
+                                        >
+                                            <View style={[styles.docIconBox, { backgroundColor: docTint + "15" }]}>
+                                                <Ionicons name={lifecycle.iconName} size={18} color={docTint} />
+                                            </View>
+                                            <View style={styles.docInfo}>
+                                                <Text style={[styles.docName, { color: theme.text }]}>
+                                                    {docType || "Document"}
+                                                </Text>
+                                                {(lifecycle.statusHint || docNo) && (
+                                                    <Text
+                                                        style={[
+                                                            styles.docMeta,
+                                                            { color: lifecycle.tintColor || theme.textSecondary },
+                                                        ]}
+                                                    >
+                                                        {lifecycle.statusHint || docNo}
+                                                    </Text>
+                                                )}
+                                            </View>
+                                            <TouchableOpacity
+                                                onPress={() => handleDocPreview(doc)}
+                                                style={[
+                                                    styles.docActionPill,
+                                                    {
+                                                        backgroundColor: lifecycle.badgeLabel
+                                                            ? (lifecycle.tintColor || "#64748B") + "18"
+                                                            : "#2563EB15",
+                                                    },
+                                                ]}
+                                                activeOpacity={0.75}
+                                            >
+                                                {lifecycle.badgeLabel ? (
+                                                    <Text
+                                                        style={{
+                                                            fontSize: 10.5,
+                                                            fontWeight: "700",
+                                                            color: lifecycle.tintColor,
+                                                        }}
+                                                    >
+                                                        {lifecycle.badgeLabel}
+                                                    </Text>
+                                                ) : (
+                                                    <Ionicons name="eye-outline" size={18} color="#2563EB" />
+                                                )}
+                                            </TouchableOpacity>
+                                        </View>
+                                    );
+                                })
                             )}
                         </View>
                     </ScrollView>
-                </View>
-
+                </LazyDetailTab>
             </ScrollView>
 
-            {/* Edit FAB */}
+            {/* Screenshot-Style Floating "+" Action Button */}
             <TouchableOpacity
-                style={[styles.fab, { backgroundColor: theme.primary, shadowColor: theme.primary }]}
-                onPress={() => router.push(`/add-lead?id=${id}`)}
+                style={[styles.fab, { backgroundColor: "#5B5CE6", shadowColor: "#5B5CE6" }]}
+                onPress={() => setIsQuickAddOpen(true)}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Quick add action"
             >
-                <Ionicons name="create" size={24} color="#fff" />
+                <Ionicons name="add" size={28} color="#fff" />
             </TouchableOpacity>
+
+            <QuickAddActionModal
+                visible={isQuickAddOpen}
+                onClose={() => setIsQuickAddOpen(false)}
+                title="Lead Quick Actions"
+                options={[
+                    {
+                        key: "activity",
+                        label: "Log Activity",
+                        subtitle: "Record a call, meeting, or site visit",
+                        icon: "time-outline",
+                        color: "#2563EB",
+                        onPress: () => router.push(`/add-activity?id=${id}&type=Lead`),
+                    },
+                    {
+                        key: "task",
+                        label: "Add Task",
+                        subtitle: "Schedule a follow-up reminder or checklist",
+                        icon: "checkbox-outline",
+                        color: "#F59E0B",
+                        onPress: () => router.push(`/add-activity?id=${id}&type=Lead&actType=Task`),
+                    },
+                    {
+                        key: "document",
+                        label: "Upload Document",
+                        subtitle: "Attach KYC, agreement, or verification docs",
+                        icon: "document-attach-outline",
+                        color: "#10B981",
+                        onPress: () => router.push(`/add-document?id=${id}&type=Lead`),
+                    },
+                    {
+                        key: "edit",
+                        label: "Edit Lead",
+                        subtitle: "Update requirements, budget, or contact info",
+                        icon: "create-outline",
+                        color: "#8B5CF6",
+                        onPress: () => router.push(`/add-lead?id=${id}`),
+                    },
+                    {
+                        key: "convert",
+                        label: "Convert Lead",
+                        subtitle: "Convert to Contact / Deal portfolio",
+                        icon: "swap-horizontal-outline",
+                        color: "#0EA5E9",
+                        onPress: async () => {
+                            try {
+                                const res = await convertLeadToContact(String(id));
+                                Alert.alert("Converted", res?.message || "Lead converted to Contact successfully.");
+                            } catch (err: any) {
+                                Alert.alert("Conversion Failed", err?.response?.data?.message || "Could not convert lead.");
+                            }
+                        },
+                    },
+                    {
+                        key: "rescore",
+                        label: "Recalculate AI Score",
+                        subtitle: "Refresh engagement & intent score from server",
+                        icon: "sparkles-outline",
+                        color: "#14B8A6",
+                        onPress: async () => {
+                            try {
+                                await recalculateLeadScore(String(id));
+                                Alert.alert("Score Updated", "Lead score recalculated.");
+                            } catch (err: any) {
+                                Alert.alert("Failed", err?.response?.data?.message || "Could not recalculate score.");
+                            }
+                        },
+                    },
+                    {
+                        key: "sequence",
+                        label: "Sequence",
+                        subtitle: "Enroll or manage follow-up sequences",
+                        icon: "repeat-outline",
+                        color: "#8B5CF6",
+                        onPress: () => router.push(`/sequences?id=${id}&module=leads`),
+                    },
+                    ...(!isEntityLost(lead, resolvedStage)
+                        ? [
+                              {
+                                  key: "mark_lost",
+                                  label: "Mark Lost",
+                                  subtitle: "Close lead with lost reason & remarks",
+                                  icon: "close-circle-outline" as const,
+                                  color: "#EF4444",
+                                  onPress: () => setShowMarkLostModal(true),
+                              },
+                          ]
+                        : []),
+                ]}
+            />
 
             {/* Stage Intel Modal */}
             <Modal
@@ -1133,53 +1607,122 @@ export default function LeadDetailScreen() {
                 onRequestClose={() => setSelectedStageIntel(null)}
             >
                 <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card, maxHeight: '80%' }]}>
+                    <View style={[styles.modalContent, { backgroundColor: theme.card, maxHeight: "80%" }]}>
                         {selectedStageIntel && (
                             <>
                                 <View style={styles.modalHeader}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                                        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: selectedStageIntel.color }} />
-                                        <Text style={[styles.modalTitle, { color: theme.text }]}>{selectedStageIntel.label} Stage Journey</Text>
+                                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                                        <View
+                                            style={{
+                                                width: 12,
+                                                height: 12,
+                                                borderRadius: 6,
+                                                backgroundColor: selectedStageIntel.color,
+                                            }}
+                                        />
+                                        <Text style={[styles.modalTitle, { color: theme.text }]}>
+                                            {selectedStageIntel.label} Stage Journey
+                                        </Text>
                                     </View>
                                     <TouchableOpacity onPress={() => setSelectedStageIntel(null)}>
                                         <Ionicons name="close" size={24} color={theme.textLight} />
                                     </TouchableOpacity>
                                 </View>
-                                
-                                <View style={{ flexDirection: 'row', gap: 20, marginBottom: 15 }}>
+
+                                <View style={{ flexDirection: "row", gap: 20, marginBottom: 15 }}>
                                     <View>
-                                        <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: '700' }}>DAYS IN STAGE</Text>
-                                        <Text style={{ fontSize: 16, color: theme.text, fontWeight: '800' }}>{selectedStageIntel.days}</Text>
+                                        <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: "700" }}>
+                                            DAYS IN STAGE
+                                        </Text>
+                                        <Text style={{ fontSize: 16, color: theme.text, fontWeight: "800" }}>
+                                            {selectedStageIntel.days}
+                                        </Text>
                                     </View>
                                     <View>
-                                        <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: '700' }}>ACTIVITIES</Text>
-                                        <Text style={{ fontSize: 16, color: theme.text, fontWeight: '800' }}>{selectedStageIntel.activities.length}</Text>
+                                        <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: "700" }}>
+                                            ACTIVITIES
+                                        </Text>
+                                        <Text style={{ fontSize: 16, color: theme.text, fontWeight: "800" }}>
+                                            {selectedStageIntel.activities.length}
+                                        </Text>
                                     </View>
                                 </View>
 
                                 <ScrollView style={{ marginTop: 10 }} showsVerticalScrollIndicator={false}>
                                     {selectedStageIntel.activities.length === 0 ? (
-                                        <View style={{ padding: 20, alignItems: 'center' }}>
+                                        <View style={{ padding: 20, alignItems: "center" }}>
                                             <Ionicons name="flag-outline" size={40} color={theme.textLight} />
-                                            <Text style={{ color: theme.textLight, marginTop: 10, fontWeight: '600' }}>No recorded activities for this stage.</Text>
+                                            <Text style={{ color: theme.textLight, marginTop: 10, fontWeight: "600" }}>
+                                                No recorded activities for this stage.
+                                            </Text>
                                         </View>
                                     ) : (
                                         selectedStageIntel.activities.map((act: any, i: number) => {
                                             const isLast = i === selectedStageIntel.activities.length - 1;
                                             return (
-                                                <View key={act._id || i} style={{ flexDirection: 'row', marginBottom: isLast ? 0 : 20 }}>
-                                                    <View style={{ width: 2, backgroundColor: isLast ? 'transparent' : theme.border, alignItems: 'center', marginRight: 15 }}>
-                                                        <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: theme.primary, position: 'absolute', top: 4 }} />
+                                                <View
+                                                    key={act._id || i}
+                                                    style={{ flexDirection: "row", marginBottom: isLast ? 0 : 20 }}
+                                                >
+                                                    <View
+                                                        style={{
+                                                            width: 2,
+                                                            backgroundColor: isLast ? "transparent" : theme.border,
+                                                            alignItems: "center",
+                                                            marginRight: 15,
+                                                        }}
+                                                    >
+                                                        <View
+                                                            style={{
+                                                                width: 10,
+                                                                height: 10,
+                                                                borderRadius: 5,
+                                                                backgroundColor: theme.primary,
+                                                                position: "absolute",
+                                                                top: 4,
+                                                            }}
+                                                        />
                                                     </View>
-                                                    <View style={{ flex: 1, backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#f8fafc', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: theme.border }}>
-                                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
-                                                            <Text style={{ color: theme.text, fontWeight: '800', fontSize: 14 }}>{act.type || 'Interaction'}</Text>
-                                                            <Text style={{ color: theme.textLight, fontSize: 11 }}>{new Date(act.timestamp || act.createdAt).toLocaleDateString()}</Text>
+                                                    <View
+                                                        style={{
+                                                            flex: 1,
+                                                            backgroundColor: isDark
+                                                                ? "rgba(255,255,255,0.03)"
+                                                                : "#f8fafc",
+                                                            padding: 12,
+                                                            borderRadius: 12,
+                                                            borderWidth: 1,
+                                                            borderColor: theme.border,
+                                                        }}
+                                                    >
+                                                        <View
+                                                            style={{
+                                                                flexDirection: "row",
+                                                                justifyContent: "space-between",
+                                                                marginBottom: 4,
+                                                            }}
+                                                        >
+                                                            <Text
+                                                                style={{
+                                                                    color: theme.text,
+                                                                    fontWeight: "800",
+                                                                    fontSize: 14,
+                                                                }}
+                                                            >
+                                                                {act.type || "Interaction"}
+                                                            </Text>
+                                                            <Text style={{ color: theme.textLight, fontSize: 11 }}>
+                                                                {new Date(act.timestamp || act.createdAt).toLocaleDateString()}
+                                                            </Text>
                                                         </View>
-                                                        {act.notes ? <Text style={{ color: theme.textLight, fontSize: 13, marginTop: 4 }}>{act.notes}</Text> : null}
+                                                        {act.notes ? (
+                                                            <Text style={{ color: theme.textLight, fontSize: 13, marginTop: 4 }}>
+                                                                {act.notes}
+                                                            </Text>
+                                                        ) : null}
                                                     </View>
                                                 </View>
-                                            )
+                                            );
                                         })
                                     )}
                                 </ScrollView>
@@ -1189,326 +1732,472 @@ export default function LeadDetailScreen() {
                 </View>
             </Modal>
 
-            {/* Manual Match Dispatch Modal */}
-            <Modal
-                visible={isSendModalVisible}
-                transparent={true}
-                animationType="slide"
-                onRequestClose={() => setIsSendModalVisible(false)}
-            >
-                <View style={styles.modalOverlay}>
-                    <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
-                        <View style={styles.modalHeader}>
-                            <Text style={[styles.modalTitle, { color: theme.text }]}>Dispatch Property Details</Text>
-                            <TouchableOpacity onPress={() => setIsSendModalVisible(false)}>
-                                <Ionicons name="close" size={24} color={theme.textLight} />
-                            </TouchableOpacity>
-                        </View>
+            <TerminalClosureModal
+                visible={showMarkLostModal}
+                entityType="Lead"
+                entityLabel={name}
+                submitting={lifecycleSubmitting}
+                onClose={() => setShowMarkLostModal(false)}
+                onSubmit={async (payload) => {
+                    if (!id) return;
+                    setLifecycleSubmitting(true);
+                    try {
+                        const res = await markLeadAsLost(String(id), payload);
+                        if (res?.data) setLead(res.data);
+                        emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: String(id) });
+                        if (res?.cascade?.cascadedDealsCount > 0) {
+                            emitSyncEvent(SyncEvents.DEAL_UPDATED, { cascade: true });
+                        }
+                        setShowMarkLostModal(false);
+                        await fetchData(true);
+                        const parts = ["Lead marked Closed (Lost)"];
+                        if (res?.cascade?.cancelledActivitiesCount > 0) {
+                            parts.push(`${res.cascade.cancelledActivitiesCount} pending task(s) cancelled`);
+                        }
+                        if (res?.cascade?.cascadedDealsCount > 0) {
+                            parts.push(`${res.cascade.cascadedDealsCount} deal(s) closed`);
+                        }
+                        Alert.alert("Marked as Lost", parts.join(" • "));
+                    } catch (e: any) {
+                        Alert.alert("Error", e?.response?.data?.message || e?.message || "Failed to mark lead as lost.");
+                    } finally {
+                        setLifecycleSubmitting(false);
+                    }
+                }}
+            />
 
-                        <Text style={[styles.modalSubTitle, { color: theme.textLight }]}>
-                            Select channels to share this property information through the CRM Marketing Engine.
-                        </Text>
-
-                        {[
-                            { id: 'whatsapp', label: 'WhatsApp API', icon: 'logo-whatsapp', color: '#128C7E' },
-                            { id: 'email', label: 'Corporate Email', icon: 'mail', color: '#8B5CF6' },
-                            { id: 'sms', label: 'SMS Gateway', icon: 'chatbubble-ellipses', color: '#3B82F6' },
-                            { id: 'rcs', label: 'RCS Rich Messaging', icon: 'flash', color: '#F59E0B' }
-                        ].map(ch => (
-                            <TouchableOpacity 
-                                key={ch.id} 
-                                style={[
-                                    styles.channelOption, 
-                                    { borderColor: theme.border },
-                                    selectedChannels.includes(ch.id) && { borderColor: theme.primary, backgroundColor: theme.primary + '05' }
-                                ]}
-                                onPress={() => {
-                                    if (selectedChannels.includes(ch.id)) {
-                                        setSelectedChannels(selectedChannels.filter(c => c !== ch.id));
-                                    } else {
-                                        setSelectedChannels([...selectedChannels, ch.id]);
-                                    }
-                                }}
-                            >
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                                    <Ionicons name={ch.icon as any} size={20} color={ch.color} />
-                                    <Text style={[styles.channelLabel, { color: theme.text }]}>{ch.label}</Text>
-                                </View>
-                                <Ionicons 
-                                    name={selectedChannels.includes(ch.id) ? "checkbox" : "square-outline"} 
-                                    size={20} 
-                                    color={selectedChannels.includes(ch.id) ? theme.primary : theme.textLight} 
-                                />
-                            </TouchableOpacity>
-                        ))}
-
-                        <TouchableOpacity 
-                            style={[styles.confirmBtn, { backgroundColor: theme.primary, opacity: isSending || selectedChannels.length === 0 ? 0.6 : 1 }]}
-                            disabled={isSending || selectedChannels.length === 0}
-                            onPress={async () => {
-                                setIsSending(true);
-                                try {
-                                    await api.post('/marketing/send-manual', {
-                                        leadId: id,
-                                        dealIds: selectedDealIds,
-                                        toggles: {
-                                            whatsapp: selectedChannels.includes('whatsapp'),
-                                            email: selectedChannels.includes('email'),
-                                            sms: selectedChannels.includes('sms'),
-                                            rcs: selectedChannels.includes('rcs')
-                                        }
-                                    });
-                                    setIsSendModalVisible(false);
-                                    Alert.alert("Success", `Dispatched ${selectedDealIds.length} properties to client successfully.`);
-                                    setSelectedDealIds([]); // Clear after success
-                                } catch (err) {
-                                    console.error("Match Send Error:", err);
-                                    Alert.alert("Error", "Failed to dispatch matching details.");
-                                } finally {
-                                    setIsSending(false);
-                                }
-                            }}
-                        >
-                            {isSending ? (
-                                <ActivityIndicator color="#fff" />
-                            ) : (
-                                <Text style={styles.confirmBtnText}>Launch Dispatch to Lead</Text>
-                            )}
-                        </TouchableOpacity>
-                    </View>
-                </View>
-            </Modal>
+            <RevivalPromptModal
+                visible={showReviveModal}
+                entityType="Lead"
+                submitting={lifecycleSubmitting}
+                onClose={() => setShowReviveModal(false)}
+                onSubmit={async (reason) => {
+                    if (!id) return;
+                    setLifecycleSubmitting(true);
+                    try {
+                        const res = await reviveLead(String(id), { targetStage: "Incoming", reason });
+                        if (res?.data) setLead(res.data);
+                        emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: String(id) });
+                        setShowReviveModal(false);
+                        await fetchData(true);
+                        Alert.alert("Lead Revived", "Lead moved back to Incoming stage.");
+                    } catch (e: any) {
+                        Alert.alert("Revival Failed", e?.response?.data?.message || e?.message || "Unable to revive lead.");
+                    } finally {
+                        setLifecycleSubmitting(false);
+                    }
+                }}
+            />
         </View>
     );
 }
 
 const styles = StyleSheet.create({
-    bulkSendBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, shadowOpacity: 0.2, shadowRadius: 4, elevation: 3 },
-    bulkSendBtnText: { color: '#fff', fontSize: 11, fontWeight: '900' },
-    container: { flex: 1 },
-    center: { flex: 1, justifyContent: "center", alignItems: "center" },
-    noData: { fontSize: 16, fontWeight: '700' },
-
-    headerCard: { borderBottomLeftRadius: 30, borderBottomRightRadius: 30, elevation: 12, shadowOpacity: 0.1, shadowRadius: 15, paddingBottom: 8 },
-    headerTop: { flexDirection: 'row', alignItems: 'center', padding: 20, gap: 15 },
-    backBtnCircle: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.05)', justifyContent: 'center', alignItems: 'center' },
-    headerTitleContainer: { flex: 1 },
-    headerNamePremium: { fontSize: 22, fontWeight: '900', letterSpacing: -0.5 },
-    headerBadgeRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
-    miniBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
-    miniBadgeText: { fontSize: 10, fontWeight: '700' },
-
-    scoreContainer: { alignItems: 'center', justifyContent: 'center' },
-    scoreRing: { width: 48, height: 48, borderRadius: 24, borderWidth: 2.5, alignItems: 'center', justifyContent: 'center' },
-    scoreValue: { fontSize: 20, fontWeight: '900' },
-    scoreLabel: { fontSize: 7, fontWeight: '900', marginTop: -2 },
-
-    strategyBar: { flexDirection: 'row', paddingVertical: 15, paddingHorizontal: 20, borderTopWidth: 1, borderBottomWidth: 1, marginTop: 5 },
-    strategyBlock: { flex: 1 },
-    strategyLabel: { fontSize: 9, fontWeight: '900', letterSpacing: 1, marginBottom: 4 },
-    strategyValueRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    strategyValue: { fontSize: 13, fontWeight: '800' },
-    strategyDivider: { width: 1, height: '100%', marginHorizontal: 15 },
-
-    marketingRow: { flexDirection: 'row', paddingHorizontal: 20, paddingVertical: 12, gap: 10, flexWrap: 'wrap' },
-    marketingPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20 },
-    marketingText: { fontSize: 11, fontWeight: '800' },
-    marketingSubText: { fontSize: 9, fontWeight: '600', marginLeft: 4 },
-
-    enterpriseArrow: { 
-        width: 130, 
-        padding: 12, 
-        borderRadius: 16, 
-        borderWidth: 1, 
-        position: 'relative',
-        overflow: 'hidden'
-    },
-    pulseDot: { 
-        position: 'absolute', 
-        top: 8, 
-        right: 8, 
-        width: 6, 
-        height: 6, 
-        borderRadius: 3, 
-        opacity: 0.6 
-    },
-    actionRibbonContainer: { 
-        marginHorizontal: 20, 
-        marginTop: 15, 
-        borderRadius: 22, 
-        borderWidth: 1, 
-        overflow: 'hidden',
-        paddingVertical: 14,
-        paddingHorizontal: 10
-    },
-    actionRibbonScroll: { 
-        flexGrow: 1,
-        justifyContent: 'center', 
-        gap: 24, 
-        paddingHorizontal: 15 
-    },
-    ribbonBtn: { 
-        width: 44,
-        height: 44,
-        borderRadius: 14,
-        justifyContent: 'center',
-        alignItems: 'center',
-        elevation: 2,
-        shadowOpacity: 0.1,
-        shadowRadius: 4,
-        shadowOffset: { width: 0, height: 2 }
-    },
-
-    tabsScroll: { paddingHorizontal: 16 },
-    tabItem: { paddingVertical: 12, marginRight: 24, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-    tabLabel: { fontSize: 13, fontWeight: '700' },
-
-    tabContent: { width: SCREEN_WIDTH, flex: 1 },
-    innerScroll: { padding: 20 },
-    card: { borderRadius: 20, padding: 16, marginBottom: 16, borderWidth: 1 },
-    cardTitle: { fontSize: 15, fontWeight: '800', marginBottom: 16 },
-    sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
-
-    infoRow: { flexDirection: "row", justifyContent: "space-between", alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1 },
-    infoLabel: { fontSize: 13, fontWeight: "600" },
-    infoValue: { fontSize: 13, fontWeight: "700" },
-
-    fullAddressText: { fontSize: 12, fontStyle: 'italic', marginTop: 12, lineHeight: 18 },
-    emptyText: { textAlign: 'center', padding: 20, fontSize: 13 },
-
-    timelineItem: { paddingLeft: 20, borderLeftWidth: 2, paddingBottom: 20 },
-    timelineDot: { width: 10, height: 10, borderRadius: 5, position: 'absolute', left: -6, top: 4, justifyContent: 'center', alignItems: 'center' },
-    timelineBody: { padding: 12, borderRadius: 12 },
-    timelineHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 },
-    timelineType: { fontSize: 10, fontWeight: '900' },
-    timelineDate: { fontSize: 10 },
-    timelineSubject: { fontSize: 13, fontWeight: '700' },
-    timelineNote: { fontSize: 11, marginTop: 4 },
-
-    matchItem: { flexDirection: 'row', paddingVertical: 18, borderBottomWidth: 1 },
-    matchLeft: { flex: 1 },
-    matchUnit: { fontSize: 14, fontWeight: '800' },
-    matchProject: { fontSize: 12, fontWeight: '600', marginTop: 2 },
-    matchDetailTags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
-    matchDetailTag: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-    matchDetailTagText: { fontSize: 9, fontWeight: '800' },
-    
-    scorePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1 },
-    scorePillText: { fontSize: 10, fontWeight: '900' },
-
-    miniActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
-    
-    matchRight: { alignItems: 'flex-end', justifyContent: 'center', marginLeft: 10, gap: 8 },
-    matchPrice: { fontSize: 15, fontWeight: '900' },
-    statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
-    statusBadgeText: { fontSize: 10, fontWeight: '800' },
-    fab: {
-        position: 'absolute',
-        bottom: 30,
-        right: 20,
-        width: 56,
-        height: 56,
-        borderRadius: 28,
-        justifyContent: 'center',
-        alignItems: 'center',
-        elevation: 8,
-        shadowOpacity: 0.4,
-        shadowRadius: 12,
-        shadowOffset: { width: 0, height: 6 },
-    },
-    // Mini Send Button for Matches
-    miniSendBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
+    bulkSendBtn: {
+        flexDirection: "row",
+        alignItems: "center",
         gap: 6,
         paddingHorizontal: 12,
         paddingVertical: 8,
         borderRadius: 10,
-        marginTop: 12,
-        alignSelf: 'flex-start',
+        shadowOpacity: 0.2,
+        shadowRadius: 4,
+        elevation: 3,
     },
-    miniSendBtnText: {
-        color: '#fff',
+    bulkSendBtnText: { color: "#fff", fontSize: 11, fontWeight: "900" },
+    container: { flex: 1 },
+    center: { flex: 1, justifyContent: "center", alignItems: "center" },
+    noData: { fontSize: 16, fontWeight: "700" },
+
+    miniBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
+    tagRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
+    tagChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
+    tagChipText: { fontSize: 10.5, fontWeight: "800" },
+
+    tabContent: { flex: 1 },
+    innerScroll: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 100 },
+    card: { borderRadius: 16, padding: 13, marginBottom: 12, borderWidth: 1 },
+    cardTitle: { fontSize: 15.5, fontWeight: "700", marginBottom: 14 },
+    sectionHeader: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 16,
+    },
+    sectionHeaderRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 14,
+        gap: 8,
+    },
+    sectionTitleGroup: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        flex: 1,
+    },
+    sectionIconBadge: {
+        width: 28,
+        height: 28,
+        borderRadius: 8,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    sectionCountText: {
+        fontSize: 14,
+        fontWeight: "700",
+    },
+    navyMiniPill: {
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 9,
+    },
+    navyMiniPillText: {
+        color: "#FFFFFF",
+        fontSize: 11,
+        fontWeight: "700",
+    },
+    headerAddPill: {
+        backgroundColor: "#2563EB15",
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+    },
+    headerAddPillText: {
+        color: "#2563EB",
         fontSize: 12,
-        fontWeight: '800'
+        fontWeight: "700",
     },
-    // Modal Styles
+    themedEmptyBox: {
+        padding: 28,
+        borderRadius: 14,
+        borderWidth: 1,
+        alignItems: "center",
+        gap: 8,
+    },
+    themedEmptyText: {
+        fontSize: 13,
+        fontWeight: "600",
+        textAlign: "center",
+    },
+    addressCallout: {
+        marginTop: 12,
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+    addressCalloutHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        marginBottom: 6,
+    },
+    addressCalloutLabel: {
+        fontSize: 12,
+        fontWeight: "700",
+    },
+    addressCalloutText: {
+        fontSize: 13,
+        lineHeight: 19,
+        fontWeight: "500",
+    },
+    proBanner: {
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 12,
+    },
+    proDesignation: {
+        fontSize: 16,
+        fontWeight: "800",
+    },
+    proCompanyRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        marginTop: 4,
+    },
+    proCompanyText: {
+        fontSize: 14,
+        fontWeight: "700",
+    },
+    bioNoteBox: {
+        marginTop: 12,
+        padding: 12,
+        borderRadius: 12,
+        borderLeftWidth: 3,
+    },
+    bioNoteText: {
+        fontSize: 13,
+        lineHeight: 19,
+        fontStyle: "italic",
+    },
+
+    infoRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        paddingVertical: 10,
+        borderBottomWidth: 1,
+    },
+    infoLabelGroup: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 9,
+    },
+    infoIconBadge: {
+        width: 26,
+        height: 26,
+        borderRadius: 7,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    infoLabel: { fontSize: 13, fontWeight: "500" },
+    infoValue: { fontSize: 13.5, fontWeight: "700", flexShrink: 1, textAlign: "right", marginLeft: 12 },
+
+    emptyText: { textAlign: "center", padding: 20, fontSize: 13 },
+
+    matchItem: { flexDirection: "row", paddingVertical: 18, borderBottomWidth: 1 },
+    matchCardItem: {
+        flexDirection: "row",
+        padding: 14,
+        borderRadius: 14,
+        borderWidth: 1,
+        marginBottom: 10,
+    },
+    matchLeft: { flex: 1, minWidth: 0 },
+    matchUnit: { fontSize: 14, fontWeight: "800" },
+    matchProject: { fontSize: 12, fontWeight: "600", marginTop: 2 },
+    matchDetailScroll: { marginTop: 8, maxHeight: 28 },
+    matchDetailTags: { flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 8 },
+    matchDetailTag: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+    matchDetailTagText: { fontSize: 9.5, fontWeight: "700" },
+
+    inventoryCardItem: {
+        borderRadius: 14,
+        borderWidth: 1,
+        padding: 14,
+        marginBottom: 10,
+    },
+    inventoryCardInner: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "flex-start",
+    },
+    inventoryTitleRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        marginBottom: 6,
+    },
+    inventoryUnitTitle: {
+        fontSize: 15,
+        fontWeight: "800",
+        flex: 1,
+    },
+    inventoryMetaRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        marginTop: 4,
+    },
+    inventoryMetaText: {
+        fontSize: 12.5,
+        fontWeight: "600",
+    },
+    inventoryRightCol: {
+        alignItems: "flex-end",
+        justifyContent: "space-between",
+        minHeight: 64,
+    },
+    inventoryRolePill: {
+        flexDirection: "row",
+        alignItems: "center",
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: 7,
+    },
+    inventoryPriceText: {
+        fontSize: 15.5,
+        fontWeight: "800",
+        marginTop: 10,
+    },
+
+    navyIntelBanner: {
+        backgroundColor: "#0B1E3D",
+        borderRadius: 14,
+        padding: 14,
+        flexDirection: "row",
+        alignItems: "center",
+        marginBottom: 12,
+    },
+    navyIntelCol: {
+        flex: 1,
+    },
+    navyIntelDivider: {
+        width: 1,
+        height: 32,
+        backgroundColor: "rgba(255,255,255,0.14)",
+        marginHorizontal: 14,
+    },
+    navyIntelLabel: {
+        fontSize: 9.5,
+        fontWeight: "700",
+        color: "#94A3B8",
+        letterSpacing: 0.6,
+        marginBottom: 4,
+    },
+    navyIntelValue: {
+        fontSize: 14,
+        fontWeight: "800",
+    },
+    probBadgePill: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 7,
+    },
+    riskBannerCard: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+    },
+
+    docCardRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        padding: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 8,
+        gap: 12,
+    },
+    docIconBox: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    docActionPill: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+
+    scorePill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1 },
+    scorePillText: { fontSize: 10, fontWeight: "900" },
+
+    miniActionBtn: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+    },
+
+    matchRight: { alignItems: "flex-end", justifyContent: "space-between", marginLeft: 10, gap: 8 },
+    matchStickyShareBar: {
+        position: "absolute",
+        bottom: 28,
+        left: 16,
+        right: 88,
+        alignItems: "flex-start",
+        zIndex: 20,
+    },
+    matchStickyShareBtn: {
+        paddingHorizontal: 16,
+        paddingVertical: 12,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: "rgba(96, 165, 250, 0.35)",
+        shadowColor: "#0B1E3D",
+        shadowOpacity: 0.32,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 4 },
+        elevation: 6,
+    },
+    matchPrice: { fontSize: 15, fontWeight: "900" },
+    statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+    statusBadgeText: { fontSize: 10, fontWeight: "800" },
+
+    fab: {
+        position: "absolute",
+        bottom: 28,
+        right: 20,
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        justifyContent: "center",
+        alignItems: "center",
+        elevation: 8,
+        shadowOpacity: 0.35,
+        shadowRadius: 10,
+        shadowOffset: { width: 0, height: 5 },
+    },
+
     modalOverlay: {
         flex: 1,
-        backgroundColor: 'rgba(0,0,0,0.5)',
-        justifyContent: 'flex-end'
+        backgroundColor: "rgba(0,0,0,0.5)",
+        justifyContent: "flex-end",
     },
     modalContent: {
         borderTopLeftRadius: 30,
         borderTopRightRadius: 30,
         padding: 24,
-        paddingBottom: 40
+        paddingBottom: 40,
     },
     modalHeader: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 12
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginBottom: 12,
     },
-    modalTitle: {
-        fontSize: 18,
-        fontWeight: '900'
-    },
-    modalSubTitle: {
-        fontSize: 13,
-        lineHeight: 18,
-        marginBottom: 20
-    },
+    modalTitle: { fontSize: 18, fontWeight: "900" },
+    modalSubTitle: { fontSize: 13, lineHeight: 18, marginBottom: 20 },
     channelOption: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
         padding: 16,
         borderRadius: 16,
         borderWidth: 1.5,
-        marginBottom: 10
+        marginBottom: 10,
     },
-    channelLabel: {
-        fontSize: 14,
-        fontWeight: '700'
+    channelLabel: { fontSize: 14, fontWeight: "700" },
+
+    intelGrid: { flexDirection: "row", gap: 12, marginVertical: 15 },
+    intelBox: {
+        flex: 1,
+        padding: 12,
+        borderRadius: 12,
+        backgroundColor: "rgba(0,0,0,0.02)",
+        borderWidth: 1,
+        borderColor: "rgba(0,0,0,0.05)",
     },
-    launchBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 10,
-        paddingVertical: 16,
-        borderRadius: 18,
-        marginTop: 15,
-        elevation: 4,
-        shadowOpacity: 0.3,
-        shadowRadius: 10,
-        shadowOffset: { width: 0, height: 4 }
-    },
-    launchBtnText: {
-        color: '#fff',
-        fontSize: 16,
-        fontWeight: '900'
-    },
-    // Intelligence Styles
-    intelGrid: { flexDirection: 'row', gap: 12, marginVertical: 15 },
-    intelBox: { flex: 1, padding: 12, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.02)', borderWidth: 1, borderColor: 'rgba(0,0,0,0.05)' },
-    intelLabel: { fontSize: 8, fontWeight: '800', letterSpacing: 0.5, marginBottom: 4 },
-    intelValue: { fontSize: 13, fontWeight: '900' },
+    intelLabel: { fontSize: 8, fontWeight: "800", letterSpacing: 0.5, marginBottom: 4 },
+    intelValue: { fontSize: 13, fontWeight: "900" },
     playbook: { padding: 12, borderRadius: 12, borderWidth: 1, marginTop: 5 },
-    playbookTitle: { fontSize: 10, fontWeight: '900', letterSpacing: 0.5 },
-    playbookText: { fontSize: 13, fontWeight: '700', lineHeight: 18 },
-    probRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
+    playbookTitle: { fontSize: 10, fontWeight: "900", letterSpacing: 0.5 },
+    playbookText: { fontSize: 13, fontWeight: "700", lineHeight: 18 },
+    probRow: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 12 },
     probDot: { width: 8, height: 8, borderRadius: 4 },
-    probLabel: { flex: 1, fontSize: 12, fontWeight: '700' },
-    probVal: { fontSize: 11, fontWeight: '800' },
-    riskIcon: { width: 40, height: 40, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
-    riskStatus: { fontSize: 15, fontWeight: '900' },
-    riskReason: { fontSize: 12, fontWeight: '600' },
-    docItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 1, gap: 12 },
+    probLabel: { flex: 1, fontSize: 12, fontWeight: "700" },
+    probVal: { fontSize: 11, fontWeight: "800" },
+    riskIcon: { width: 40, height: 40, borderRadius: 12, justifyContent: "center", alignItems: "center" },
+    riskStatus: { fontSize: 15, fontWeight: "900" },
+    riskReason: { fontSize: 12, fontWeight: "600" },
+
+    docItem: { flexDirection: "row", alignItems: "center", paddingVertical: 12, borderBottomWidth: 1, gap: 12 },
     docInfo: { flex: 1 },
-    docName: { fontSize: 13, fontWeight: '600' },
+    docName: { fontSize: 13, fontWeight: "600" },
     docMeta: { fontSize: 11, marginTop: 2 },
-    confirmBtn: { padding: 14, borderRadius: 12, alignItems: 'center', marginTop: 15 },
-    confirmBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' }
+    confirmBtn: { padding: 14, borderRadius: 12, alignItems: "center", marginTop: 15 },
+    confirmBtnText: { color: "#fff", fontSize: 14, fontWeight: "700" },
 });

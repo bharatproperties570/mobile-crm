@@ -11,13 +11,14 @@ import { getMyIncentives } from '@/services/rentalField.service';
 export default function RentalIncentivesScreen() {
     const { theme } = useTheme();
     const [loading, setLoading] = useState(true);
+    const [scope, setScope] = useState<'me' | 'team'>('me');
     const [items, setItems] = useState<any[]>([]);
     const [summary, setSummary] = useState<any[]>([]);
 
     const loadIncentives = useCallback(async () => {
         try {
             setLoading(true);
-            const res = await getMyIncentives();
+            const res = await getMyIncentives(scope === 'team' ? { scope: 'team' } : {});
             setItems(Array.isArray(res.items) ? res.items : []);
             setSummary(Array.isArray(res.summary) ? res.summary : []);
         } catch {
@@ -25,7 +26,7 @@ export default function RentalIncentivesScreen() {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [scope]);
 
     useEffect(() => {
         loadIncentives();
@@ -60,6 +61,30 @@ export default function RentalIncentivesScreen() {
                 />
 
                 <ScrollView style={styles.scroll} contentContainerStyle={{ paddingBottom: 40 }}>
+                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                        {(['me', 'team'] as const).map((mode) => {
+                            const active = scope === mode;
+                            return (
+                                <TouchableOpacity
+                                    key={mode}
+                                    onPress={() => setScope(mode)}
+                                    style={{
+                                        flex: 1,
+                                        paddingVertical: 8,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: active ? '#059669' : theme.border,
+                                        backgroundColor: active ? '#05966918' : theme.card,
+                                        alignItems: 'center',
+                                    }}
+                                >
+                                    <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#059669' : theme.textMuted }}>
+                                        {mode === 'me' ? 'My Wallet' : 'Team Rollup'}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
+                    </View>
                     {loading ? (
                         <ActivityIndicator size="large" color="#059669" style={{ marginTop: 40 }} />
                     ) : (

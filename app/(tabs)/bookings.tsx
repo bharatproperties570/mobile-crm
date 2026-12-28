@@ -1,20 +1,44 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity,
-    TextInput, RefreshControl, ActivityIndicator, Animated, ScrollView, Dimensions, Platform, Modal, KeyboardAvoidingView, Alert
+    View, Text, StyleSheet, TouchableOpacity, Pressable,
+    TextInput, RefreshControl, ActivityIndicator, Animated, ScrollView, Platform, Modal, KeyboardAvoidingView, Alert, StatusBar
 } from "react-native";
-import { useRouter } from "expo-router";
+import { FlashList } from "@shopify/flash-list";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
+import { resolveThemeAccents } from "@/utils/themeAccents";
+import { useUsers } from "@/context/UserContext";
+import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
-import { safeApiCall } from "@/services/api.helpers";
-import * as Print from "expo-print";
+import { closeBooking, getBookings } from "@/services/bookings.service";
+import { safeApiCallSingle } from "@/services/api.helpers";
+import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import ListSkeleton from "@/components/common/ListSkeleton";
+import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import { printBookingDocument } from "@/utils/bookingPrint";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
-
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
+import BookingFilterModal from "./bookings/BookingFilterModal";
+import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import {
+    BOOKING_BUILTIN_VIEWS,
+    BOOKING_SORT_OPTIONS,
+    BookingFilters,
+    BookingSortConfig,
+    DEFAULT_BOOKING_FILTERS,
+    DEFAULT_BOOKING_SORT,
+    applyLocalBookingFilters,
+    buildBookingApiParams,
+    countActiveBookingFilters,
+    getActiveBookingChips,
+    removeBookingFilterChip,
+    sanitizeBookingFilters,
+    sortBookingsLocally,
+} from "@/utils/bookingFilterUtils";
 
 const STATUS_COLORS: Record<string, string> = {
-    'Booked': '#3B82F6',
+    'Booked': '#2563EB',
     'Agreement': '#8B5CF6',
     'Registry': '#10B981',
     'Pending': '#F59E0B',
@@ -30,24 +54,23 @@ function formatCurrency(amount: number) {
 // ==========================================
 // SEGMENTED CONTROL COMPONENT
 // ==========================================
-function SegmentedControl({ tabs, activeTab, onTabChange, theme }: any) {
+function SegmentedControl({ tabs, activeTab, onTabChange, cardBg, cardBorder, accentBlue, mutedText }: any) {
     return (
-        <View style={[styles.segmentedContainer, { backgroundColor: theme.card, borderColor: theme.border }]}>
+        <View style={[styles.segmentedContainer, { backgroundColor: cardBg, borderBottomColor: cardBorder }]}>
             {tabs.map((tab: string) => {
                 const isActive = activeTab === tab;
                 return (
                     <TouchableOpacity
                         key={tab}
-                        style={[styles.segmentTab, isActive && { backgroundColor: theme.primary + '1A' }]}
+                        style={[styles.segmentTab, isActive && { borderBottomColor: accentBlue, borderBottomWidth: 2.5 }]}
                         onPress={() => onTabChange(tab)}
                         activeOpacity={0.7}
                     >
                         <Text style={[
                             styles.segmentText,
-                            { color: isActive ? theme.primary : theme.textLight },
-                            isActive && { fontWeight: '700' }
+                            { color: isActive ? accentBlue : mutedText },
+                            isActive && { fontWeight: '800' }
                         ]}>{tab}</Text>
-                        {isActive && <View style={[styles.activeIndicator, { backgroundColor: theme.primary }]} />}
                     </TouchableOpacity>
                 );
             })}
@@ -58,142 +81,155 @@ function SegmentedControl({ tabs, activeTab, onTabChange, theme }: any) {
 // ==========================================
 // KPI CARD COMPONENT
 // ==========================================
-function KpiCard({ title, value, icon, color, theme }: any) {
+function KpiCard({ title, value, icon, color, isDark, cardBg, cardBorder, primaryText, mutedText }: any) {
     return (
-        <View style={[styles.kpiCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <View style={[styles.kpiIconBox, { backgroundColor: color + '15' }]}>
-                <Ionicons name={icon} size={20} color={color} />
+        <View style={[styles.kpiCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+            <View style={[styles.kpiIconBox, { backgroundColor: color + (isDark ? '22' : '15') }]}>
+                <Ionicons name={icon} size={18} color={color} />
             </View>
-            <Text style={[styles.kpiValue, { color: theme.text }]}>{value}</Text>
-            <Text style={[styles.kpiTitle, { color: theme.textLight }]}>{title}</Text>
+            <Text style={[styles.kpiValue, { color: primaryText }]}>{value}</Text>
+            <Text style={[styles.kpiTitle, { color: mutedText }]}>{title}</Text>
         </View>
     );
+}
+
+const BOOKING_HEALTH_META: Record<string, { color: string; icon: any }> = {
+    Critical: { color: '#EF4444', icon: 'alert-circle' },
+    'At Risk': { color: '#F59E0B', icon: 'warning' },
+    Delayed: { color: '#F97316', icon: 'time' },
+    'On Track': { color: '#10B981', icon: 'checkmark-circle' },
+};
+
+function computeBookingHealth(dateStr?: string) {
+    if (!dateStr) return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
+    const today = new Date();
+    const target = new Date(dateStr);
+    if (Number.isNaN(target.getTime())) return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
+    const diffDays = (target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24);
+    if (diffDays < 0) return { label: 'Critical', color: '#EF4444', icon: 'alert-circle' as any };
+    if (diffDays <= 7) return { label: 'At Risk', color: '#F59E0B', icon: 'warning' as any };
+    if (diffDays <= 14) return { label: 'Delayed', color: '#F97316', icon: 'time' as any };
+    return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
 }
 
 // ==========================================
 // BOOKING CARD COMPONENT
 // ==========================================
-function BookingCard({ booking, onPress, onQuickAction, onOpenDocs, theme }: { booking: any; onPress: () => void, onQuickAction: () => void, onOpenDocs: () => void, theme: any }) {
+const BookingCard = memo(({ booking, onPress, onQuickAction, onOpenDocs, isDark, cardBg, cardBorder, subBoxBg, primaryText, mutedText, accentBlue }: { booking: any; onPress: (b: any) => void, onQuickAction: (b: any) => void, onOpenDocs: (b: any) => void, isDark: boolean, cardBg: string, cardBorder: string, subBoxBg: string, primaryText: string, mutedText: string, accentBlue: string }) => {
     const status = booking.status || booking.stage || 'Pending';
-    const color = STATUS_COLORS[status] || theme.primary;
-    
-    // Compute health based on due date proximity
-    const computeHealth = (dateStr?: string) => {
-        if (!dateStr) return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
-        const today = new Date();
-        const target = new Date(dateStr);
-        const diffDays = (target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24);
-        if (diffDays < 0) {
-            return { label: 'Critical', color: '#EF4444', icon: 'alert-circle' as any };
-        } else if (diffDays <= 7) {
-            return { label: 'At Risk', color: '#F59E0B', icon: 'warning' as any };
-        } else if (diffDays <= 14) {
-            return { label: 'Delayed', color: '#F97316', icon: 'time' as any };
-        }
-        return { label: 'On Track', color: '#10B981', icon: 'checkmark-circle' as any };
-    };
-    const { label: health, color: healthColor, icon: healthIcon } = computeHealth(booking.dealDate || booking.bookingDate);
-    
-    const dealValue = booking.financials?.dealValue || booking.totalDealAmount || 0;
-    const paidAmount = booking.financials?.totalPaidAmount || booking.totalPaidAmount || 0;
-    const balanceAmount = booking.financials?.totalBalanceAmount || booking.totalBalanceAmount || (dealValue - paidAmount);
+    const color = STATUS_COLORS[status] || '#2563EB';
+
+    const fallbackHealth = computeBookingHealth(booking.dealDate || booking.bookingDate);
+    const health = booking.health || fallbackHealth.label;
+    const healthColor = BOOKING_HEALTH_META[health]?.color || fallbackHealth.color;
+    const healthIcon = BOOKING_HEALTH_META[health]?.icon || fallbackHealth.icon;
+
+    const dealValue = booking.financials?.dealValue ?? booking.totalDealAmount ?? 0;
+    const paidAmount = booking.financials?.totalPaidAmount ?? booking.totalPaidAmount ?? 0;
+    const balanceAmount = booking.financials?.totalBalanceAmount ?? booking.totalBalanceAmount ?? Math.max(0, dealValue - paidAmount);
     const progress = dealValue > 0 ? (paidAmount / dealValue) * 100 : 0;
-    
-    const project = booking.property?.project || booking.property?.projectName || 'General Project';
-    const unit = booking.property?.unit || booking.property?.unitNo || '';
-    const clientName = booking.customer?.buyer?.name || booking.lead?.name || 'Valued Client';
+
+    const project = booking.resolvedProject || booking.property?.project || booking.property?.projectName || 'General Project';
+    const unit = booking.property?.unit || booking.property?.unitNo || booking.property?.unitNumber || '';
+    const leadFullName = [booking.lead?.name, booking.lead?.surname].filter(Boolean).join(' ').trim();
+    const clientName = booking.customer?.buyer?.name || leadFullName || booking.lead?.fullName || 'Valued Client';
+    const appNoLabel = booking.applicationNo || booking.id || (booking._id ? `#${String(booking._id).slice(-6).toUpperCase()}` : "DRAFT");
 
     return (
         <TouchableOpacity
-            style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}
-            onPress={onPress}
-            activeOpacity={0.8}
+            style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}
+            onPress={() => onPress(booking)}
+            activeOpacity={0.82}
         >
             <View style={styles.cardTop}>
                 <View style={{ flex: 1 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={[styles.appNo, { color: theme.text }]}>{booking.id || booking.applicationNo || "DRAFT"}</Text>
-                        {unit ? <View style={[styles.unitBadge, { backgroundColor: theme.background }]}><Text style={{ color: theme.textLight, fontSize: 10, fontWeight: '700' }}>{unit}</Text></View> : null}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Text style={[styles.appNo, { color: primaryText }]}>{appNoLabel}</Text>
+                        {unit ? (
+                            <View style={[styles.unitBadge, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
+                                <Text style={{ color: mutedText, fontSize: 10, fontWeight: '700' }}>{unit}</Text>
+                            </View>
+                        ) : null}
                     </View>
-                    <Text style={[styles.projectName, { color: theme.textLight }]}>{project}</Text>
+                    <Text style={[styles.projectName, { color: mutedText }]}>{project}</Text>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 6 }}>
-                    <View style={[styles.statusBadge, { backgroundColor: color + "15" }]}>
-                        <Text style={[styles.statusText, { color: color }]}>{status.toUpperCase()}</Text>
+                    <View style={[styles.statusBadge, { backgroundColor: color + (isDark ? '22' : '15'), borderColor: color + '35', borderWidth: 1 }]}>
+                        <Text style={[styles.statusText, { color }]}>{status.toUpperCase()}</Text>
                     </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: healthColor + '15', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: healthColor + (isDark ? '22' : '15'), paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}>
                         <Ionicons name={healthIcon as any} size={10} color={healthColor} />
                         <Text style={{ fontSize: 9, fontWeight: '800', color: healthColor, textTransform: 'uppercase' }}>{health}</Text>
                     </View>
                 </View>
             </View>
 
-            <View style={[styles.divider, { backgroundColor: theme.background }]} />
+            <View style={[styles.divider, { backgroundColor: cardBorder }]} />
 
             <View style={styles.clientRow}>
-                <View style={[styles.avatarBox, { backgroundColor: theme.primary + '15' }]}>
-                    <Text style={[styles.avatarText, { color: theme.primary }]}>{clientName.substring(0, 2).toUpperCase()}</Text>
+                <View style={[styles.avatarBox, { backgroundColor: accentBlue + (isDark ? '28' : '15'), borderColor: accentBlue + '40', borderWidth: 1 }]}>
+                    <Text style={[styles.avatarText, { color: accentBlue }]}>{clientName.substring(0, 2).toUpperCase()}</Text>
                 </View>
                 <View style={{ flex: 1 }}>
-                    <Text style={[styles.clientName, { color: theme.text }]}>{clientName}</Text>
-                    <Text style={[styles.dateText, { color: theme.textLight }]}>Booked on {new Date(booking.dealDate || booking.bookingDate || Date.now()).toLocaleDateString()}</Text>
+                    <Text style={[styles.clientName, { color: primaryText }]} numberOfLines={1}>{clientName}</Text>
+                    <Text style={[styles.dateText, { color: mutedText }]}>Booked on {new Date(booking.dealDate || booking.bookingDate || Date.now()).toLocaleDateString()}</Text>
                 </View>
-                
+
                 <View style={{ flexDirection: 'row', gap: 6 }}>
-                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: theme.border }]} onPress={onOpenDocs}>
-                        <Ionicons name="document-text" size={14} color={theme.text} />
-                        <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>DOCS</Text>
+                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]} onPress={() => onOpenDocs(booking)}>
+                        <Ionicons name="document-text" size={14} color={primaryText} />
+                        <Text style={{ color: primaryText, fontSize: 11, fontWeight: '700' }}>DOCS</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: theme.primary }]} onPress={onQuickAction}>
+                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: accentBlue }]} onPress={() => onQuickAction(booking)}>
                         <Ionicons name="add" size={14} color="#fff" />
                         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>PAY</Text>
                     </TouchableOpacity>
                 </View>
             </View>
 
-            <View style={[styles.financeBox, { backgroundColor: theme.background }]}>
+            <View style={[styles.financeBox, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]}>
                 <View style={styles.financeRow}>
                     <View>
-                        <Text style={[styles.financeLabel, { color: theme.textLight }]}>Deal Value</Text>
-                        <Text style={[styles.financeVal, { color: theme.text }]}>{formatCurrency(dealValue)}</Text>
+                        <Text style={[styles.financeLabel, { color: mutedText }]}>Deal Value</Text>
+                        <Text style={[styles.financeVal, { color: primaryText }]}>{formatCurrency(dealValue)}</Text>
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
-                        <Text style={[styles.financeLabel, { color: theme.textLight }]}>Paid Amount</Text>
-                        <Text style={[styles.financeVal, { color: STATUS_COLORS['Booked'] }]}>{formatCurrency(paidAmount)}</Text>
+                        <Text style={[styles.financeLabel, { color: mutedText }]}>Paid Amount</Text>
+                        <Text style={[styles.financeVal, { color: accentBlue }]}>{formatCurrency(paidAmount)}</Text>
                     </View>
                 </View>
-                
+
                 <View style={styles.progressContainer}>
-                    <View style={[styles.progressTrack, { backgroundColor: theme.border }]}>
+                    <View style={[styles.progressTrack, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0' }]}>
                         <View style={[styles.progressFill, { width: `${Math.min(progress, 100)}%`, backgroundColor: color }]} />
                     </View>
-                    <Text style={[styles.progressText, { color: theme.textLight }]}>{progress.toFixed(0)}%</Text>
+                    <Text style={[styles.progressText, { color: mutedText }]}>{progress.toFixed(0)}%</Text>
                 </View>
-                
+
                 {balanceAmount > 0 && (
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }}>
-                        <Text style={[styles.financeLabel, { color: STATUS_COLORS['Cancelled'] }]}>Balance Due</Text>
-                        <Text style={[styles.financeVal, { color: STATUS_COLORS['Cancelled'], fontSize: 13 }]}>{formatCurrency(balanceAmount)}</Text>
+                        <Text style={[styles.financeLabel, { color: isDark ? '#F87171' : STATUS_COLORS['Cancelled'] }]}>Balance Due</Text>
+                        <Text style={[styles.financeVal, { color: isDark ? '#F87171' : STATUS_COLORS['Cancelled'], fontSize: 13 }]}>{formatCurrency(balanceAmount)}</Text>
                     </View>
                 )}
             </View>
         </TouchableOpacity>
     );
-}
+});
 
 // ==========================================
 // FUNNEL BAR COMPONENT (Analytics)
 // ==========================================
-function FunnelBar({ label, value, max, color, theme }: any) {
+function FunnelBar({ label, value, max, color, isDark, primaryText }: any) {
     const widthPct = max > 0 ? (value / max) * 100 : 0;
     return (
-        <View style={{ marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
-                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '600' }}>{label}</Text>
-                <Text style={{ color: theme.text, fontSize: 13, fontWeight: '800' }}>{value}</Text>
+        <View style={{ marginBottom: 14 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+                <Text style={{ color: primaryText, fontSize: 13, fontWeight: '700' }}>{label}</Text>
+                <Text style={{ color: primaryText, fontSize: 13, fontWeight: '800' }}>{value}</Text>
             </View>
-            <View style={{ height: 12, backgroundColor: theme.border, borderRadius: 6, overflow: 'hidden' }}>
-                <Animated.View style={{ height: '100%', width: `${widthPct}%`, backgroundColor: color, borderRadius: 6 }} />
+            <View style={{ height: 10, backgroundColor: isDark ? 'rgba(255,255,255,0.10)' : '#E2E8F0', borderRadius: 5, overflow: 'hidden' }}>
+                <Animated.View style={{ height: '100%', width: `${widthPct}%`, backgroundColor: color, borderRadius: 5 }} />
             </View>
         </View>
     );
@@ -203,16 +239,35 @@ function FunnelBar({ label, value, max, color, theme }: any) {
 // MAIN SCREEN
 // ==========================================
 export default function BookingsScreen() {
-    const { theme } = useTheme();
     const router = useRouter();
-    
+    const { bookingId: paramBookingId } = useLocalSearchParams<{ bookingId?: string }>();
+    const themeCtx = useTheme() as any;
+    const { theme } = themeCtx;
+    const accents = resolveThemeAccents(themeCtx);
+    const { users, teams } = useUsers();
+    const { projects } = useProjects();
+    const isDark = accents.isDark;
+    const pageBg = isDark ? (theme?.background || '#121212') : '#F8FAFC';
+    const cardBg = isDark ? (theme?.card || '#181818') : '#FFFFFF';
+    const cardBorder = isDark ? 'rgba(255, 255, 255, 0.10)' : '#E2E8F0';
+    const subBoxBg = isDark ? 'rgba(255, 255, 255, 0.04)' : '#F8FAFC';
+    const inputBg = isDark ? (theme?.inputBg || '#282828') : '#F8FAFC';
+    const primaryText = isDark ? (theme?.text || '#FFFFFF') : '#0F172A';
+    const secondaryText = isDark ? (theme?.textSecondary || '#CBD5E1') : (theme?.textSecondary || '#475569');
+    const mutedText = isDark ? (theme?.textMuted || theme?.textLight || '#94A3B8') : (theme?.textLight || theme?.textMuted || '#64748B');
+    const accentBlue = accents.primary;
+
     const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>('Deals');
-    const [bookings, setBookings] = useState<any[]>([]);
     const [stats, setStats] = useState<any>(null);
-    const [search, setSearch] = useState("");
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    
+    const [facets, setFacets] = useState<any>(null);
+    const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+
+    // Filter & Sort State (aligned with Web CRM Post-Sales Filters)
+    const [activeFilters, setActiveFilters] = useState<BookingFilters>({ ...DEFAULT_BOOKING_FILTERS });
+    const [sortConfig, setSortConfig] = useState<BookingSortConfig>({ ...DEFAULT_BOOKING_SORT });
+    const [isFilterModalVisible, setFilterModalVisible] = useState(false);
+    const [isSortModalVisible, setSortModalVisible] = useState(false);
+
     // Ledger State
     const [selectedBookingForLedger, setSelectedBookingForLedger] = useState<any>(null);
     const [ledgerData, setLedgerData] = useState<any>(null);
@@ -234,37 +289,89 @@ export default function BookingsScreen() {
 
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
-    const fetchData = useCallback(async () => {
-        setLoading(true);
-        try {
-            const result = await safeApiCall<any>(() => api.get("/bookings?limit=50"));
-            if (!result.error && result.data) {
-                const resData: any = result.data;
-                setBookings(resData?.data || resData?.records || resData || []);
-            }
+    const {
+        items: bookings,
+        search,
+        setSearch,
+        setFilters: setHookFilters,
+        loading,
+        searching,
+        filtering,
+        revalidating,
+        refreshing,
+        loadingMore,
+        loadMore,
+        refresh: onRefreshBookings,
+        reload: reloadBookings,
+    } = usePaginatedSearch<any, { activeFilters: BookingFilters; sortConfig: BookingSortConfig }>({
+        initialFilters: { activeFilters: { ...DEFAULT_BOOKING_FILTERS }, sortConfig: { ...DEFAULT_BOOKING_SORT } },
+        limit: 20,
+        debounceMs: 200,
+        cacheKey: "@cache_bookings_list_default_v1",
+        isDefaultFilterFn: (f) =>
+            countActiveBookingFilters(f.activeFilters) === 0 &&
+            f.sortConfig.sortBy === DEFAULT_BOOKING_SORT.sortBy &&
+            f.sortConfig.sortOrder === DEFAULT_BOOKING_SORT.sortOrder,
+        fetcher: (params, opts) => getBookings(params, opts),
+        buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => ({
+            ...buildBookingApiParams(f.activeFilters, f.sortConfig, q),
+            page: String(pg),
+            limit: String(lim),
+            view: 'compact',
+            includeStats: pg === 1 ? 'true' : 'false',
+            includeFacets: pg === 1 ? 'true' : 'false',
+        }),
+        onResponse: (resData, meta) => {
+            if (resData?.facets) setFacets(resData.facets);
+            if (typeof resData?.totalCount === 'number') setServerTotalCount(resData.totalCount);
+            else if (meta.page === 1) setServerTotalCount(null);
+            Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
+        },
+        onError: (err) => {
+            console.error("Failed to fetch bookings data:", err);
+        },
+    });
 
-            const statsResult = await safeApiCall<any>(() => api.get("/bookings/dashboard/stats"));
+    const didMountBookingFiltersRef = useRef(false);
+    useEffect(() => {
+        if (!didMountBookingFiltersRef.current) {
+            didMountBookingFiltersRef.current = true;
+            return;
+        }
+        setHookFilters({ activeFilters, sortConfig });
+    }, [activeFilters, sortConfig, setHookFilters]);
+
+    const lastStatsFetchRef = useRef<number>(0);
+
+    const fetchBookingStats = useCallback(async (force = false) => {
+        const now = Date.now();
+        if (!force && lastStatsFetchRef.current > 0 && now - lastStatsFetchRef.current < 60000) {
+            return;
+        }
+        try {
+            const statsResult = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
             if (!statsResult.error && statsResult.data) {
                 const sData: any = statsResult.data;
                 setStats(sData?.data || sData);
+                lastStatsFetchRef.current = Date.now();
             }
-            
-            Animated.timing(fadeAnim, { toValue: 1, duration: 600, useNativeDriver: true }).start();
         } catch (e) {
-            console.error("Failed to fetch bookings data:", e);
-        } finally {
-            setLoading(false);
-            setRefreshing(false);
+            console.error("Failed to fetch booking stats:", e);
         }
-    }, [fadeAnim]);
+    }, []);
 
-    useEffect(() => { fetchData(); }, []);
+    useEffect(() => { fetchBookingStats(); }, [fetchBookingStats]);
+
+    const fetchData = useCallback(() => {
+        reloadBookings(1);
+        fetchBookingStats(true);
+    }, [reloadBookings, fetchBookingStats]);
 
     const fetchLedger = async (bookingId: string) => {
         setLedgerLoading(true);
         setViewState('Ledger');
         try {
-            const res = await safeApiCall<any>(() => api.get(`/bookings/${bookingId}`));
+            const res = await safeApiCallSingle<any>(() => api.get(`/bookings/${bookingId}`));
             if (!res.error && res.data) {
                 const lData: any = res.data;
                 setLedgerData(lData?.data || lData);
@@ -289,15 +396,20 @@ export default function BookingsScreen() {
                 transactions: [{ amount: amountNum, paymentMode }],
                 totalPaidAmount: currentPaid + amountNum
             };
-            
-            const res = await safeApiCall<any>(() => api.put(`/bookings/${selectedBookingForLedger._id}/payment`, payload));
+
+            const idempotencyKey = `pay_${selectedBookingForLedger._id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            const res = await safeApiCallSingle<any>(() =>
+                api.post(`/bookings/${selectedBookingForLedger._id}/payments`, payload, {
+                    headers: { "X-Idempotency-Key": idempotencyKey }
+                })
+            );
             if (!res.error) {
                 setPaymentModalVisible(false);
                 setPaymentAmount('');
                 fetchData();
                 if (viewState === 'Ledger') fetchLedger(selectedBookingForLedger._id);
             } else {
-                alert("Payment Failed");
+                alert(res.backendMessage || res.error || "Payment Failed");
             }
         } catch (e) {
             alert("Error submitting payment");
@@ -309,179 +421,358 @@ export default function BookingsScreen() {
     const handleGenerateDoc = async (type: string) => {
         if (!selectedBookingForLedger) return;
         setDocModalVisible(false);
-        
-        let printWindow: Window | null = null;
-        if (Platform.OS === 'web') {
-            // Open window synchronously before async API call to prevent popup blockers
-            printWindow = window.open('', '_blank', 'width=900,height=800');
-            if (printWindow) {
-                printWindow.document.write('<div style="font-family: sans-serif; padding: 40px; text-align: center;"><h2>Generating Document...</h2><p>Please wait while we fetch the details.</p></div>');
-            } else {
-                Alert.alert("Popup Blocked", "Please allow popups in your browser to view and print documents.");
-                return;
-            }
-        }
-        
-        try {
-            // Fetch generated HTML string directly from backend (bypassing safeApiCall to preserve raw string)
-            const bookingId = selectedBookingForLedger._id || selectedBookingForLedger.id;
-            const res = await api.get(`/bookings/${bookingId}/document?type=${encodeURIComponent(type)}`);
-            
-            if (!res?.data || typeof res.data !== 'string') {
-                if (printWindow) printWindow.close();
-                Alert.alert("Error", "Could not fetch document. Invalid response format.");
-                return;
-            }
-            
-            const htmlStr = res.data;
-            
-            if (Platform.OS === 'web' && printWindow) {
-                printWindow.document.open();
-                printWindow.document.write(htmlStr);
-                printWindow.document.close();
-                // Add a slight delay before printing to allow resources to load
-                setTimeout(() => {
-                    printWindow?.print();
-                }, 500);
-            } else if (Platform.OS !== 'web') {
-                await Print.printAsync({ html: htmlStr });
-            }
-        } catch (err: any) {
-            if (printWindow) printWindow.close();
-            const msg = err?.response?.data?.message || err.message || "Failed to generate document.";
-            Alert.alert("Print Error", msg);
-            console.error("Document Generation Error:", err);
-        }
+        const bookingId = selectedBookingForLedger._id || selectedBookingForLedger.id;
+        await printBookingDocument(String(bookingId || ''), type);
     };
 
-    const filtered = bookings.filter(b => {
-        const query = search.toLowerCase();
-        const idMatch = (b.id || b.applicationNo || "").toLowerCase().includes(query);
-        const nameMatch = (b.customer?.buyer?.name || b.lead?.name || "").toLowerCase().includes(query);
-        const projectMatch = (b.property?.project || b.property?.projectName || "").toLowerCase().includes(query);
-        return idMatch || nameMatch || projectMatch;
-    });
+    const filtered = useMemo(
+        () => sortBookingsLocally(applyLocalBookingFilters(bookings, activeFilters, ''), sortConfig),
+        [bookings, activeFilters, sortConfig]
+    );
+
+    const isCustomSort = sortConfig.sortBy !== DEFAULT_BOOKING_SORT.sortBy || sortConfig.sortOrder !== DEFAULT_BOOKING_SORT.sortOrder;
+
+    const activeFilterCount = useMemo(
+        () => countActiveBookingFilters(activeFilters),
+        [activeFilters]
+    );
+
+    const filterDictionaries = useMemo(() => {
+        const agentMap: Record<string, string> = {};
+        for (const u of users || []) {
+            const id = String(u?._id || u?.id || '');
+            if (id) agentMap[id] = u.fullName || u.name || 'Team Member';
+        }
+        const teamMap: Record<string, string> = {};
+        for (const t of teams || []) {
+            const id = String(t?._id || t?.id || '');
+            if (id) teamMap[id] = t.name || 'Team';
+        }
+        return { agentMap, teamMap };
+    }, [users, teams]);
+
+    const activeChips = useMemo(
+        () => getActiveBookingChips(activeFilters, filterDictionaries),
+        [activeFilters, filterDictionaries]
+    );
+
+    const handleResetAllFilters = useCallback(() => {
+        setActiveFilters({ ...DEFAULT_BOOKING_FILTERS });
+        setSortConfig({ ...DEFAULT_BOOKING_SORT });
+        setSearch('');
+    }, [setSearch]);
 
     const maxFunnel = stats ? Math.max(stats.pendingCount || 0, stats.bookedCount || 0, stats.agreementCount || 0, stats.registryCount || 0) : 1;
 
+    useEffect(() => {
+        if (paramBookingId && /^[a-f0-9]{24}$/i.test(String(paramBookingId))) {
+            fetchLedger(String(paramBookingId));
+        }
+    }, [paramBookingId]);
+
+    const handleBookingPress = useCallback((item: any) => {
+        const targetId = item?._id || item?.id;
+        if (targetId && /^[a-f0-9]{24}$/i.test(String(targetId))) {
+            router.push({ pathname: "/booking-detail", params: { id: String(targetId) } });
+            return;
+        }
+        setSelectedBookingForLedger(item);
+        fetchLedger(targetId);
+    }, [router]);
+
+    const handleBookingQuickAction = useCallback((item: any) => {
+        setSelectedBookingForDrawer(item);
+        setDrawerVisible(true);
+    }, []);
+
+    const handleBookingOpenDocs = useCallback((item: any) => {
+        setSelectedBookingForLedger(item);
+        setDocModalVisible(true);
+    }, []);
+
     return (
-        <View style={[styles.container, { backgroundColor: theme.background }]}>
-            {/* Header Area */}
-            <View style={[styles.header, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={[styles.title, { color: theme.text }]}>Command Centre</Text>
-                    <TouchableOpacity style={[styles.filterBtn, { backgroundColor: theme.background }]}>
-                        <Ionicons name="options-outline" size={20} color={theme.text} />
-                    </TouchableOpacity>
-                </View>
-                
-                <View style={{ marginTop: 16 }}>
-                    <SegmentedControl 
-                        tabs={['Deals', 'Ledger', 'Analytics']} 
-                        activeTab={viewState} 
-                        onTabChange={setViewState} 
-                        theme={theme}
-                    />
-                </View>
+        <View style={[styles.container, { backgroundColor: pageBg }]}>
+            <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
+
+            {/* Deep Navy Hero Header matching Lead Details UI */}
+            <View style={[styles.heroWrapper, { backgroundColor: accents.heroBg }]}>
+                <SafeAreaView style={[styles.navyHero, { backgroundColor: accents.heroBg }]} edges={['top', 'left', 'right']}>
+                    <View style={[styles.heroGlow, { backgroundColor: accents.heroGlow }]} pointerEvents="none" />
+
+                    <View style={styles.headerTopRow}>
+                        <View style={{ flex: 1 }}>
+                            <View style={styles.headerTitleLine}>
+                                <Text style={styles.title}>Command Centre</Text>
+                                <View style={styles.whiteCountBadge}>
+                                    <Text style={[styles.whiteCountBadgeText, { color: accents.heroBg }]}>{serverTotalCount ?? filtered.length}</Text>
+                                </View>
+                            </View>
+                            <Text style={styles.subtitle}>Bookings, Collections & Ledger</Text>
+                        </View>
+                    </View>
+
+                    {viewState === 'Deals' && (
+                        <View style={styles.heroSearchBar}>
+                            <Ionicons name="search" size={16} color="#94A3B8" />
+                            <TextInput
+                                style={styles.searchInput}
+                                placeholder="Search IDs, Names, or Projects..."
+                                placeholderTextColor="#94A3B8"
+                                value={search}
+                                onChangeText={setSearch}
+                            />
+                            {(searching || filtering || revalidating || (loading && bookings.length > 0)) && (
+                                <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
+                            )}
+                            {search.length > 0 && (
+                                <TouchableOpacity onPress={() => setSearch("")} accessibilityLabel="Clear search">
+                                    <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                                </TouchableOpacity>
+                            )}
+                            <HeroSearchActionControls
+                                onPressSort={() => setSortModalVisible(true)}
+                                onPressFilter={() => setFilterModalVisible(true)}
+                                sortActive={isCustomSort}
+                                filterCount={activeFilterCount}
+                                accentColor={accents.primary}
+                                badgeTextColor={accents.heroBg}
+                                sortAccessibilityLabel="Sort bookings"
+                                filterAccessibilityLabel="Open booking filters"
+                            />
+                        </View>
+                    )}
+                </SafeAreaView>
             </View>
 
-            {/* KPI Scroll View */}
-            {viewState === 'Deals' && stats && (
-                <View style={{ backgroundColor: theme.card, borderBottomWidth: 1, borderBottomColor: theme.border }}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
-                        <KpiCard title="Total Value" value={formatCurrency(stats.totalDealValue || 0)} icon="briefcase" color="#3B82F6" theme={theme} />
-                        <KpiCard title="Collected" value={formatCurrency(stats.totalPaidValue || 0)} icon="cash" color="#10B981" theme={theme} />
-                        <KpiCard title="Pending" value={formatCurrency(stats.totalBalanceValue || 0)} icon="alert-circle" color="#F59E0B" theme={theme} />
-                        <KpiCard title="Total Deals" value={(stats.totalCount || 0).toString()} icon="document-text" color="#8B5CF6" theme={theme} />
+            {/* Underlined Tab Strip matching Lead Details UI */}
+            <SegmentedControl
+                tabs={['Deals', 'Ledger', 'Analytics']}
+                activeTab={viewState}
+                onTabChange={setViewState}
+                cardBg={cardBg}
+                cardBorder={cardBorder}
+                accentBlue={accentBlue}
+                mutedText={mutedText}
+            />
+
+            {/* Quick Saved Views & Active Filter Chips Strip (Web CRM parity) */}
+            {viewState === 'Deals' && (
+                <View style={[styles.quickFilterStrip, { backgroundColor: pageBg, borderBottomColor: cardBorder }]}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickFilterScroll}>
+                        {BOOKING_BUILTIN_VIEWS.map((viewObj) => {
+                            const isSelected =
+                                (viewObj.id === 'all_bookings' && !activeFilters.view && activeFilterCount === 0) ||
+                                activeFilters.view === viewObj.id;
+                            return (
+                                <TouchableOpacity
+                                    key={viewObj.id}
+                                    onPress={() => {
+                                        if (viewObj.id === 'all_bookings') {
+                                            setActiveFilters({ ...DEFAULT_BOOKING_FILTERS });
+                                        } else {
+                                            setActiveFilters(sanitizeBookingFilters({ ...viewObj.filters, view: viewObj.id }));
+                                        }
+                                    }}
+                                    style={[
+                                        styles.quickViewPill,
+                                        {
+                                            backgroundColor: isSelected ? accents.primary : cardBg,
+                                            borderColor: isSelected ? accents.primary : cardBorder,
+                                        },
+                                    ]}
+                                >
+                                    <Text style={[styles.quickViewPillText, { color: isSelected ? '#FFFFFF' : primaryText }]}>
+                                        {viewObj.name}
+                                    </Text>
+                                </TouchableOpacity>
+                            );
+                        })}
                     </ScrollView>
+
+                    {(activeChips.length > 0 || isCustomSort) && (
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.activeChipsScroll}>
+                            {isCustomSort && (
+                                <TouchableOpacity
+                                    onPress={() => setSortConfig({ ...DEFAULT_BOOKING_SORT })}
+                                    style={[
+                                        styles.activeChip,
+                                        {
+                                            backgroundColor: isDark ? 'rgba(139, 92, 246, 0.22)' : '#F5F3FF',
+                                            borderColor: isDark ? 'rgba(167, 139, 250, 0.40)' : '#DDD6FE',
+                                        },
+                                    ]}
+                                >
+                                    <Ionicons name="swap-vertical" size={11} color={isDark ? '#C4B5FD' : '#7C3AED'} />
+                                    <Text style={[styles.activeChipText, { color: isDark ? '#C4B5FD' : '#7C3AED' }]}>
+                                        Sort: {sortConfig.label}
+                                    </Text>
+                                    <Ionicons name="close" size={12} color={isDark ? '#C4B5FD' : '#7C3AED'} />
+                                </TouchableOpacity>
+                            )}
+                            {activeChips.map((chip) => (
+                                <TouchableOpacity
+                                    key={chip.id}
+                                    onPress={() => setActiveFilters((prev) => removeBookingFilterChip(prev, chip.key, chip.value))}
+                                    style={[
+                                        styles.activeChip,
+                                        {
+                                            backgroundColor: accents.primaryTint,
+                                            borderColor: accents.borderFocus,
+                                        },
+                                    ]}
+                                >
+                                    <Text style={[styles.activeChipText, { color: accentBlue }]}>{chip.label}</Text>
+                                    <Ionicons name="close" size={12} color={accentBlue} />
+                                </TouchableOpacity>
+                            ))}
+                            <TouchableOpacity onPress={handleResetAllFilters} style={styles.clearAllChip}>
+                                <Text style={styles.clearAllChipText}>Clear All</Text>
+                            </TouchableOpacity>
+                        </ScrollView>
+                    )}
                 </View>
             )}
 
+            {/* KPI Scroll View */}
+            {viewState === 'Deals' && stats && (() => {
+                const pipelineVal = Number(stats.totalPipelineValue ?? stats.totalDealValue ?? 0);
+                const paidVal = Number(stats.totalPaidValue ?? 0);
+                const balanceVal = Number(stats.totalBalanceValue ?? Math.max(0, pipelineVal - paidVal));
+                const totalDealsCount = Number(stats.totalBookings ?? stats.totalCount ?? 0);
+                return (
+                <View style={{ backgroundColor: pageBg, borderBottomWidth: 1, borderBottomColor: cardBorder }}>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.kpiScroll}>
+                        <KpiCard title="Total Value" value={formatCurrency(pipelineVal)} icon="briefcase" color={accentBlue} isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Collected" value={formatCurrency(paidVal)} icon="cash" color="#10B981" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Pending" value={formatCurrency(balanceVal)} icon="alert-circle" color="#F59E0B" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                        <KpiCard title="Total Deals" value={totalDealsCount.toString()} icon="document-text" color="#8B5CF6" isDark={isDark} cardBg={cardBg} cardBorder={cardBorder} primaryText={primaryText} mutedText={mutedText} />
+                    </ScrollView>
+                </View>
+                );
+            })()}
+
             {/* Main Content Area */}
-            {loading ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+            {(loading || filtering) && bookings.length === 0 ? (
+                <ListSkeleton count={5} variant="card" />
             ) : viewState === 'Deals' ? (
-                <>
-                    <View style={[styles.searchBar, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                        <Ionicons name="search" size={18} color={theme.textLight} />
-                        <TextInput
-                            style={[styles.searchInput, { color: theme.text }]}
-                            placeholder="Search IDs, Names, or Projects..."
-                            placeholderTextColor={theme.textLight}
-                            value={search}
-                            onChangeText={setSearch}
-                        />
-                    </View>
-                    <Animated.FlatList
+                <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
+                    <FlashList
                         data={filtered}
-                        keyExtractor={(item, index) => item._id || item.id || index.toString()}
-                        style={{ opacity: fadeAnim }}
+                        keyExtractor={(item: any, index: number) => item._id || item.id || index.toString()}
                         renderItem={({ item }) => (
                             <BookingCard
                                 booking={item}
-                                theme={theme}
-                                onPress={() => { setSelectedBookingForLedger(item); fetchLedger(item._id || item.id); }}
-                                onQuickAction={() => { setSelectedBookingForDrawer(item); setDrawerVisible(true); }}
-                                onOpenDocs={() => { setSelectedBookingForLedger(item); setDocModalVisible(true); }}
+                                isDark={isDark}
+                                cardBg={cardBg}
+                                cardBorder={cardBorder}
+                                subBoxBg={subBoxBg}
+                                primaryText={primaryText}
+                                mutedText={mutedText}
+                                accentBlue={accentBlue}
+                                onPress={handleBookingPress}
+                                onQuickAction={handleBookingQuickAction}
+                                onOpenDocs={handleBookingOpenDocs}
                             />
                         )}
                         contentContainerStyle={styles.list}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchData(); }} tintColor={theme.primary} />}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.5}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accentBlue} style={{ marginVertical: 18 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefreshBookings(); fetchBookingStats(true); }} tintColor={accentBlue} />}
                         ListEmptyComponent={
-                            <View style={styles.empty}>
-                                <Ionicons name="document-text-outline" size={60} color={theme.border} />
-                                <Text style={[styles.emptyText, { color: theme.textLight }]}>No bookings found</Text>
+                            <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                <Ionicons name="document-text-outline" size={48} color={accentBlue} />
+                                <Text style={[styles.emptyText, { color: mutedText }]}>No bookings found</Text>
                             </View>
                         }
                     />
-                </>
+                </Animated.View>
             ) : viewState === 'Analytics' ? (
-                <ScrollView contentContainerStyle={{ padding: 20 }}>
-                    <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                        <Text style={{ fontSize: 18, fontWeight: '800', color: theme.text, marginBottom: 20 }}>Conversion Pipeline</Text>
-                        <FunnelBar label="Pending" value={stats?.pendingCount || 0} max={maxFunnel} color="#64748B" theme={theme} />
-                        <FunnelBar label="Booked" value={stats?.bookedCount || 0} max={maxFunnel} color="#3B82F6" theme={theme} />
-                        <FunnelBar label="Agreement" value={stats?.agreementCount || 0} max={maxFunnel} color="#8B5CF6" theme={theme} />
-                        <FunnelBar label="Registry" value={stats?.registryCount || 0} max={maxFunnel} color="#10B981" theme={theme} />
+                <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 100 }}>
+                    <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                        <Text style={{ fontSize: 17, fontWeight: '800', color: primaryText, marginBottom: 18 }}>Conversion Pipeline</Text>
+                        <FunnelBar label="Pending" value={stats?.pendingCount || 0} max={maxFunnel} color="#64748B" isDark={isDark} primaryText={primaryText} />
+                        <FunnelBar label="Booked" value={stats?.bookedCount || 0} max={maxFunnel} color={accentBlue} isDark={isDark} primaryText={primaryText} />
+                        <FunnelBar label="Agreement" value={stats?.agreementCount || 0} max={maxFunnel} color="#8B5CF6" isDark={isDark} primaryText={primaryText} />
+                        <FunnelBar label="Registry" value={stats?.registryCount || 0} max={maxFunnel} color="#10B981" isDark={isDark} primaryText={primaryText} />
                     </View>
-                    
-                    <View style={{ flexDirection: 'row', gap: 12, marginTop: 10 }}>
-                        <View style={[styles.card, { flex: 1, backgroundColor: theme.card, borderColor: theme.border }]}>
-                            <Text style={{ fontSize: 24, fontWeight: '800', color: theme.text }}>{stats?.totalCount || 0}</Text>
-                            <Text style={{ fontSize: 12, color: theme.textLight, marginTop: 4 }}>Total Active Deals</Text>
+
+                    <View style={{ flexDirection: 'row', gap: 12 }}>
+                        <View style={[styles.card, { flex: 1, backgroundColor: cardBg, borderColor: cardBorder }]}>
+                            <Text style={{ fontSize: 24, fontWeight: '800', color: primaryText }}>{stats?.totalBookings ?? stats?.totalCount ?? 0}</Text>
+                            <Text style={{ fontSize: 12, color: mutedText, marginTop: 4, fontWeight: '600' }}>Total Active Deals</Text>
                         </View>
-                        <View style={[styles.card, { flex: 1, backgroundColor: theme.card, borderColor: theme.border }]}>
+                        <View style={[styles.card, { flex: 1, backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <Text style={{ fontSize: 24, fontWeight: '800', color: '#10B981' }}>
-                                {stats?.totalCount ? Math.round(((stats?.registryCount || 0) / stats.totalCount) * 100) : 0}%
+                                {(stats?.totalBookings ?? stats?.totalCount)
+                                    ? Math.round(((stats?.registryCount || 0) / (stats.totalBookings ?? stats.totalCount)) * 100)
+                                    : 0}%
                             </Text>
-                            <Text style={{ fontSize: 12, color: theme.textLight, marginTop: 4 }}>Registry Rate</Text>
+                            <Text style={{ fontSize: 12, color: mutedText, marginTop: 4, fontWeight: '600' }}>Registry Rate</Text>
                         </View>
                     </View>
                 </ScrollView>
             ) : viewState === 'Ledger' ? (
                 <View style={{ flex: 1 }}>
                     {!selectedBookingForLedger ? (
-                        <View style={styles.center}>
-                            <Ionicons name="list-circle-outline" size={50} color={theme.border} />
-                            <Text style={[styles.emptyText, { color: theme.textLight, marginTop: 15 }]}>Select a Deal to view Ledger</Text>
-                            <TouchableOpacity style={{ marginTop: 20, padding: 12, backgroundColor: theme.primary + '20', borderRadius: 10 }} onPress={() => setViewState('Deals')}>
-                                <Text style={{ color: theme.primary, fontWeight: '700' }}>Browse Deals</Text>
-                            </TouchableOpacity>
+                        <View style={[styles.center, { padding: 20 }]}>
+                            <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder, marginTop: 0, width: '100%' }]}>
+                                <Ionicons name="list-circle-outline" size={50} color={accentBlue} />
+                                <Text style={[styles.emptyText, { color: primaryText, marginTop: 12 }]}>Select a Deal to view Ledger</Text>
+                                <TouchableOpacity
+                                    style={{ marginTop: 18, paddingHorizontal: 18, paddingVertical: 11, backgroundColor: accents.primary, borderRadius: 12 }}
+                                    onPress={() => setViewState('Deals')}
+                                >
+                                    <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>Browse Deals</Text>
+                                </TouchableOpacity>
+                            </View>
                         </View>
                     ) : ledgerLoading ? (
-                        <View style={styles.center}><ActivityIndicator size="large" color={theme.primary} /></View>
+                        <View style={styles.center}><ActivityIndicator size="large" color={accentBlue} /></View>
                     ) : (
-                        <ScrollView contentContainerStyle={{ padding: 20 }}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                                <Text style={{ fontSize: 20, fontWeight: '800', color: theme.text }}>
+                        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 100 }}>
+                            <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+                                <Text style={{ fontSize: 18, fontWeight: '800', color: primaryText }}>
                                     {selectedBookingForLedger.id || selectedBookingForLedger.applicationNo || "Ledger"}
                                 </Text>
                                 <View style={{ flexDirection: 'row', gap: 8 }}>
-                                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: theme.border }]} onPress={() => setDocModalVisible(true)}>
-                                        <Ionicons name="document-text" size={16} color={theme.text} />
-                                        <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>DOCS</Text>
+                                    {selectedBookingForLedger.status !== 'Registry' &&
+                                     selectedBookingForLedger.status !== 'Cancelled' &&
+                                     selectedBookingForLedger.status !== 'Closed' &&
+                                     !selectedBookingForLedger.closingDetails?.isClosed && (
+                                        <TouchableOpacity
+                                            style={[styles.quickActionBtn, { backgroundColor: '#10B981' }]}
+                                            onPress={() => {
+                                                Alert.alert(
+                                                    "Close Booking",
+                                                    "Mark this booking as Closed after final settlement & handover?",
+                                                    [
+                                                        { text: "Cancel", style: "cancel" },
+                                                        {
+                                                            text: "Close Booking",
+                                                            onPress: async () => {
+                                                                try {
+                                                                    await closeBooking(String(selectedBookingForLedger._id), { closingDate: new Date().toISOString().split('T')[0] });
+                                                                    Alert.alert("Closed", "Booking closed successfully.");
+                                                                    fetchData();
+                                                                } catch (err: any) {
+                                                                    Alert.alert("Close Failed", err?.response?.data?.message || "Could not close booking.");
+                                                                }
+                                                            }
+                                                        }
+                                                    ]
+                                                );
+                                            }}
+                                        >
+                                            <Ionicons name="checkmark-done" size={16} color="#fff" />
+                                            <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>CLOSE</Text>
+                                        </TouchableOpacity>
+                                    )}
+                                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: subBoxBg, borderColor: cardBorder, borderWidth: 1 }]} onPress={() => setDocModalVisible(true)}>
+                                        <Ionicons name="document-text" size={16} color={primaryText} />
+                                        <Text style={{ color: primaryText, fontSize: 11, fontWeight: '700' }}>DOCS</Text>
                                     </TouchableOpacity>
-                                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: theme.primary }]} onPress={() => setPaymentModalVisible(true)}>
+                                    <TouchableOpacity style={[styles.quickActionBtn, { backgroundColor: accents.primary }]} onPress={() => setPaymentModalVisible(true)}>
                                         <Ionicons name="add" size={16} color="#fff" />
                                         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>ADD</Text>
                                     </TouchableOpacity>
@@ -489,36 +780,77 @@ export default function BookingsScreen() {
                             </View>
 
                             {/* Ledger Timeline */}
-                            {(ledgerData?.paymentSchedule || []).length === 0 && (ledgerData?.transactions || []).length === 0 ? (
-                                <Text style={{ color: theme.textLight, textAlign: 'center', marginTop: 40 }}>No payment history available.</Text>
-                            ) : (
-                                <View style={{ paddingLeft: 10 }}>
-                                    {[...(ledgerData?.transactions || []), ...(ledgerData?.paymentSchedule || [])].map((item: any, idx: number) => {
-                                        const isTransaction = !!item.paymentMode;
-                                        const amount = item.amount || item.installmentAmount || 0;
-                                        const date = item.paidDate || item.dueDate;
-                                        const title = item.paymentPurpose || item.label || 'Payment';
-                                        
-                                        return (
-                                            <View key={idx} style={{ flexDirection: 'row', marginBottom: 20 }}>
-                                                <View style={{ alignItems: 'center', marginRight: 15 }}>
-                                                    <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: isTransaction ? '#10B981' : theme.border, zIndex: 2 }} />
-                                                    <View style={{ width: 2, flex: 1, backgroundColor: theme.border, marginTop: -4 }} />
-                                                </View>
-                                                <View style={{ flex: 1, paddingBottom: 10 }}>
-                                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                                                        <Text style={{ fontSize: 15, fontWeight: '700', color: theme.text }}>{title}</Text>
-                                                        <Text style={{ fontSize: 15, fontWeight: '800', color: isTransaction ? '#10B981' : theme.text }}>{formatCurrency(amount)}</Text>
+                            {(() => {
+                                const scheduleRows = Array.isArray(ledgerData?.paymentSchedule) ? ledgerData.paymentSchedule : [];
+                                const legacyTx = Array.isArray(ledgerData?.transactions) ? ledgerData.transactions : [];
+                                const ledgerEntries = scheduleRows.length > 0
+                                    ? scheduleRows.flatMap((sch: any, sIdx: number) => {
+                                        const nestedTx = Array.isArray(sch.transactions) && sch.transactions.length > 0
+                                            ? sch.transactions.map((t: any, tIdx: number) => ({
+                                                key: t._id || `${sch._id || sIdx}_tx_${tIdx}`,
+                                                isPaid: true,
+                                                title: sch.paymentPurpose || sch.label || sch.title || `Installment #${sIdx + 1}`,
+                                                amount: Number(t.amount || 0),
+                                                date: t.paidDate || t.date || sch.paidDate || sch.dueDate,
+                                                mode: t.paymentMode || sch.paymentMode || 'Paid',
+                                                status: sch.status || 'Paid',
+                                            }))
+                                            : [{
+                                                key: sch._id || `sch_${sIdx}`,
+                                                isPaid: Number(sch.paidAmount || 0) > 0 || String(sch.status || '').toLowerCase() === 'paid',
+                                                title: sch.paymentPurpose || sch.label || sch.title || `Installment #${sIdx + 1}`,
+                                                amount: Number(sch.paidAmount || 0) > 0 ? Number(sch.paidAmount) : Number(sch.dueAmount ?? sch.installmentAmount ?? sch.amount ?? 0),
+                                                dueAmount: Number(sch.dueAmount ?? sch.installmentAmount ?? sch.amount ?? 0),
+                                                date: sch.paidDate || sch.dueDate,
+                                                mode: sch.paymentMode,
+                                                status: sch.status || 'Pending',
+                                            }];
+                                        return nestedTx;
+                                    })
+                                    : legacyTx.map((t: any, idx: number) => ({
+                                        key: t._id || `tx_${idx}`,
+                                        isPaid: true,
+                                        title: t.paymentPurpose || t.label || 'Payment',
+                                        amount: Number(t.amount || 0),
+                                        date: t.paidDate || t.date,
+                                        mode: t.paymentMode || 'Paid',
+                                        status: t.status || 'Paid',
+                                    }));
+
+                                if (ledgerEntries.length === 0) {
+                                    return (
+                                        <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder, marginTop: 10 }]}>
+                                            <Text style={{ color: mutedText, fontWeight: '600' }}>No payment history available.</Text>
+                                        </View>
+                                    );
+                                }
+
+                                return (
+                                    <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                        {ledgerEntries.map((entry: any) => {
+                                            const parsedDate = entry.date ? new Date(entry.date) : null;
+                                            const dateStr = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toLocaleDateString() : 'N/A';
+                                            return (
+                                                <View key={entry.key} style={{ flexDirection: 'row', marginBottom: 18 }}>
+                                                    <View style={{ alignItems: 'center', marginRight: 14 }}>
+                                                        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: entry.isPaid ? '#10B981' : accentBlue, zIndex: 2, marginTop: 4 }} />
+                                                        <View style={{ width: 2, flex: 1, backgroundColor: cardBorder, marginTop: 2 }} />
                                                     </View>
-                                                    <Text style={{ fontSize: 12, color: theme.textLight, marginTop: 4 }}>
-                                                        {isTransaction ? `Paid via ${item.paymentMode}` : 'Scheduled Installment'} • {date ? new Date(date).toLocaleDateString() : 'N/A'}
-                                                    </Text>
+                                                    <View style={{ flex: 1, paddingBottom: 6 }}>
+                                                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}>
+                                                            <Text style={{ fontSize: 15, fontWeight: '700', color: primaryText, flex: 1 }}>{entry.title}</Text>
+                                                            <Text style={{ fontSize: 15, fontWeight: '800', color: entry.isPaid ? '#10B981' : primaryText }}>{formatCurrency(entry.amount)}</Text>
+                                                        </View>
+                                                        <Text style={{ fontSize: 12, color: mutedText, marginTop: 4 }}>
+                                                            {entry.isPaid ? `Paid via ${entry.mode || 'Payment'}` : `Scheduled (${entry.status})`} • {dateStr}
+                                                        </Text>
+                                                    </View>
                                                 </View>
-                                            </View>
-                                        );
-                                    })}
-                                </View>
-                            )}
+                                            );
+                                        })}
+                                    </View>
+                                );
+                            })()}
                         </ScrollView>
                     )}
                 </View>
@@ -526,176 +858,336 @@ export default function BookingsScreen() {
 
             {/* DOCUMENTS MODAL */}
             <Modal visible={isDocModalVisible} transparent animationType="slide">
-                <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' }}>
-                    <View style={{ backgroundColor: theme.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: Platform.OS === 'ios' ? 40 : 24 }}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                            <Text style={{ fontSize: 20, fontWeight: '800', color: theme.text }}>Generate Documents</Text>
-                            <TouchableOpacity onPress={() => setDocModalVisible(false)}>
-                                <Ionicons name="close-circle" size={28} color={theme.textLight} />
+                <View style={actionSheetStyles.modalOverlay}>
+                    <View style={[actionSheetStyles.sheetContainer, { backgroundColor: cardBg, borderColor: cardBorder, borderTopWidth: isDark ? 1 : 0 }]}>
+                        <ActionSheetHeader
+                            title="Generate Documents"
+                            subtitle={selectedBookingForLedger?.id || selectedBookingForLedger?.applicationNo || "Booking Documents"}
+                            accentColor={accents.primary}
+                            icon="document-text"
+                            onClose={() => setDocModalVisible(false)}
+                            accessibilityLabel="Close documents modal"
+                        />
+
+                        <View style={{ padding: 18 }}>
+                            <TouchableOpacity style={[styles.docBtn, { backgroundColor: subBoxBg, borderColor: cardBorder }]} onPress={() => handleGenerateDoc('Short Agreement')}>
+                                <View style={[styles.docIcon, { backgroundColor: isDark ? 'rgba(99, 102, 241, 0.2)' : '#6366f115' }]}><Ionicons name="document-text" size={20} color="#6366f1" /></View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ color: primaryText, fontSize: 15, fontWeight: '700' }}>Token (Short Agreement)</Text>
+                                    <Text style={{ color: mutedText, fontSize: 12 }}>Print preliminary token agreement</Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={18} color={mutedText} />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity style={[styles.docBtn, { backgroundColor: subBoxBg, borderColor: cardBorder }]} onPress={() => handleGenerateDoc('Sale Agreement')}>
+                                <View style={[styles.docIcon, { backgroundColor: isDark ? 'rgba(37, 99, 235, 0.2)' : '#3b82f615' }]}><Ionicons name="contract" size={20} color="#3b82f6" /></View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ color: primaryText, fontSize: 15, fontWeight: '700' }}>Detailed Sale Agreement</Text>
+                                    <Text style={{ color: mutedText, fontSize: 12 }}>Print the full legal contract</Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={18} color={mutedText} />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity style={[styles.docBtn, { backgroundColor: subBoxBg, borderColor: cardBorder }]} onPress={() => handleGenerateDoc('Token Receipt')}>
+                                <View style={[styles.docIcon, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#10b98115' }]}><Ionicons name="receipt" size={20} color="#10b981" /></View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ color: primaryText, fontSize: 15, fontWeight: '700' }}>Token Receipt</Text>
+                                    <Text style={{ color: mutedText, fontSize: 12 }}>Acknowledge received payments</Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={18} color={mutedText} />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity style={[styles.docBtn, { backgroundColor: subBoxBg, borderColor: cardBorder }]} onPress={() => handleGenerateDoc('Demand Letter')}>
+                                <View style={[styles.docIcon, { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.2)' : '#f59e0b15' }]}><Ionicons name="mail" size={20} color="#f59e0b" /></View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ color: primaryText, fontSize: 15, fontWeight: '700' }}>Demand Letter</Text>
+                                    <Text style={{ color: mutedText, fontSize: 12 }}>Generate payment demand notice</Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={18} color={mutedText} />
+                            </TouchableOpacity>
+
+                            <TouchableOpacity style={[styles.docBtn, { backgroundColor: subBoxBg, borderColor: cardBorder, marginBottom: 4 }]} onPress={() => handleGenerateDoc('Brokerage Invoice')}>
+                                <View style={[styles.docIcon, { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.2)' : '#8b5cf615' }]}><Ionicons name="wallet" size={20} color="#8b5cf6" /></View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ color: primaryText, fontSize: 15, fontWeight: '700' }}>Brokerage Invoice</Text>
+                                    <Text style={{ color: mutedText, fontSize: 12 }}>Generate bill for facilitation</Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={18} color={mutedText} />
                             </TouchableOpacity>
                         </View>
-                        
-                        <TouchableOpacity style={[styles.docBtn, { borderColor: theme.border }]} onPress={() => handleGenerateDoc('Short Agreement')}>
-                            <View style={[styles.docIcon, { backgroundColor: '#6366f115' }]}><Ionicons name="document-text" size={20} color="#6366f1" /></View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={{ color: theme.text, fontSize: 15, fontWeight: '700' }}>Token (Short Agreement)</Text>
-                                <Text style={{ color: theme.textLight, fontSize: 12 }}>Print preliminary token agreement</Text>
-                            </View>
-                            <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
-                        </TouchableOpacity>
-
-                        <TouchableOpacity style={[styles.docBtn, { borderColor: theme.border }]} onPress={() => handleGenerateDoc('Sale Agreement')}>
-                            <View style={[styles.docIcon, { backgroundColor: '#3b82f615' }]}><Ionicons name="contract" size={20} color="#3b82f6" /></View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={{ color: theme.text, fontSize: 15, fontWeight: '700' }}>Detailed Sale Agreement</Text>
-                                <Text style={{ color: theme.textLight, fontSize: 12 }}>Print the full legal contract</Text>
-                            </View>
-                            <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
-                        </TouchableOpacity>
-
-                        <TouchableOpacity style={[styles.docBtn, { borderColor: theme.border }]} onPress={() => handleGenerateDoc('Token Receipt')}>
-                            <View style={[styles.docIcon, { backgroundColor: '#10b98115' }]}><Ionicons name="receipt" size={20} color="#10b981" /></View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={{ color: theme.text, fontSize: 15, fontWeight: '700' }}>Token Receipt</Text>
-                                <Text style={{ color: theme.textLight, fontSize: 12 }}>Acknowledge received payments</Text>
-                            </View>
-                            <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
-                        </TouchableOpacity>
-
-                        <TouchableOpacity style={[styles.docBtn, { borderColor: theme.border }]} onPress={() => handleGenerateDoc('Demand Letter')}>
-                            <View style={[styles.docIcon, { backgroundColor: '#f59e0b15' }]}><Ionicons name="mail" size={20} color="#f59e0b" /></View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={{ color: theme.text, fontSize: 15, fontWeight: '700' }}>Demand Letter</Text>
-                                <Text style={{ color: theme.textLight, fontSize: 12 }}>Generate payment demand notice</Text>
-                            </View>
-                            <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
-                        </TouchableOpacity>
-
-                        <TouchableOpacity style={[styles.docBtn, { borderColor: theme.border }]} onPress={() => handleGenerateDoc('Brokerage Invoice')}>
-                            <View style={[styles.docIcon, { backgroundColor: '#8b5cf615' }]}><Ionicons name="wallet" size={20} color="#8b5cf6" /></View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={{ color: theme.text, fontSize: 15, fontWeight: '700' }}>Brokerage Invoice</Text>
-                                <Text style={{ color: theme.textLight, fontSize: 12 }}>Generate bill for facilitation</Text>
-                            </View>
-                            <Ionicons name="chevron-forward" size={20} color={theme.textLight} />
-                        </TouchableOpacity>
                     </View>
                 </View>
             </Modal>
 
             {/* ACTION PANEL MODAL */}
             <Modal visible={isPaymentModalVisible} transparent animationType="slide">
-                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.5)' }}>
-                    <View style={{ backgroundColor: theme.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: Platform.OS === 'ios' ? 40 : 24 }}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                            <Text style={{ fontSize: 20, fontWeight: '800', color: theme.text }}>Add Payment</Text>
-                            <TouchableOpacity onPress={() => setPaymentModalVisible(false)}>
-                                <Ionicons name="close-circle" size={28} color={theme.textLight} />
-                            </TouchableOpacity>
-                        </View>
-                        
-                        <Text style={{ color: theme.textLight, fontSize: 13, marginBottom: 8, fontWeight: '600' }}>AMOUNT (₹)</Text>
-                        <TextInput
-                            style={[styles.modalInput, { backgroundColor: theme.card, borderColor: theme.border, color: theme.text }]}
-                            keyboardType="numeric"
-                            placeholder="Enter amount..."
-                            placeholderTextColor={theme.textLight}
-                            value={paymentAmount}
-                            onChangeText={setPaymentAmount}
+                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={actionSheetStyles.modalOverlay}>
+                    <View style={[actionSheetStyles.sheetContainer, { backgroundColor: cardBg, borderColor: cardBorder, borderTopWidth: isDark ? 1 : 0 }]}>
+                        <ActionSheetHeader
+                            title="Add Payment"
+                            subtitle={selectedBookingForLedger?.id || selectedBookingForLedger?.applicationNo || "Record transaction"}
+                            accentColor="#10B981"
+                            icon="cash"
+                            onClose={() => setPaymentModalVisible(false)}
+                            accessibilityLabel="Close payment modal"
                         />
 
-                        <Text style={{ color: theme.textLight, fontSize: 13, marginBottom: 8, marginTop: 16, fontWeight: '600' }}>PURPOSE</Text>
-                        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-                            {['Token', 'Part Payment', 'Final Payment'].map(p => (
-                                <TouchableOpacity key={p} onPress={() => setPaymentPurpose(p)} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: paymentPurpose === p ? theme.primary : theme.card, borderWidth: 1, borderColor: paymentPurpose === p ? theme.primary : theme.border }}>
-                                    <Text style={{ color: paymentPurpose === p ? '#fff' : theme.text, fontSize: 13, fontWeight: '600' }}>{p}</Text>
-                                </TouchableOpacity>
-                            ))}
-                        </View>
+                        <View style={{ padding: 20 }}>
+                            <Text style={{ color: mutedText, fontSize: 12, marginBottom: 8, fontWeight: '700' }}>AMOUNT (₹)</Text>
+                            <TextInput
+                                style={[styles.modalInput, { backgroundColor: inputBg, borderColor: cardBorder, color: primaryText }]}
+                                keyboardType="numeric"
+                                placeholder="Enter amount..."
+                                placeholderTextColor={mutedText}
+                                value={paymentAmount}
+                                onChangeText={setPaymentAmount}
+                            />
 
-                        <Text style={{ color: theme.textLight, fontSize: 13, marginBottom: 8, marginTop: 8, fontWeight: '600' }}>PAYMENT MODE</Text>
-                        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 24 }}>
-                            {['Cash', 'Cheque', 'RTGS', 'UPI'].map(m => (
-                                <TouchableOpacity key={m} onPress={() => setPaymentMode(m)} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: paymentMode === m ? theme.primary : theme.card, borderWidth: 1, borderColor: paymentMode === m ? theme.primary : theme.border }}>
-                                    <Text style={{ color: paymentMode === m ? '#fff' : theme.text, fontSize: 13, fontWeight: '600' }}>{m}</Text>
-                                </TouchableOpacity>
-                            ))}
-                        </View>
+                            <Text style={{ color: mutedText, fontSize: 12, marginBottom: 8, marginTop: 16, fontWeight: '700' }}>PURPOSE</Text>
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+                                {['Token', 'Part Payment', 'Final Payment'].map(p => (
+                                    <TouchableOpacity
+                                        key={p}
+                                        onPress={() => setPaymentPurpose(p)}
+                                        style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: paymentPurpose === p ? accents.primary : subBoxBg, borderWidth: 1, borderColor: paymentPurpose === p ? accents.primary : cardBorder }}
+                                    >
+                                        <Text style={{ color: paymentPurpose === p ? '#fff' : primaryText, fontSize: 13, fontWeight: '700' }}>{p}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
 
-                        <TouchableOpacity 
-                            style={[{ backgroundColor: theme.primary, padding: 16, borderRadius: 12, alignItems: 'center' }, isSubmitting && { opacity: 0.7 }]} 
-                            onPress={handleAddPayment}
-                            disabled={isSubmitting}
-                        >
-                            {isSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={{ color: '#fff', fontSize: 16, fontWeight: '800' }}>Submit Payment</Text>}
-                        </TouchableOpacity>
+                            <Text style={{ color: mutedText, fontSize: 12, marginBottom: 8, marginTop: 6, fontWeight: '700' }}>PAYMENT MODE</Text>
+                            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 22, flexWrap: 'wrap' }}>
+                                {['Cash', 'Cheque', 'RTGS', 'UPI'].map(m => (
+                                    <TouchableOpacity
+                                        key={m}
+                                        onPress={() => setPaymentMode(m)}
+                                        style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: paymentMode === m ? accents.primary : subBoxBg, borderWidth: 1, borderColor: paymentMode === m ? accents.primary : cardBorder }}
+                                    >
+                                        <Text style={{ color: paymentMode === m ? '#fff' : primaryText, fontSize: 13, fontWeight: '700' }}>{m}</Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </View>
+
+                            <TouchableOpacity
+                                style={[{ backgroundColor: accents.primary, padding: 15, borderRadius: 14, alignItems: 'center' }, isSubmitting && { opacity: 0.7 }]}
+                                onPress={handleAddPayment}
+                                disabled={isSubmitting}
+                            >
+                                {isSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={{ color: '#fff', fontSize: 15, fontWeight: '800' }}>Submit Payment</Text>}
+                            </TouchableOpacity>
+                        </View>
                     </View>
                 </KeyboardAvoidingView>
             </Modal>
-        <PaymentScheduleDrawer
-          booking={selectedBookingForDrawer}
-          visible={isDrawerVisible}
-          onClose={() => setDrawerVisible(false)}
-          onUpdate={fetchData}
-        />
+
+            <PaymentScheduleDrawer
+                booking={selectedBookingForDrawer}
+                visible={isDrawerVisible}
+                onClose={() => setDrawerVisible(false)}
+                onUpdate={fetchData}
+            />
+
+            <BookingFilterModal
+                visible={isFilterModalVisible}
+                onClose={() => setFilterModalVisible(false)}
+                filters={activeFilters}
+                sortConfig={sortConfig}
+                onApply={(nextFilters, nextSort) => {
+                    setActiveFilters(nextFilters);
+                    setSortConfig(nextSort);
+                }}
+                onReset={handleResetAllFilters}
+                facets={facets}
+                projects={projects}
+                users={users}
+                teams={teams}
+            />
+
+            {/* Sort Modal (aligned with Web CRM Booking Sort Options) */}
+            <Modal visible={isSortModalVisible} transparent animationType="fade" onRequestClose={() => setSortModalVisible(false)}>
+                <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortModalVisible(false)}>
+                    <Pressable style={[actionSheetStyles.sheetContainer, { backgroundColor: cardBg, borderColor: cardBorder, borderTopWidth: isDark ? 1 : 0, maxHeight: '78%' }]} onPress={() => {}}>
+                        <ActionSheetHeader
+                            title="Sort Bookings"
+                            subtitle="Order by date, deal value, balance & health"
+                            accentColor={accents.primary}
+                            icon="swap-vertical"
+                            onClose={() => setSortModalVisible(false)}
+                            accessibilityLabel="Close sort modal"
+                        />
+
+                        <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }} showsVerticalScrollIndicator={false}>
+                            {BOOKING_SORT_OPTIONS.map((opt) => {
+                                const isSelected = sortConfig.sortBy === opt.sortBy && sortConfig.sortOrder === opt.sortOrder;
+                                return (
+                                    <TouchableOpacity
+                                        key={`${opt.sortBy}:${opt.sortOrder}`}
+                                        onPress={() => {
+                                            setSortConfig(opt);
+                                            setSortModalVisible(false);
+                                        }}
+                                        style={[
+                                            styles.sortItem,
+                                            {
+                                                backgroundColor: isSelected ? accents.primaryTint : subBoxBg,
+                                                borderColor: isSelected ? accentBlue : cardBorder,
+                                            },
+                                        ]}
+                                    >
+                                        <Ionicons
+                                            name={(opt.icon || 'swap-vertical-outline') as any}
+                                            size={19}
+                                            color={isSelected ? accentBlue : mutedText}
+                                        />
+                                        <Text style={{ flex: 1, color: isSelected ? accentBlue : primaryText, fontSize: 14, fontWeight: isSelected ? '800' : '600' }}>
+                                            {opt.label}
+                                        </Text>
+                                        {isSelected && <Ionicons name="checkmark-circle" size={20} color={accentBlue} />}
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                    </Pressable>
+                </Pressable>
+            </Modal>
         </View>
     );
 }
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
-    header: { paddingHorizontal: 20, paddingTop: 56, paddingBottom: 16, borderBottomWidth: 1 },
-    title: { fontSize: 26, fontWeight: "800", letterSpacing: -0.5 },
-    filterBtn: { width: 40, height: 40, borderRadius: 20, justifyContent: 'center', alignItems: 'center' },
-    
-    segmentedContainer: { flexDirection: 'row', borderRadius: 12, borderWidth: 1, padding: 4 },
-    segmentTab: { flex: 1, paddingVertical: 10, borderRadius: 8, alignItems: 'center', position: 'relative' },
-    segmentText: { fontSize: 13, fontWeight: '600' },
-    activeIndicator: { position: 'absolute', bottom: -4, width: '40%', height: 3, borderRadius: 3 },
-    
-    kpiScroll: { paddingHorizontal: 16, paddingVertical: 16, gap: 12 },
-    kpiCard: { width: 140, padding: 14, borderRadius: 16, borderWidth: 1, shadowColor: "#000", shadowOpacity: 0.02, shadowRadius: 8, shadowOffset: { width: 0, height: 4 } },
-    kpiIconBox: { width: 36, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginBottom: 12 },
-    kpiValue: { fontSize: 18, fontWeight: '800', marginBottom: 2 },
-    kpiTitle: { fontSize: 12, fontWeight: '500' },
+    heroWrapper: { zIndex: 10 },
+    navyHero: {
+        backgroundColor: '#0B1E3D',
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: 14,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    heroGlow: {
+        position: 'absolute',
+        top: -40,
+        right: -30,
+        width: 180,
+        height: 180,
+        borderRadius: 90,
+        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+    },
+    headerTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+    headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    title: { fontSize: 22, fontWeight: "800", color: '#FFFFFF', letterSpacing: -0.3 },
+    whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },
+    whiteCountBadgeText: { fontSize: 12, fontWeight: '800', color: '#0B1E3D' },
+    subtitle: { fontSize: 12, color: '#94A3B8', fontWeight: '600', marginTop: 2 },
+    heroIconBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 10,
+        backgroundColor: 'rgba(255, 255, 255, 0.10)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        position: 'relative',
+    },
+    filterBadgeDot: {
+        position: 'absolute',
+        top: -4,
+        right: -4,
+        minWidth: 17,
+        height: 17,
+        borderRadius: 9,
+        backgroundColor: '#FFFFFF',
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 3,
+        borderWidth: 1.5,
+        borderColor: '#0B1E3D',
+    },
+    filterBadgeDotText: { color: '#0B1E3D', fontSize: 9, fontWeight: '900' },
 
-    searchBar: { flexDirection: "row", alignItems: "center", margin: 16, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 16, borderWidth: 1 },
-    searchInput: { flex: 1, marginLeft: 10, fontSize: 15, fontWeight: "600" },
-    
-    list: { paddingHorizontal: 16, paddingBottom: 100 },
-    card: { padding: 16, borderRadius: 20, marginBottom: 16, borderWidth: 1, shadowColor: "#000", shadowOpacity: 0.04, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
-    cardTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 },
+    quickFilterStrip: { borderBottomWidth: 1, paddingVertical: 8 },
+    quickFilterScroll: { paddingHorizontal: 16, gap: 8 },
+    quickViewPill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, borderWidth: 1 },
+    quickViewPillText: { fontSize: 11, fontWeight: '800' },
+    activeChipsScroll: { paddingHorizontal: 16, paddingTop: 8, gap: 8, alignItems: 'center' },
+    activeChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8, borderWidth: 1 },
+    activeChipText: { fontSize: 11, fontWeight: '700' },
+    clearAllChip: { paddingHorizontal: 8, paddingVertical: 4 },
+    clearAllChipText: { color: '#EF4444', fontSize: 11, fontWeight: '800' },
+
+    heroSearchBar: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: 'rgba(255, 255, 255, 0.09)',
+        borderRadius: 12,
+        paddingLeft: 12,
+        paddingRight: 7,
+        height: 42,
+        gap: 6,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.14)',
+    },
+    searchInput: { flex: 1, minWidth: 0, fontSize: 13, fontWeight: "600", color: '#FFFFFF', padding: 0 },
+
+    segmentedContainer: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 12 },
+    segmentTab: { flex: 1, paddingVertical: 12, alignItems: 'center', borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
+    segmentText: { fontSize: 13, fontWeight: '700' },
+
+    kpiScroll: { paddingHorizontal: 10, paddingVertical: 12, gap: 10 },
+    kpiCard: { width: 136, padding: 12, borderRadius: 16, borderWidth: 1 },
+    kpiIconBox: { width: 32, height: 32, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginBottom: 8 },
+    kpiValue: { fontSize: 16, fontWeight: '800', marginBottom: 2 },
+    kpiTitle: { fontSize: 11, fontWeight: '600' },
+
+    list: { paddingHorizontal: 10, paddingTop: 10, paddingBottom: 110 },
+    card: {
+        padding: 16,
+        borderRadius: 16,
+        marginBottom: 6,
+        borderWidth: 1,
+        shadowColor: "#0B1E3D",
+        shadowOpacity: 0.05,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 3 },
+        elevation: 2,
+    },
+    cardTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, gap: 8 },
     appNo: { fontSize: 16, fontWeight: "800", letterSpacing: -0.3 },
-    unitBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
-    projectName: { fontSize: 12, marginTop: 4, fontWeight: "500" },
-    statusBadge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
-    statusText: { fontSize: 10, fontWeight: "800", letterSpacing: 0.5 },
-    
+    unitBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
+    projectName: { fontSize: 12, marginTop: 4, fontWeight: "600" },
+    statusBadge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
+    statusText: { fontSize: 10, fontWeight: "800", letterSpacing: 0.4 },
+
     divider: { height: 1, marginBottom: 12 },
-    
-    clientRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
-    avatarBox: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
+
+    clientRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 14 },
+    avatarBox: { width: 38, height: 38, borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginRight: 11 },
     avatarText: { fontSize: 14, fontWeight: '800' },
-    clientName: { fontSize: 15, fontWeight: '700' },
-    dateText: { fontSize: 11, marginTop: 2 },
-    quickActionBtn: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, gap: 4, marginLeft: 10 },
-    
+    clientName: { fontSize: 15, fontWeight: '800' },
+    dateText: { fontSize: 11, marginTop: 2, fontWeight: '500' },
+    quickActionBtn: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 9, gap: 4 },
+
     financeBox: { padding: 12, borderRadius: 12 },
     financeRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 },
-    financeLabel: { fontSize: 11, fontWeight: '600', textTransform: 'uppercase', marginBottom: 2 },
+    financeLabel: { fontSize: 10, fontWeight: '700', textTransform: 'uppercase', marginBottom: 2 },
     financeVal: { fontSize: 15, fontWeight: '800' },
-    
+
     progressContainer: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     progressTrack: { flex: 1, height: 6, borderRadius: 3, overflow: 'hidden' },
     progressFill: { height: '100%', borderRadius: 3 },
-    progressText: { fontSize: 11, fontWeight: '700', width: 30, textAlign: 'right' },
-    
-    center: { flex: 1, justifyContent: "center", alignItems: "center" },
-    empty: { alignItems: "center", marginTop: 80 },
-    emptyText: { marginTop: 16, fontSize: 16, fontWeight: "600" },
+    progressText: { fontSize: 11, fontWeight: '700', width: 32, textAlign: 'right' },
 
-    modalInput: { padding: 16, borderRadius: 12, borderWidth: 1, fontSize: 18, fontWeight: '700' },
-    
-    docBtn: { flexDirection: 'row', alignItems: 'center', padding: 16, borderRadius: 16, borderWidth: 1, marginBottom: 12 },
-    docIcon: { width: 40, height: 40, borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginRight: 16 }
+    center: { flex: 1, justifyContent: "center", alignItems: "center" },
+    empty: { alignItems: "center", marginTop: 32, borderRadius: 16, borderWidth: 1, paddingVertical: 36, paddingHorizontal: 20 },
+    emptyText: { marginTop: 12, fontSize: 15, fontWeight: "700" },
+
+    sheetWrap: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: Platform.OS === 'ios' ? 36 : 20, overflow: 'hidden' },
+    sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#0B1E3D', paddingHorizontal: 20, paddingVertical: 16 },
+    sheetTitle: { fontSize: 18, fontWeight: '800', color: '#FFFFFF' },
+    modalInput: { padding: 14, borderRadius: 12, borderWidth: 1, fontSize: 17, fontWeight: '700' },
+
+    docBtn: { flexDirection: 'row', alignItems: 'center', padding: 14, borderRadius: 14, borderWidth: 1, marginBottom: 10 },
+    docIcon: { width: 38, height: 38, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: 14 },
+    sortItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 13, borderRadius: 14, borderWidth: 1 }
 });

@@ -1,7 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { InteractionManager } from 'react-native';
 import api from "@/services/api";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "./AuthContext";
+import {
+    PILOT_LOOKUP_CACHE_SPECS,
+    readPilotCacheJson,
+    writePilotCacheJson,
+} from "@/services/encryptedCacheAdapter";
 
 interface User {
     _id: string;
@@ -32,47 +37,64 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [userIndex, setUserIndex] = useState<Map<string, User>>(new Map());
     const [teamIndex, setTeamIndex] = useState<Map<string, any>>(new Map());
     const [loading, setLoading] = useState(true);
-    const { isAuthenticated } = useAuth();
+    const { isAuthenticated, user, sessionGeneration, lastCacheCleanup } = useAuth();
+    const userId = user?._id || user?.id ? String(user._id || user.id) : null;
+    const cleanupUncertain = lastCacheCleanup?.success === false;
+    const inFlightRef = useRef(false);
 
     const refreshUsers = useCallback(async () => {
-        console.log(`[UserContext] refreshUsers called (isAuthenticated=${isAuthenticated})`);
-        // 1. Try to load from cache first
+        if (!isAuthenticated || !userId) {
+            setUsers([]);
+            setTeams([]);
+            setUserIndex(new Map());
+            setTeamIndex(new Map());
+            setLoading(false);
+            return;
+        }
+        if (inFlightRef.current) return;
+        inFlightRef.current = true;
+        let hydratedFromCache = false;
+        const pilotSession = { isAuthenticated, userId, sessionGeneration, cleanupUncertain };
+
+        // 1. Strict post-auth encrypted cache read
         try {
-            const [cachedUsers, cachedTeams] = await Promise.all([
-                AsyncStorage.getItem("@cache_users"),
-                AsyncStorage.getItem("@cache_teams")
+            const [cachedUsersRes, cachedTeamsRes] = await Promise.all([
+                readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.users, pilotSession),
+                readPilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.teams, pilotSession),
             ]);
 
-            if (cachedUsers) {
-                const parsedUsers = JSON.parse(cachedUsers);
-                if (Array.isArray(parsedUsers)) {
-                    setUsers(parsedUsers);
-                    const newUIndex = new Map<string, User>();
-                    parsedUsers.forEach((u: User) => {
-                        if (u && u._id) newUIndex.set(u._id, u);
-                        if (u && u.id) newUIndex.set(u.id, u);
-                    });
-                    setUserIndex(newUIndex);
-                    setLoading(false);
-                }
+            if (Array.isArray(cachedUsersRes.value)) {
+                const parsedUsers = cachedUsersRes.value;
+                setUsers(parsedUsers);
+                const newUIndex = new Map<string, User>();
+                parsedUsers.forEach((u: User) => {
+                    if (u && u._id) newUIndex.set(u._id, u);
+                    if (u && u.id) newUIndex.set(u.id, u);
+                });
+                setUserIndex(newUIndex);
+                setLoading(false);
+                hydratedFromCache = true;
             }
-            if (cachedTeams) {
-                const parsedTeams = JSON.parse(cachedTeams);
-                if (Array.isArray(parsedTeams)) {
-                    setTeams(parsedTeams);
-                    const newTIndex = new Map<string, any>();
-                    parsedTeams.forEach((t: any) => {
-                        if (t && t._id) newTIndex.set(t._id, t);
-                        if (t && t.id) newTIndex.set(t.id, t);
-                    });
-                    setTeamIndex(newTIndex);
-                }
+            if (Array.isArray(cachedTeamsRes.value)) {
+                const parsedTeams = cachedTeamsRes.value;
+                setTeams(parsedTeams);
+                const newTIndex = new Map<string, any>();
+                parsedTeams.forEach((t: any) => {
+                    if (t && t._id) newTIndex.set(t._id, t);
+                    if (t && t.id) newTIndex.set(t.id, t);
+                });
+                setTeamIndex(newTIndex);
             }
         } catch (e) { console.warn("[UserContext] Cache read failed", e); }
 
-        if (!isAuthenticated) {
-            setLoading(false);
-            return;
+        if (hydratedFromCache) {
+            await new Promise<void>((resolve) => {
+                if (typeof InteractionManager?.runAfterInteractions === 'function') {
+                    InteractionManager.runAfterInteractions(() => resolve());
+                } else {
+                    resolve();
+                }
+            });
         }
 
         try {
@@ -85,7 +107,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const userData = usersRes.data?.records || usersRes.data?.data || (Array.isArray(usersRes.data) ? usersRes.data : []);
                 if (Array.isArray(userData)) {
                     setUsers(userData);
-                    AsyncStorage.setItem("@cache_users", JSON.stringify(userData)).catch(() => {});
+                    writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.users, userData, pilotSession).catch(() => {});
                     const newUIndex = new Map<string, User>();
                     userData.forEach(u => {
                         if (u && u._id) newUIndex.set(u._id, u);
@@ -99,7 +121,7 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 const teamData = teamsRes.data?.records || teamsRes.data?.data || (Array.isArray(teamsRes.data) ? teamsRes.data : []);
                 if (Array.isArray(teamData)) {
                     setTeams(teamData);
-                    AsyncStorage.setItem("@cache_teams", JSON.stringify(teamData)).catch(() => {});
+                    writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.teams, teamData, pilotSession).catch(() => {});
                     const newTIndex = new Map<string, any>();
                     teamData.forEach(t => {
                         if (t && t._id) newTIndex.set(t._id, t);
@@ -109,11 +131,20 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }
             }
         } catch (error: any) {
-            console.error('[UserContext] Failed to fetch users/teams:', error);
+            if (
+                error?.response?.status === 401 ||
+                error?.message === 'SESSION_EXPIRED' ||
+                error?.code === 'SESSION_EXPIRED'
+            ) {
+                console.warn('[UserContext] Session expired or unauthorized. Global handler will manage logout.');
+            } else {
+                console.error('[UserContext] Failed to fetch users/teams:', error);
+            }
         } finally {
+            inFlightRef.current = false;
             setLoading(false);
         }
-    }, [isAuthenticated]);
+    }, [isAuthenticated, userId, sessionGeneration, cleanupUncertain]);
 
     useEffect(() => {
         refreshUsers();
@@ -134,10 +165,18 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 };
 
+const EMPTY_USER_CONTEXT: UserContextType = {
+    users: [],
+    teams: [],
+    userIndex: new Map(),
+    teamIndex: new Map(),
+    loading: false,
+    findUser: () => undefined,
+    findTeam: () => undefined,
+    refreshUsers: async () => {},
+};
+
 export const useUsers = () => {
     const context = useContext(UserContext);
-    if (!context) {
-        throw new Error('useUsers must be used within a UserProvider');
-    }
-    return context;
+    return context ?? EMPTY_USER_CONTEXT;
 };

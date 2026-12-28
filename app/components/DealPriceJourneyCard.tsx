@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import api from '@/services/api';
@@ -90,25 +90,55 @@ export default function DealPriceJourneyCard({ dealId, deal }: { dealId: string,
     const isDark = theme.background === '#0F172A';
     const [data, setData] = useState<any>(null);
     const [loading, setLoading] = useState(true);
-    const hasFetched = useRef(false);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
+    const requestKeyRef = useRef<string>("");
+
+    const fetchAnalysis = useCallback(async () => {
+        if (!dealId) return;
+        setLoading(true);
+        setErrorMsg(null);
+        try {
+            const res = await api.get(`/pricing/deal-analysis/${dealId}`);
+            if (res.data?.status === 'success') {
+                setData(res.data.data);
+            } else {
+                setData(null);
+                setErrorMsg(res.data?.message || 'Price analysis unavailable');
+            }
+        } catch (err: any) {
+            setErrorMsg(err?.response?.data?.message || err?.message || 'Failed to load price analysis');
+        } finally {
+            setLoading(false);
+        }
+    }, [dealId]);
 
     useEffect(() => {
-        if (hasFetched.current || !dealId) return;
-        hasFetched.current = true;
-        
-        api.get(`/pricing/deal-analysis/${dealId}`)
-            .then(res => { 
-                if (res.data?.status === 'success') setData(res.data.data); 
-            })
-            .catch(() => {})
-            .finally(() => setLoading(false));
-    }, [dealId]);
+        if (!dealId) return;
+        const nextKey = `${dealId}:${deal?.updatedAt || ''}:${deal?.price || ''}:${deal?.quotedPrice?.value || ''}:${deal?.offerPrice?.value || ''}:${deal?.closedPrice?.value || ''}`;
+        if (requestKeyRef.current === nextKey) return;
+        requestKeyRef.current = nextKey;
+        fetchAnalysis();
+    }, [dealId, deal?.updatedAt, deal?.price, deal?.quotedPrice?.value, deal?.offerPrice?.value, deal?.closedPrice?.value, fetchAnalysis]);
 
     if (loading) {
         return (
             <View style={[styles.loadingContainer, { backgroundColor: theme.card, borderColor: theme.border }]}>
                 <ActivityIndicator size="small" color={theme.primary} />
                 <Text style={styles.loadingText}>Loading price analysis…</Text>
+            </View>
+        );
+    }
+
+    if (errorMsg) {
+        return (
+            <View style={[styles.loadingContainer, { backgroundColor: theme.card, borderColor: theme.border, justifyContent: 'space-between' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                    <Ionicons name="alert-circle-outline" size={16} color="#EF4444" />
+                    <Text style={[styles.loadingText, { color: '#EF4444', flex: 1 }]} numberOfLines={2}>{errorMsg}</Text>
+                </View>
+                <TouchableOpacity onPress={fetchAnalysis} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#EEF2FF' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#4F46E5' }}>Retry</Text>
+                </TouchableOpacity>
             </View>
         );
     }
