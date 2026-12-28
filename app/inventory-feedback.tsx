@@ -7,6 +7,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
+import { useLookup } from "@/context/LookupContext";
 import {
     PILOT_LOOKUP_CACHE_SPECS,
     readPilotCacheJson,
@@ -15,8 +16,15 @@ import {
 import { getInventoryById, updateInventory } from "@/services/inventory.service";
 import { getSystemSettingsByKey } from "@/services/system-settings.service";
 import { addActivity } from "@/services/activities.service";
-import { sendEmail } from "@/services/communication.service";
+import {
+    getSmsTemplates,
+    getWhatsAppTemplates,
+    sendEmail,
+    sendWhatsAppTemplateMessage,
+} from "@/services/communication.service";
+import api from "@/services/api";
 import { createIdempotencyKey } from "@/services/offlineQueue.service";
+import { buildFeedbackAutomationMessages } from "@/utils/inventoryFeedbackTemplates";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 
@@ -26,6 +34,9 @@ export default function InventoryFeedbackScreen() {
     const { id, initialIntent } = useLocalSearchParams<{ id: string, initialIntent?: string }>();
     const router = useRouter();
     const { theme } = useTheme();
+    const { getLookupValue } = useLookup();
+    const getLookupValueRef = useRef(getLookupValue);
+    getLookupValueRef.current = getLookupValue;
     const { isAuthenticated, user, sessionGeneration, lastCacheCleanup } = useAuth();
     const userId = user?._id || user?.id ? String(user._id || user.id) : null;
     const cleanupUncertain = lastCacheCleanup?.success === false;
@@ -34,6 +45,10 @@ export default function InventoryFeedbackScreen() {
     const [saving, setSaving] = useState(false);
     const [inventory, setInventory] = useState<any>(null);
     const [masterFields, setMasterFields] = useState<any>(null);
+    const [crmWaTemplates, setCrmWaTemplates] = useState<any[]>([]);
+    const [metaWaTemplates, setMetaWaTemplates] = useState<any[]>([]);
+    const [smsTemplatesList, setSmsTemplatesList] = useState<any[]>([]);
+    const [triggersList, setTriggersList] = useState<any[]>([]);
     const activityKeyMapRef = useRef<Record<string, string>>({});
 
     const [formData, setFormData] = useState({
@@ -49,8 +64,12 @@ export default function InventoryFeedbackScreen() {
     });
 
     const [scheduleFollowUp, setScheduleFollowUp] = useState(false);
-    const [activeTriggers, setActiveTriggers] = useState({ whatsapp: false, sms: false, email: false });
+    const [activeTriggers, setActiveTriggers] = useState({ whatsapp: true, sms: false, email: false });
     const [channelMessages, setChannelMessages] = useState({ whatsapp: '', sms: '', email: '' });
+    const [emailSubject, setEmailSubject] = useState('');
+    const [waTemplateName, setWaTemplateName] = useState('property_owner_feedback');
+    const [smsTemplateId, setSmsTemplateId] = useState('');
+    const [waTemplateComponents, setWaTemplateComponents] = useState<any[]>([]);
     const [previewChannel, setPreviewChannel] = useState<'whatsapp' | 'sms' | 'email'>('whatsapp');
 
     useEffect(() => {
@@ -74,31 +93,66 @@ export default function InventoryFeedbackScreen() {
                 if (cachedSettingsRes.value) setMasterFields(cachedSettingsRes.value);
                 if (cachedInv && cachedSettingsRes.value) setLoading(false);
 
-                const [invRes, settingsRes] = await Promise.all([
+                const [invSettled, fieldsSettled, waLocalSettled, waMetaSettled, smsTplSettled, triggersSettled] = await Promise.allSettled([
                     getInventoryById(id as string),
-                    getSystemSettingsByKey('masterFields')
+                    getSystemSettingsByKey('masterFields'),
+                    getSystemSettingsByKey('crm_whatsapp_templates'),
+                    getWhatsAppTemplates(),
+                    getSmsTemplates(),
+                    api.get('/automations/triggers').then((r) => r.data),
                 ]);
 
-                const invData = invRes.records?.[0] || invRes.data || invRes;
-                const fields = settingsRes.value || settingsRes.data?.value || settingsRes;
+                const invRes = invSettled.status === 'fulfilled' ? invSettled.value : null;
+                const settingsRes = fieldsSettled.status === 'fulfilled' ? fieldsSettled.value : null;
+                const invData = invRes?.records?.[0] || invRes?.data || invRes;
+                const fields = settingsRes?.value || settingsRes?.data?.value || settingsRes;
 
-                setInventory(invData);
-                setMasterFields(fields);
+                if (waLocalSettled.status === 'fulfilled') {
+                    const localList = waLocalSettled.value?.value || waLocalSettled.value?.data?.value || [];
+                    if (Array.isArray(localList)) setCrmWaTemplates(localList);
+                }
+                if (waMetaSettled.status === 'fulfilled') {
+                    const rawMeta = waMetaSettled.value;
+                    const metaList = Array.isArray(rawMeta) ? rawMeta : (rawMeta?.templates || rawMeta?.data || []);
+                    if (Array.isArray(metaList)) setMetaWaTemplates(metaList);
+                }
+                if (smsTplSettled.status === 'fulfilled') {
+                    const rawSms = smsTplSettled.value;
+                    const smsList = Array.isArray(rawSms) ? rawSms : (rawSms?.data || rawSms?.templates || []);
+                    if (Array.isArray(smsList)) setSmsTemplatesList(smsList);
+                }
+                if (triggersSettled.status === 'fulfilled') {
+                    const rawTrg = triggersSettled.value;
+                    const trgList = Array.isArray(rawTrg) ? rawTrg : (rawTrg?.data || []);
+                    if (Array.isArray(trgList)) setTriggersList(trgList);
+                }
 
-                AsyncStorage.setItem(cacheKey, JSON.stringify(invData)).catch(() => {});
-                writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, fields, pilotSession).catch(() => {});
+                if (invData) {
+                    setInventory(invData);
+                    AsyncStorage.setItem(cacheKey, JSON.stringify(invData)).catch(() => {});
+                }
+                if (fields) {
+                    setMasterFields(fields);
+                    writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.masterFields, fields, pilotSession).catch(() => {});
+                }
 
-                // Global Triggers
-                const globalTriggers = fields?.triggers?.['Feedback Received'] || { whatsapp: true, sms: true, email: false };
+                // Default Triggers from Global Settings (matching Web CRM InventoryFeedbackModal)
+                const savedTriggers = fields?.triggers?.['Feedback Received'];
+                const globalTriggers = savedTriggers
+                    ? { whatsapp: false, sms: false, email: false, ...savedTriggers }
+                    : { whatsapp: true, sms: false, email: false };
                 setActiveTriggers(globalTriggers);
 
                 let initialOwner = '', initialRole = '';
-                if (invData.owners?.length > 0) {
-                    initialOwner = invData.owners[0].name || invData.ownerName;
+                if (invData?.owners?.length > 0) {
+                    initialOwner = invData.owners[0].name || invData.owners[0].fullName || invData.ownerName || '';
                     initialRole = 'Owner';
-                } else if (invData.ownerName) {
+                } else if (invData?.ownerName) {
                     initialOwner = invData.ownerName;
                     initialRole = 'Owner';
+                } else if (invData?.associatedContact) {
+                    initialOwner = invData.associatedContact;
+                    initialRole = 'Associate';
                 }
 
                 const tomorrow = new Date();
@@ -133,8 +187,8 @@ export default function InventoryFeedbackScreen() {
     }, [id, isAuthenticated, userId, sessionGeneration, cleanupUncertain]);
 
     useEffect(() => {
-        if (formData.result && inventory && masterFields) {
-            const rule = masterFields.feedbackRules?.[formData.result]?.[formData.reason] || {};
+        if (formData.result && inventory) {
+            const rule = masterFields?.feedbackRules?.[formData.result]?.[formData.reason] || {};
 
             if (rule.sendWhatsapp !== undefined || rule.sendSms !== undefined || rule.sendEmail !== undefined) {
                 setActiveTriggers(prev => ({
@@ -147,36 +201,34 @@ export default function InventoryFeedbackScreen() {
                 setActiveTriggers({ whatsapp: false, sms: false, email: false });
             }
 
-            const ownerName = formData.selectedOwner || "Sir/Ma'am";
-            const unitInfo = `Unit ${inventory.unitNo || inventory.unitNumber || 'N/A'}`;
-            const time = formData.nextActionTime ? `${formData.nextActionTime} on ${formData.nextActionDate}` : 'later';
-            const reason = formData.reason || 'Discussed';
+            const built = buildFeedbackAutomationMessages(
+                {
+                    inventory,
+                    selectedOwner: formData.selectedOwner,
+                    result: formData.result,
+                    reason: formData.reason,
+                    nextActionType: formData.nextActionType,
+                    nextActionDate: formData.nextActionDate,
+                    nextActionTime: formData.nextActionTime,
+                    scheduleFollowUp,
+                    employeeName: user?.fullName || user?.name || 'Your Agent',
+                    employeeMobile: user?.mobile || user?.phone || 'our support team',
+                    getLookupValue: getLookupValueRef.current,
+                },
+                {
+                    crmWaTemplates,
+                    metaWaTemplates,
+                    smsTemplatesList,
+                    triggersList,
+                    masterFields,
+                }
+            );
 
-            const processTemplate = (text: string) => {
-                if (!text) return '';
-                return text.replace(/{owner}/g, ownerName)
-                    .replace(/{unit}/g, unitInfo)
-                    .replace(/{time}/g, time)
-                    .replace(/{reason}/g, reason);
-            };
-
-            const resultStr = formData.result;
-            const dbTemplate = masterFields.responseTemplates?.[resultStr] || {};
-            
-            // Fallbacks if not in DB
-            const waFallbacks: Record<string, string> = {
-                'Interested / Hot': 'Hi {owner}, great speaking with you regarding {unit}. We will follow up {time}.',
-                'Interested / Warm': 'Hi {owner}, thanks for your interest in {unit}. We will connect {time}.',
-                'Request Call Back': 'Hi {owner}, as requested, I will call you back {time} to discuss {unit}.',
-                'Not Interested': 'Hi {owner}, we noted your feedback regarding {unit}. Thank you.'
-            };
-            const smsFallbacks: Record<string, string> = { ...waFallbacks };
-
-            setChannelMessages({
-                whatsapp: processTemplate(dbTemplate.whatsapp || waFallbacks[resultStr] || `Update regarding ${unitInfo}`),
-                sms: processTemplate(dbTemplate.sms || smsFallbacks[resultStr] || `Update regarding ${unitInfo}`),
-                email: processTemplate(dbTemplate.email || `Update regarding ${unitInfo}`)
-            });
+            setChannelMessages(built.channelMessages);
+            setEmailSubject(built.emailSubject);
+            setWaTemplateName(built.waTemplateName);
+            setSmsTemplateId(built.smsTemplateId);
+            setWaTemplateComponents(built.waTemplateComponents);
 
             if (rule.inventoryStatus === 'InActive') {
                 setFormData(prev => ({ ...prev, markAsSold: true }));
@@ -188,8 +240,8 @@ export default function InventoryFeedbackScreen() {
             else if (activeTriggers.sms) setPreviewChannel('sms');
             else if (activeTriggers.email) setPreviewChannel('email');
             
-            // Auto Follow-up Logic
-            const followUpOutcomes = ['Interested / Warm', 'Interested / Hot', 'Request Call Back', 'Busy / Driving', 'Call Later', 'Busy', 'Interested'];
+            // Auto Follow-up Logic (matching Web CRM InventoryFeedbackModal)
+            const followUpOutcomes = ['Follow Up', 'Interested', 'Call Back', 'Budget Issue', 'Need Time', 'Rescheduled', 'Interested / Warm', 'Interested / Hot', 'Request Call Back'];
             if (rule.actionType === 'None') {
                 setScheduleFollowUp(false);
             } else if (rule.actionType) {
@@ -197,11 +249,29 @@ export default function InventoryFeedbackScreen() {
                 setFormData(prev => ({ ...prev, nextActionType: rule.actionType }));
             } else if (followUpOutcomes.includes(formData.result) || (formData.result === 'Not Interested' && formData.reason === 'Not Selling but Buying')) {
                 setScheduleFollowUp(true);
-            } else {
+            } else if (formData.result === 'Not Interested' || formData.result === 'Wrong Number / Invalid') {
                 setScheduleFollowUp(false);
             }
         }
-    }, [formData.result, formData.reason, formData.selectedOwner, formData.nextActionDate, formData.nextActionTime, inventory, masterFields]);
+    }, [
+        formData.result,
+        formData.reason,
+        formData.selectedOwner,
+        formData.nextActionType,
+        formData.nextActionDate,
+        formData.nextActionTime,
+        scheduleFollowUp,
+        inventory,
+        masterFields,
+        crmWaTemplates,
+        metaWaTemplates,
+        smsTemplatesList,
+        triggersList,
+        user?.fullName,
+        user?.name,
+        user?.mobile,
+        user?.phone,
+    ]);
 
     const ownersList: any[] = [];
     const addUniqueEntry = (name: string, role: string, mobile?: string, email?: string) => {
@@ -224,6 +294,10 @@ export default function InventoryFeedbackScreen() {
     }
 
     const handleSave = async () => {
+        if (ownersList.length > 0 && !formData.selectedOwner) {
+            Alert.alert("Required", "Please select a contact person.");
+            return;
+        }
         if (!formData.result) {
             Alert.alert("Required", "Please select an outcome.");
             return;
@@ -318,21 +392,41 @@ export default function InventoryFeedbackScreen() {
                     let dispatchSuccess = false;
                     let errorMsg = '';
 
-                    // Attempt actual physical dispatch for WA, SMS, and Email
-                    if ((channel === 'whatsapp' || channel === 'sms') && recipientPhone) {
+                    // Attempt actual physical dispatch matching Web CRM communicationDispatcher
+                    if (channel === 'whatsapp' && recipientPhone) {
                         try {
-                            const { sendReply } = await import('@/services/activities.service');
-                            await sendReply({
-                                phoneNumber: recipientPhone,
+                            await sendWhatsAppTemplateMessage({
+                                mobile: recipientPhone,
                                 message: messageContent,
-                                channel: channel,
-                                entityId: id as string,
-                                entityType: 'Inventory'
+                                type: waTemplateName ? 'template' : 'text',
+                                ...(waTemplateName
+                                    ? {
+                                          templateId: waTemplateName,
+                                          templateComponents: waTemplateComponents,
+                                          ...(waTemplateName === 'property_owner_feedback'
+                                              ? { headerImageUrl: '/uploads/whatsapp_feedback_header.jpg' }
+                                              : {}),
+                                      }
+                                    : {}),
                             });
                             dispatchSuccess = true;
                         } catch (e: any) {
-                            console.warn(`Physical dispatch failed for ${channel}:`, e);
-                            errorMsg = e.message || 'Dispatch Failed';
+                            console.warn('Physical WhatsApp dispatch failed:', e);
+                            errorMsg = e?.response?.data?.message || e?.response?.data?.error || e?.message || 'WhatsApp dispatch failed';
+                        }
+                    } else if (channel === 'sms' && recipientPhone) {
+                        try {
+                            await api.post('/sms-gateway/send', {
+                                recipients: [{ phone: recipientPhone }],
+                                content: {
+                                    body: messageContent,
+                                    ...(smsTemplateId ? { templateId: smsTemplateId } : {}),
+                                },
+                            });
+                            dispatchSuccess = true;
+                        } catch (e: any) {
+                            console.warn('Physical SMS dispatch failed:', e);
+                            errorMsg = e?.response?.data?.message || e?.response?.data?.error || e?.message || 'SMS dispatch failed';
                         }
                     } else if (channel === 'email') {
                         const recipientEmail =
@@ -344,7 +438,7 @@ export default function InventoryFeedbackScreen() {
                             try {
                                 await sendEmail({
                                     to: recipientEmail,
-                                    subject: `Update regarding Unit ${inventory?.unitNo || inventory?.unitNumber || id}`,
+                                    subject: emailSubject || `Update regarding Unit ${inventory?.unitNo || inventory?.unitNumber || id}`,
                                     body: messageContent,
                                     entityId: id as string,
                                     entityType: 'Inventory',
@@ -481,6 +575,10 @@ export default function InventoryFeedbackScreen() {
                         <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, sms: !p.sms}))} style={[styles.heroQuickBtn, activeTriggers.sms && { backgroundColor: '#3B82F6', borderColor: '#3B82F6' }]}>
                             <Ionicons name="chatbubble" size={16} color={activeTriggers.sms ? "#fff" : "#60A5FA"} />
                             <Text style={[styles.heroQuickText, activeTriggers.sms && { color: "#fff" }]}>SMS</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, email: !p.email}))} style={[styles.heroQuickBtn, activeTriggers.email && { backgroundColor: '#F97316', borderColor: '#F97316' }]}>
+                            <Ionicons name="mail" size={16} color={activeTriggers.email ? "#fff" : "#FDBA74"} />
+                            <Text style={[styles.heroQuickText, activeTriggers.email && { color: "#fff" }]}>Email</Text>
                         </TouchableOpacity>
                     </View>
                 }
@@ -622,7 +720,12 @@ export default function InventoryFeedbackScreen() {
                         <View style={[styles.followUpBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
                             <Text style={[styles.unitLabel, { color: theme.textLight }]}>ACTION TYPE</Text>
                             <View style={styles.pillsRow}>
-                                {['Call Back', 'Meeting', 'Site Visit'].map((a: string) => (
+                                {((Array.isArray(masterFields?.followUpActions) && masterFields.followUpActions.length > 0)
+                                    ? masterFields.followUpActions.map((a: any) =>
+                                          typeof a === 'object' ? (a.lookup_value || a.name || a.label || String(a._id || '')) : String(a)
+                                      ).filter(Boolean)
+                                    : ['Call', 'Call Back', 'Meeting', 'Site Visit']
+                                ).map((a: string) => (
                                     <TouchableOpacity key={a} onPress={() => setFormData({ ...formData, nextActionType: a })}
                                         style={[styles.pillSmall, { backgroundColor: formData.nextActionType === a ? '#2563EB20' : theme.background, borderColor: formData.nextActionType === a ? '#2563EB' : theme.border }]}>
                                         <Text style={[styles.pillTextSmall, { color: formData.nextActionType === a ? accentBlue : theme.textLight }]}>{a}</Text>

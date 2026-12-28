@@ -503,13 +503,14 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       },
     });
 
-    const { getAllByText, getByText, queryByText } = render(<InventoryDetailScreen />);
+    const { getAllByText, getByLabelText, getByText, queryByText } = render(<InventoryDetailScreen />);
     await waitFor(() => expect(getByText('Inventory Details')).toBeTruthy(), { timeout: 4000 });
     expect(queryByText('Copy')).toBeNull();
     expect(getByText('Share')).toBeTruthy();
 
     fireEvent.press(getAllByText('Details')[0]);
     await waitFor(() => {
+      expect(queryByText('DEMAND')).toBeNull();
       expect(queryByText('Pricing & Commercials')).toBeNull();
       expect(queryByText('SIZE')).toBeNull();
       expect(queryByText('Intent')).toBeNull();
@@ -523,6 +524,11 @@ describe('InventoryDetailScreen Phase 11 Media Gallery (M16-R2.7)', () => {
       expect(getByText('Ground Floor')).toBeTruthy();
       expect(getByText('AC')).toBeTruthy();
     });
+
+    fireEvent.press(getByLabelText('Quick add action'));
+    expect(getByText('Inventory Quick Actions')).toBeTruthy();
+    expect(getByText('Feedback')).toBeTruthy();
+    fireEvent.press(getByLabelText('Close Inventory Quick Actions'));
 
     fireEvent.press(getAllByText('Authority')[0]);
     await waitFor(() => {

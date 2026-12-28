@@ -472,23 +472,6 @@ export default function InventoryDetailScreen() {
                 {/* 1. Details */}
                 <LazyDetailTab active={shouldRenderTab(1)} width={appWidth} style={styles.tabContent}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        {/* Navy Highlight Strip matching Lead Details UI */}
-                        <View style={styles.navySnapshotBanner}>
-                            <View style={styles.navySnapCol}>
-                                <Text style={styles.navySnapLabel}>DEMAND</Text>
-                                <Text style={[styles.navySnapValue, { color: "#60A5FA" }]} numberOfLines={1}>
-                                    {formattedDemand}
-                                </Text>
-                            </View>
-                            <View style={styles.navySnapDivider} />
-                            <View style={styles.navySnapCol}>
-                                <Text style={styles.navySnapLabel}>STATUS</Text>
-                                <Text style={[styles.navySnapValue, { color: stageColor }]} numberOfLines={1}>
-                                    {stageLabel}
-                                </Text>
-                            </View>
-                        </View>
-
                         <UnitSpecificationsSection item={inv} />
 
                         <BuiltupDetailsSection
@@ -957,6 +940,14 @@ export default function InventoryDetailScreen() {
                         onPress: () => router.push(`/add-document?id=${id}&type=Inventory&mode=upload`),
                     },
                     {
+                        key: "feedback",
+                        label: "Feedback",
+                        subtitle: "Log owner follow-up & send templates",
+                        icon: "chatbox-ellipses-outline",
+                        color: "#0EA5E9",
+                        onPress: () => router.push(`/inventory-feedback?id=${id}`),
+                    },
+                    {
                         key: "whatsapp",
                         label: "Share via WhatsApp",
                         subtitle: "Send formatted unit summary cleanly",
@@ -984,25 +975,6 @@ const styles = StyleSheet.create({
     noData: { fontSize: 16, fontWeight: "700" },
     tabContent: { flex: 1 },
     innerScroll: { paddingHorizontal: 10, paddingTop: 12, paddingBottom: 100 },
-
-    navySnapshotBanner: {
-        backgroundColor: "#0B1E3D",
-        borderRadius: 16,
-        padding: 16,
-        flexDirection: "row",
-        alignItems: "center",
-        marginBottom: 14,
-    },
-    navySnapCol: { flex: 1, alignItems: "center" },
-    navySnapLabel: {
-        fontSize: 9.5,
-        fontWeight: "700",
-        color: "#94A3B8",
-        letterSpacing: 0.6,
-        marginBottom: 4,
-    },
-    navySnapValue: { fontSize: 14, fontWeight: "800", color: "#FFFFFF" },
-    navySnapDivider: { width: 1, height: 28, backgroundColor: "rgba(255,255,255,0.14)" },
 
     headerAddPill: {
         backgroundColor: "#2563EB15",
