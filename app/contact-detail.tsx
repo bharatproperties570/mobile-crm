@@ -277,7 +277,8 @@ export default function ContactDetailScreen() {
     useEffect(() => {
         const handleSync = (detail?: any) => {
             const targetId = detail?.entityId || detail?.id;
-            if (!targetId || String(targetId) === String(id)) {
+            const relatedContacts: string[] = Array.isArray(detail?.contactIds) ? detail.contactIds.map(String) : [];
+            if (detail?.feedbackSaved || relatedContacts.includes(String(id)) || !targetId || String(targetId) === String(id)) {
                 lastFetchRef.current = 0;
                 fetchData(true);
             }
@@ -286,11 +287,13 @@ export default function ContactDetailScreen() {
         const sub2 = DeviceEventEmitter.addListener(SyncEvents.CONTACT_UPDATED, handleSync);
         const sub3 = DeviceEventEmitter.addListener(SyncEvents.DEAL_UPDATED, handleSync);
         const sub4 = DeviceEventEmitter.addListener(SyncEvents.NOTE_ADDED, handleSync);
+        const sub5 = DeviceEventEmitter.addListener(SyncEvents.INVENTORY_UPDATED, handleSync);
         return () => {
             sub1.remove();
             sub2.remove();
             sub3.remove();
             sub4.remove();
+            sub5.remove();
         };
     }, [id, fetchData]);
 

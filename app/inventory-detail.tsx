@@ -10,7 +10,9 @@ import {
     Animated,
     Linking,
     Dimensions,
+    DeviceEventEmitter,
 } from "react-native";
+import { SyncEvents } from "@/utils/sync-events";
 import { shareContent } from "@/utils/share";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
@@ -23,7 +25,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import api from "@/services/api";
-import { getActivities } from "@/services/activities.service";
+import { getActivities, getUnifiedTimeline } from "@/services/activities.service";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
@@ -208,9 +210,47 @@ export default function InventoryDetailScreen() {
 
                 // Phase 1: Render inventory immediately; activities + authority + matches complete non-blocking
                 const nextErrors: Record<string, string | null> = {};
-                const actPromise = getActivities({ entityId: id, limit: 20 }).catch((e: any) => {
-                    nextErrors.activities = e?.message || "Failed to load activities";
-                    return null;
+                const actPromise = Promise.allSettled([
+                    typeof getUnifiedTimeline === "function"
+                        ? getUnifiedTimeline("inventory", String(id))
+                        : Promise.resolve(null),
+                    getActivities({
+                        entityId: id,
+                        origin: "All",
+                        includeCommunications: "true",
+                        sortBy: "createdAt",
+                        sortOrder: -1,
+                        limit: 50,
+                    }),
+                ]).then(([timelineR, actListR]) => {
+                    const timelineItems =
+                        timelineR.status === "fulfilled" && Array.isArray(timelineR.value?.data)
+                            ? timelineR.value.data
+                            : timelineR.status === "fulfilled" && Array.isArray(timelineR.value)
+                            ? timelineR.value
+                            : [];
+                    const actListItems =
+                        actListR.status === "fulfilled" && Array.isArray(actListR.value?.data)
+                            ? actListR.value.data
+                            : actListR.status === "fulfilled" && Array.isArray(actListR.value)
+                            ? actListR.value
+                            : [];
+                    if (timelineR.status === "rejected" && actListR.status === "rejected") {
+                        nextErrors.activities = actListR.reason?.message || "Failed to load activities";
+                    }
+                    const byId = new Map<string, any>();
+                    for (const item of [...timelineItems, ...actListItems]) {
+                        if (!item) continue;
+                        const k = String(item._id || item.id || `${item.type}-${item.timestamp || item.createdAt}-${item.title || item.subject}`);
+                        if (!byId.has(k)) {
+                            byId.set(k, item);
+                        }
+                    }
+                    return Array.from(byId.values()).sort((a, b) => {
+                        const ta = new Date(a.timestamp || a.performedAt || a.createdAt || a.dueDate || 0).getTime();
+                        const tb = new Date(b.timestamp || b.performedAt || b.createdAt || b.dueDate || 0).getTime();
+                        return tb - ta;
+                    });
                 });
                 Promise.allSettled([
                     api.get(`/authority/links/${encodeURIComponent(String(id))}`),
@@ -243,11 +283,7 @@ export default function InventoryDetailScreen() {
                 }
 
                 const actRes = await actPromise;
-                const currentActivities = Array.isArray(actRes?.data)
-                    ? actRes.data
-                    : Array.isArray(actRes)
-                    ? actRes
-                    : [];
+                const currentActivities = Array.isArray(actRes) ? actRes : [];
 
                 setActivities(currentActivities);
                 lastFetchRef.current = Date.now();
@@ -278,6 +314,24 @@ export default function InventoryDetailScreen() {
             fetchData();
         }, [fetchData])
     );
+
+    useEffect(() => {
+        const handleSync = (detail?: any) => {
+            const targetId = detail?.entityId || detail?.id;
+            if (!targetId || String(targetId) === String(id)) {
+                lastFetchRef.current = 0;
+                fetchData(true);
+            }
+        };
+        const sub1 = DeviceEventEmitter.addListener(SyncEvents.INVENTORY_UPDATED, handleSync);
+        const sub2 = DeviceEventEmitter.addListener(SyncEvents.ACTIVITY_COMPLETED, handleSync);
+        const sub3 = DeviceEventEmitter.addListener(SyncEvents.NOTE_ADDED, handleSync);
+        return () => {
+            sub1.remove();
+            sub2.remove();
+            sub3.remove();
+        };
+    }, [id, fetchData]);
 
     useFocusEffect(
         useCallback(() => {

@@ -23,10 +23,11 @@ export interface ActivityTimelineTabProps {
     onAddActivity?: () => void;
 }
 
-type FilterKey = "all" | "call" | "task" | "note" | "visit" | "whatsapp" | "audit";
+type FilterKey = "all" | "feedback" | "call" | "task" | "note" | "visit" | "whatsapp" | "audit";
 
 const FILTERS: { key: FilterKey; label: string }[] = [
     { key: "all", label: "All" },
+    { key: "feedback", label: "Feedback" },
     { key: "call", label: "Calls" },
     { key: "task", label: "Tasks" },
     { key: "note", label: "Notes" },
@@ -109,6 +110,9 @@ export default function ActivityTimelineTab({
             const details = act?.metadata?.details || act?.details || {};
             const isAudit = act?.source === "audit" || typeLower === "system_log";
             if (activeFilter === "audit") return isAudit;
+            if (activeFilter === "feedback") {
+                return typeLower.includes("feedback") || details?.formSource === "InventoryFeedbackForm";
+            }
             if (activeFilter === "call") return typeLower.includes("call");
             if (activeFilter === "task") {
                 return typeLower.includes("task") || (Array.isArray(details?.tasks) && details.tasks.length > 0);
@@ -247,6 +251,9 @@ export default function ActivityTimelineTab({
                         } else if (isTask) {
                             dotColor = "#F59E0B";
                             prefixColor = "#D97706";
+                        } else if (typeLower.includes("feedback")) {
+                            dotColor = "#EC4899";
+                            prefixColor = "#DB2777";
                         } else if (typeLower.includes("call")) {
                             dotColor = "#06B6D4";
                             prefixColor = "#0891B2";
@@ -278,6 +285,8 @@ export default function ActivityTimelineTab({
 
                         const noteParts = [
                             act?.description,
+                            details?.agenda,
+                            details?.feedback,
                             details?.note,
                             details?.remarks,
                             act?.metadata?.completionResult,
@@ -287,17 +296,22 @@ export default function ActivityTimelineTab({
                         const durationVal = details?.duration !== undefined && details?.duration !== null
                             ? `Duration: ${details.duration}${typeof details.duration === "number" ? " sec" : ""}`
                             : "";
-                        const resolvedReason = details?.reason ? resolveDisplayValue(details.reason, { ...displayOpts, fallback: "" }) : "";
-                        const resolvedOutcome = details?.outcome || details?.outcomeId
-                            ? resolveDisplayValue(details?.outcome || details?.outcomeId, { ...displayOpts, fallback: "" })
+                        const resolvedReason = details?.reason || details?.specificReason
+                            ? resolveDisplayValue(details?.reason || details?.specificReason, { ...displayOpts, fallback: "" })
+                            : "";
+                        const resolvedOutcome = details?.outcome || details?.result || details?.outcomeId
+                            ? resolveDisplayValue(details?.outcome || details?.result || details?.outcomeId, { ...displayOpts, fallback: "" })
                             : "";
                         const resolvedPurpose = details?.purpose
                             ? resolveDisplayValue(details.purpose, { ...displayOpts, fallback: "" })
                             : "";
+                        const unitBadgeText = details?.unitNo
+                            ? `Unit ${details.unitNo}${details?.project ? ` (${details.project})` : ""}`
+                            : "";
                         const reasonText = resolvedReason ? `Reason: ${resolvedReason}` : "";
                         const outcomeText = resolvedOutcome ? `Outcome: ${resolvedOutcome}` : "";
                         const purposeText = resolvedPurpose ? `Purpose: ${resolvedPurpose}` : "";
-                        const secondaryText = [purposeText, outcomeText, reasonText, durationVal, ...noteParts].filter(Boolean).join(" • ");
+                        const secondaryText = [unitBadgeText, purposeText, outcomeText, reasonText, durationVal, ...noteParts].filter(Boolean).join(" • ");
 
                         const subtasks = Array.isArray(details?.tasks) ? details.tasks : [];
                         const taskPriority = resolveDisplayValue(details?.priority || act?.priority, { ...displayOpts, fallback: "" });

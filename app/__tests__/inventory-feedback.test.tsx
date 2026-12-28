@@ -113,7 +113,7 @@ describe('InventoryFeedbackScreen Web CRM Parity', () => {
                 projectName: 'Sector 17 Kurukshetra',
                 category: { lookup_value: 'Commercial' },
                 subCategory: { lookup_value: 'Booth' },
-                owners: [{ name: 'Harish Verma', phones: [{ number: '9812345678' }], emails: [{ address: 'harish@example.com' }] }],
+                owners: [{ _id: 'contact-owner-1', name: 'Harish Verma', phones: [{ number: '9812345678' }], emails: [{ address: 'harish@example.com' }] }],
                 status: 'Active',
             },
         });
@@ -189,8 +189,49 @@ describe('InventoryFeedbackScreen Web CRM Parity', () => {
                     ]),
                 })
             );
-            expect(addActivity).toHaveBeenCalled();
+            expect(addActivity).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    entityType: 'Inventory',
+                    entityId: 'inv-500',
+                    status: 'Pending',
+                    relatedTo: expect.arrayContaining([
+                        expect.objectContaining({ id: 'inv-500', model: 'Inventory' }),
+                        expect.objectContaining({ id: 'contact-owner-1', model: 'Contact', mobile: '9812345678' }),
+                    ]),
+                    participants: expect.arrayContaining([
+                        expect.objectContaining({ name: 'Harish Verma', mobile: '9812345678' }),
+                    ]),
+                }),
+                expect.anything()
+            );
             expect(api.post).not.toHaveBeenCalledWith('/sms-gateway/send', expect.anything());
+        });
+    }, 15000);
+
+    it('allows manually toggling Schedule Follow-up switch OFF when auto-enabled and ON when auto-disabled', async () => {
+        const { getByText, getByTestId, queryByText } = render(<InventoryFeedbackScreen />);
+
+        await waitFor(() => expect(getByText('Interested / Hot')).toBeTruthy(), { timeout: 5000 });
+
+        // Interested / Hot auto-enables Schedule Follow-up
+        fireEvent.press(getByText('Interested / Hot'));
+        await waitFor(() => expect(getByTestId('schedule-followup-switch').props.value).toBe(true));
+
+        // Toggling OFF must stick and hide follow-up box
+        fireEvent(getByTestId('schedule-followup-switch'), 'valueChange', false);
+        await waitFor(() => {
+            expect(getByTestId('schedule-followup-switch').props.value).toBe(false);
+            expect(queryByText('ACTION TYPE')).toBeNull();
+        });
+
+        // Not Interested auto-disables Schedule Follow-up, and toggling ON must stick
+        fireEvent.press(getByText('Not Interested'));
+        await waitFor(() => expect(getByTestId('schedule-followup-switch').props.value).toBe(false));
+
+        fireEvent(getByTestId('schedule-followup-switch'), 'valueChange', true);
+        await waitFor(() => {
+            expect(getByTestId('schedule-followup-switch').props.value).toBe(true);
+            expect(getByText('ACTION TYPE')).toBeTruthy();
         });
     }, 15000);
 });

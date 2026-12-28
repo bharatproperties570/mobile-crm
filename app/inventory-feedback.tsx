@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    TextInput, ActivityIndicator, Alert, SafeAreaView, Switch, Platform, KeyboardAvoidingView, Linking
+    TextInput, ActivityIndicator, Alert, Switch, Platform, KeyboardAvoidingView, Linking
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from "@/context/ThemeContext";
@@ -24,15 +25,53 @@ import {
 } from "@/services/communication.service";
 import api from "@/services/api";
 import { createIdempotencyKey } from "@/services/offlineQueue.service";
+import { emitSyncEvent, SyncEvents } from "@/utils/sync-events";
 import { buildFeedbackAutomationMessages } from "@/utils/inventoryFeedbackTemplates";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 
 const CACHE_KEY_PREFIX = "@cache_inv_feedback_";
 
+function combineFollowUpDueDate(dateStr?: string, timeStr?: string): string {
+    const cleanDate = String(dateStr || '').trim();
+    if (!cleanDate) return new Date().toISOString();
+    const cleanTime = String(timeStr || '10:00').trim();
+    const ampmMatch = cleanTime.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    let hh = '10';
+    let mm = '00';
+    if (ampmMatch) {
+        let h = parseInt(ampmMatch[1], 10);
+        const m = ampmMatch[2];
+        const mer = ampmMatch[3].toUpperCase();
+        if (mer === 'PM' && h < 12) h += 12;
+        if (mer === 'AM' && h === 12) h = 0;
+        hh = String(h).padStart(2, '0');
+        mm = m;
+    } else {
+        const hhmmMatch = cleanTime.match(/^(\d{1,2}):(\d{2})/);
+        if (hhmmMatch) {
+            hh = String(Math.min(23, Math.max(0, parseInt(hhmmMatch[1], 10)))).padStart(2, '0');
+            mm = hhmmMatch[2];
+        }
+    }
+    const isoCandidate = `${cleanDate}T${hh}:${mm}:00+05:30`;
+    const parsed = new Date(isoCandidate);
+    return Number.isNaN(parsed.getTime()) ? cleanDate : parsed.toISOString();
+}
+
+function normalizeFollowUpActionType(raw?: string): string {
+    const clean = String(raw || '').trim();
+    if (!clean) return 'Call';
+    if (/^follow[-\s_]?up$/i.test(clean)) return 'Follow Up';
+    if (/^call[-\s_]?back$/i.test(clean)) return 'Call Back';
+    if (/^site[-\s_]?visit$/i.test(clean)) return 'Site Visit';
+    return clean;
+}
+
 export default function InventoryFeedbackScreen() {
     const { id, initialIntent } = useLocalSearchParams<{ id: string, initialIntent?: string }>();
     const router = useRouter();
+    const insets = typeof useSafeAreaInsets === 'function' ? useSafeAreaInsets() : { top: 0, bottom: 0, left: 0, right: 0 };
     const { theme } = useTheme();
     const { getLookupValue } = useLookup();
     const getLookupValueRef = useRef(getLookupValue);
@@ -186,21 +225,54 @@ export default function InventoryFeedbackScreen() {
         loadData();
     }, [id, isAuthenticated, userId, sessionGeneration, cleanupUncertain]);
 
+    // Effect 1: Apply Outcome/Reason Rules ONLY when Outcome, Reason, or MasterFields changes.
+    // Never runs when the user manually flips the Follow-up Switch or edits date/time/triggers!
+    useEffect(() => {
+        if (!formData.result || !inventory) return;
+        const rule = masterFields?.feedbackRules?.[formData.result]?.[formData.reason] || {};
+
+        if (rule.sendWhatsapp !== undefined || rule.sendSms !== undefined || rule.sendEmail !== undefined) {
+            setActiveTriggers(prev => ({
+                ...prev,
+                whatsapp: rule.sendWhatsapp ?? prev.whatsapp,
+                sms: rule.sendSms ?? prev.sms,
+                email: rule.sendEmail ?? prev.email
+            }));
+        } else if (rule.sendMsg === false) {
+            setActiveTriggers({ whatsapp: false, sms: false, email: false });
+        }
+
+        if (rule.inventoryStatus === 'InActive') {
+            setFormData(prev => ({ ...prev, markAsSold: true }));
+        } else if (rule.inventoryStatus === 'Active') {
+            setFormData(prev => ({ ...prev, markAsSold: false }));
+        }
+
+        // Auto Follow-up Default Logic (matching Web CRM InventoryFeedbackModal)
+        const followUpOutcomes = ['Follow Up', 'Interested', 'Call Back', 'Budget Issue', 'Need Time', 'Rescheduled', 'Interested / Warm', 'Interested / Hot', 'Request Call Back'];
+        if (rule.actionType === 'None') {
+            setScheduleFollowUp(false);
+        } else if (rule.actionType) {
+            setScheduleFollowUp(true);
+            setFormData(prev => ({ ...prev, nextActionType: rule.actionType }));
+        } else if (followUpOutcomes.includes(formData.result) || (formData.result === 'Not Interested' && formData.reason === 'Not Selling but Buying')) {
+            setScheduleFollowUp(true);
+        } else if (formData.result === 'Not Interested' || formData.result === 'Wrong Number / Invalid') {
+            setScheduleFollowUp(false);
+        }
+    }, [formData.result, formData.reason, inventory, masterFields]);
+
+    // Effect 2: Keep automation preview channel valid when triggers change
+    useEffect(() => {
+        if (activeTriggers[previewChannel]) return;
+        if (activeTriggers.whatsapp) setPreviewChannel('whatsapp');
+        else if (activeTriggers.sms) setPreviewChannel('sms');
+        else if (activeTriggers.email) setPreviewChannel('email');
+    }, [activeTriggers, previewChannel]);
+
+    // Effect 3: Rebuild interpolated message previews cleanly without touching Switch/Trigger state
     useEffect(() => {
         if (formData.result && inventory) {
-            const rule = masterFields?.feedbackRules?.[formData.result]?.[formData.reason] || {};
-
-            if (rule.sendWhatsapp !== undefined || rule.sendSms !== undefined || rule.sendEmail !== undefined) {
-                setActiveTriggers(prev => ({
-                    ...prev,
-                    whatsapp: rule.sendWhatsapp ?? prev.whatsapp,
-                    sms: rule.sendSms ?? prev.sms,
-                    email: rule.sendEmail ?? prev.email
-                }));
-            } else if (rule.sendMsg === false) {
-                setActiveTriggers({ whatsapp: false, sms: false, email: false });
-            }
-
             const built = buildFeedbackAutomationMessages(
                 {
                     inventory,
@@ -229,29 +301,6 @@ export default function InventoryFeedbackScreen() {
             setWaTemplateName(built.waTemplateName);
             setSmsTemplateId(built.smsTemplateId);
             setWaTemplateComponents(built.waTemplateComponents);
-
-            if (rule.inventoryStatus === 'InActive') {
-                setFormData(prev => ({ ...prev, markAsSold: true }));
-            } else if (rule.inventoryStatus === 'Active') {
-                setFormData(prev => ({ ...prev, markAsSold: false }));
-            }
-
-            if (activeTriggers.whatsapp) setPreviewChannel('whatsapp');
-            else if (activeTriggers.sms) setPreviewChannel('sms');
-            else if (activeTriggers.email) setPreviewChannel('email');
-            
-            // Auto Follow-up Logic (matching Web CRM InventoryFeedbackModal)
-            const followUpOutcomes = ['Follow Up', 'Interested', 'Call Back', 'Budget Issue', 'Need Time', 'Rescheduled', 'Interested / Warm', 'Interested / Hot', 'Request Call Back'];
-            if (rule.actionType === 'None') {
-                setScheduleFollowUp(false);
-            } else if (rule.actionType) {
-                setScheduleFollowUp(true);
-                setFormData(prev => ({ ...prev, nextActionType: rule.actionType }));
-            } else if (followUpOutcomes.includes(formData.result) || (formData.result === 'Not Interested' && formData.reason === 'Not Selling but Buying')) {
-                setScheduleFollowUp(true);
-            } else if (formData.result === 'Not Interested' || formData.result === 'Wrong Number / Invalid') {
-                setScheduleFollowUp(false);
-            }
         }
     }, [
         formData.result,
@@ -273,22 +322,81 @@ export default function InventoryFeedbackScreen() {
         user?.phone,
     ]);
 
-    const ownersList: any[] = [];
-    const addUniqueEntry = (name: string, role: string, mobile?: string, email?: string) => {
-        if (!name || name === 'undefined' || name === 'null') return;
-        if (!ownersList.some(o => o.name === name)) {
-            ownersList.push({ name, role, label: `${name} (${role})`, mobile, email });
+    const ownersList: Array<{
+        contactId?: string;
+        leadId?: string;
+        name: string;
+        role: string;
+        label: string;
+        mobile?: string;
+        email?: string;
+    }> = [];
+    const addUniqueEntry = (
+        name: string,
+        role: string,
+        mobile?: string,
+        email?: string,
+        contactId?: string,
+        leadId?: string
+    ) => {
+        const cleanName = String(name || '').trim();
+        if (!cleanName || cleanName === 'undefined' || cleanName === 'null') return;
+        const cleanCid = contactId ? String(contactId).trim() : undefined;
+        const cleanLid = leadId ? String(leadId).trim() : undefined;
+        const existing = ownersList.find(
+            o => (cleanCid && o.contactId === cleanCid) || o.name.toLowerCase() === cleanName.toLowerCase()
+        );
+        if (!existing) {
+            ownersList.push({
+                contactId: cleanCid,
+                leadId: cleanLid,
+                name: cleanName,
+                role,
+                label: `${cleanName} (${role})`,
+                mobile,
+                email
+            });
+        } else {
+            if (!existing.contactId && cleanCid) existing.contactId = cleanCid;
+            if (!existing.leadId && cleanLid) existing.leadId = cleanLid;
+            if (!existing.mobile && mobile) existing.mobile = mobile;
+            if (!existing.email && email) existing.email = email;
         }
     };
 
     if (inventory) {
         if (inventory.owners && Array.isArray(inventory.owners)) {
-            inventory.owners.forEach((o: any) => addUniqueEntry(o.name || o.fullName, o.role || 'Owner', o.phones?.[0]?.number || o.phone || o.mobile, o.emails?.[0]?.address || o.email));
+            inventory.owners.forEach((o: any) => {
+                if (!o) return;
+                const oName = [o.name, o.surname].filter(Boolean).join(' ').trim() || o.fullName || o.ownerName;
+                const cid = typeof o === 'string' ? o : (o._id || o.id);
+                addUniqueEntry(
+                    oName,
+                    o.role || 'Owner',
+                    o.phones?.[0]?.number || o.phone || o.mobile,
+                    o.emails?.[0]?.address || o.email,
+                    cid,
+                    o.leadId
+                );
+            });
         }
-        addUniqueEntry(inventory.ownerName, 'Owner', inventory.ownerPhone, inventory.ownerEmail);
+        addUniqueEntry(inventory.ownerName, 'Owner', inventory.ownerPhone, inventory.ownerEmail, inventory.ownerId, inventory.leadId);
         
         if (inventory.associates && Array.isArray(inventory.associates)) {
-            inventory.associates.forEach((a: any) => addUniqueEntry(a.name || a.contact?.name || a.fullName, a.relationship || a.role || 'Associate', a.mobile || a.phone || a.contact?.mobile, a.email || a.contact?.email));
+            inventory.associates.forEach((a: any) => {
+                if (!a) return;
+                const cObj = a.contact && typeof a.contact === 'object' ? a.contact : null;
+                const aName = [cObj?.name, cObj?.surname].filter(Boolean).join(' ').trim() || a.name || cObj?.fullName || a.fullName;
+                const cid = cObj?._id || cObj?.id || (typeof a.contact === 'string' ? a.contact : undefined) || a._id || a.id;
+                addUniqueEntry(
+                    aName,
+                    a.relationship || a.role || 'Associate',
+                    a.mobile || a.phone || cObj?.phones?.[0]?.number || cObj?.mobile,
+                    a.email || cObj?.emails?.[0]?.address || cObj?.email,
+                    cid,
+                    cObj?.leadId || a.leadId
+                );
+            });
         }
         addUniqueEntry(inventory.associatedContact, 'Associate', inventory.associatedPhone, inventory.associatedEmail);
     }
@@ -336,15 +444,24 @@ export default function InventoryFeedbackScreen() {
 
             const interactionActor = formData.selectedOwner ? `${formData.selectedOwner} (${formData.selectedOwnerRole})` : 'Mobile User';
             
+            const matchedOwnerForSave = ownersList.find(o => o.name === formData.selectedOwner) || ownersList[0];
+            const selectedMobile = matchedOwnerForSave?.mobile || inventory?.ownerPhone || inventory?.associatedPhone || '';
+            const selectedEmail = matchedOwnerForSave?.email || inventory?.ownerEmail || inventory?.associatedEmail || '';
+
             const newInteraction = {
                 note: `${formData.result}${formData.reason ? ` (${formData.reason})` : ''} - ${formData.feedback || 'No additional notes'}`,
                 actor: formData.selectedOwner || 'Mobile User',
                 details: { 
                     result: formData.result, 
+                    outcome: formData.result,
                     reason: formData.reason,
+                    specificReason: formData.reason,
                     feedback: formData.feedback,
                     owner: formData.selectedOwner,
-                    ownerRole: formData.selectedOwnerRole
+                    ownerRole: formData.selectedOwnerRole,
+                    ownerId: matchedOwnerForSave?.contactId,
+                    mobile: selectedMobile,
+                    email: selectedEmail
                 }
             };
 
@@ -379,11 +496,44 @@ export default function InventoryFeedbackScreen() {
                 const activeChannels = Object.entries(activeTriggers).filter(([_, active]) => active).map(([key]) => key);
                 
                 // Try to find the correct phone number
-                let recipientPhone = inventory.ownerPhone || inventory.associatedPhone || '';
-                const matchedOwner = ownersList.find(o => o.name === formData.selectedOwner);
-                if (matchedOwner && matchedOwner.mobile) {
-                    recipientPhone = matchedOwner.mobile;
+                let recipientPhone = selectedMobile;
+                const matchedOwner = matchedOwnerForSave;
+                const unitLabel = inventory.unitNo || inventory.unitNumber || String(id);
+                const relatedToEntities: Array<{ id: string; name: string; model: string; mobile?: string }> = [
+                    { id: String(inventory._id || id), name: unitLabel, model: 'Inventory' }
+                ];
+                const contactIdsToNotify: string[] = [];
+                const leadIdsToNotify: string[] = [];
+                const orderedOwners = matchedOwner
+                    ? [matchedOwner, ...ownersList.filter(o => o !== matchedOwner)]
+                    : ownersList;
+                for (const entry of orderedOwners) {
+                    if (entry.contactId && !relatedToEntities.some(r => String(r.id) === String(entry.contactId))) {
+                        relatedToEntities.push({
+                            id: String(entry.contactId),
+                            name: entry.name,
+                            model: 'Contact',
+                            ...(entry.mobile ? { mobile: entry.mobile } : {}),
+                        });
+                        contactIdsToNotify.push(String(entry.contactId));
+                    }
+                    if (entry.leadId && !relatedToEntities.some(r => String(r.id) === String(entry.leadId))) {
+                        relatedToEntities.push({
+                            id: String(entry.leadId),
+                            name: entry.name,
+                            model: 'Lead',
+                            ...(entry.mobile ? { mobile: entry.mobile } : {}),
+                        });
+                        leadIdsToNotify.push(String(entry.leadId));
+                    }
                 }
+                const activityParticipants = [
+                    {
+                        name: formData.selectedOwner || matchedOwner?.name || 'Owner',
+                        ...(recipientPhone ? { mobile: recipientPhone } : {}),
+                        ...(selectedEmail ? { email: selectedEmail } : {}),
+                    },
+                ];
 
                 for (const channel of activeChannels) {
                     const activityType = channel === 'whatsapp' ? 'WhatsApp' : channel === 'sms' ? 'SMS' : 'Email';
@@ -466,13 +616,25 @@ export default function InventoryFeedbackScreen() {
                         priority: 'Normal',
                         entityType: 'Inventory',
                         entityId: id,
-                        dueDate: new Date().toISOString().split('T')[0],
-                        relatedTo: [{ id: inventory._id, name: inventory.unitNo, model: 'Inventory' }],
-                        participants: [{ name: formData.selectedOwner, mobile: recipientPhone }],
+                        ...(userId ? { assignedTo: userId } : {}),
+                        dueDate: new Date().toISOString(),
+                        relatedTo: relatedToEntities,
+                        participants: activityParticipants,
                         description: dispatchSuccess 
                             ? `Auto ${activityType} dispatched to ${formData.selectedOwner}: ${messageContent}` 
                             : `${activityType} dispatch failed: ${errorMsg}`,
-                        details: { feedback: formData.result, message: messageContent, formSource: 'InventoryFeedbackForm', dispatchSuccess }
+                        details: {
+                            feedback: formData.result,
+                            outcome: formData.result,
+                            specificReason: formData.reason,
+                            message: messageContent,
+                            project: inventory.projectName,
+                            block: inventory.block,
+                            unitNo: unitLabel,
+                            inventoryId: String(inventory._id || id),
+                            formSource: 'InventoryFeedbackForm',
+                            dispatchSuccess,
+                        }
                     }, { idempotencyKey: activityKeyMapRef.current[channelKeySlot] })
                         .then(() => { delete activityKeyMapRef.current[channelKeySlot]; })
                         .catch(e => console.warn("Failed to log activity", e));
@@ -484,22 +646,57 @@ export default function InventoryFeedbackScreen() {
                     if (!activityKeyMapRef.current[followupSlot]) {
                         activityKeyMapRef.current[followupSlot] = createIdempotencyKey('inv_fb_followup');
                     }
+                    const followUpType = normalizeFollowUpActionType(formData.nextActionType);
+                    const followUpDueDate = combineFollowUpDueDate(formData.nextActionDate, formData.nextActionTime);
                     await addActivity({
-                        type: formData.nextActionType || 'Call',
-                        subject: `Follow-up: ${formData.nextActionType || 'Call'} for Unit ${inventory.unitNo}`,
+                        type: followUpType,
+                        subject: `Follow-up: ${followUpType} for Unit ${unitLabel}`,
                         status: 'Pending',
                         priority: 'High',
                         entityType: 'Inventory',
                         entityId: id,
-                        dueDate: formData.nextActionDate,
+                        ...(userId ? { assignedTo: userId } : {}),
+                        dueDate: followUpDueDate,
                         dueTime: formData.nextActionTime,
-                        relatedTo: [{ id: inventory._id, name: inventory.unitNo, model: 'Inventory' }],
-                        participants: [{ name: formData.selectedOwner }],
-                        description: `Follow up with ${formData.selectedOwner} regarding Unit ${inventory.unitNo}`,
-                        details: { agenda: `${formData.nextActionType} to discuss ${formData.result}`, formSource: 'InventoryFeedbackForm' }
+                        relatedTo: relatedToEntities,
+                        participants: activityParticipants,
+                        description: `Follow up with ${formData.selectedOwner || 'Owner'} regarding Unit ${unitLabel}${inventory.projectName ? ` (${inventory.projectName})` : ''}${formData.feedback ? ` - ${formData.feedback}` : ''}`,
+                        details: {
+                            agenda: `${followUpType} to discuss ${formData.result}${formData.reason ? ` (${formData.reason})` : ''}`,
+                            outcome: formData.result,
+                            specificReason: formData.reason,
+                            feedback: formData.feedback,
+                            project: inventory.projectName,
+                            block: inventory.block,
+                            unitNo: unitLabel,
+                            inventoryId: String(inventory._id || id),
+                            scheduledFor: 'Follow Up',
+                            formSource: 'InventoryFeedbackForm',
+                        }
                     }, { idempotencyKey: activityKeyMapRef.current[followupSlot] })
                         .then(() => { delete activityKeyMapRef.current[followupSlot]; })
                         .catch(e => console.warn("Failed to log follow-up", e));
+                }
+
+                AsyncStorage.removeItem(`${CACHE_KEY_PREFIX}${id}`).catch(() => {});
+                emitSyncEvent(SyncEvents.INVENTORY_UPDATED, {
+                    id: String(id),
+                    entityId: String(id),
+                    feedbackSaved: true,
+                    contactIds: contactIdsToNotify,
+                    leadIds: leadIdsToNotify,
+                });
+                emitSyncEvent(SyncEvents.ACTIVITY_COMPLETED, {
+                    entityId: String(id),
+                    contactIds: contactIdsToNotify,
+                    leadIds: leadIdsToNotify,
+                    formSource: 'InventoryFeedbackForm',
+                });
+                for (const cid of contactIdsToNotify) {
+                    emitSyncEvent(SyncEvents.CONTACT_UPDATED, { id: cid, entityId: cid });
+                }
+                for (const lid of leadIdsToNotify) {
+                    emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: lid, entityId: lid });
                 }
 
                 Alert.alert("Success", "Feedback and automated activities recorded", [
@@ -585,10 +782,14 @@ export default function InventoryFeedbackScreen() {
             />
 
             <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-                <ScrollView contentContainerStyle={styles.scroll}>
+                <ScrollView
+                    contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 16) + 28 }]}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={false}
+                >
                     {/* Action Buttons dynamically showing based on intent */}
                     {(showDealButton || showLeadButton) && (
-                        <View style={{ flexDirection: 'row', gap: 12, marginBottom: 16 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
                             {showDealButton && (
                                 <TouchableOpacity
                                     onPress={() => router.push({ pathname: "/add-deal", params: { inventoryId: String(id || ""), projectName: String(inventory?.projectName || ""), unitNo: String(inventory?.unitNo || inventory?.unitNumber || "") } })}
@@ -611,12 +812,12 @@ export default function InventoryFeedbackScreen() {
                     )}
 
                     <View style={[styles.infoCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                            <View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                            <View style={{ flex: 1, flexShrink: 1 }}>
                                 <Text style={[styles.unitLabel, { color: theme.textLight }]}>PROPERTY INFO</Text>
                                 <Text style={[styles.unitValue, { color: theme.text }]}>Unit {inventory?.unitNumber || inventory?.unitNo || "N/A"} - {inventory?.projectName || inventory?.area || "Unknown Project"}</Text>
                             </View>
-                            <View style={{ alignItems: 'flex-end' }}>
+                            <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
                                 <Text style={[styles.unitLabel, { color: theme.textLight }]}>TARGET STATUS</Text>
                                 <View style={[styles.statusBadge, { borderColor: targetStatusColor, backgroundColor: targetStatusColor + '20' }]}>
                                     <View style={[styles.statusDot, { backgroundColor: targetStatusColor }]} />
@@ -712,8 +913,21 @@ export default function InventoryFeedbackScreen() {
 
                     {/* Follow-up */}
                     <View style={styles.switchRow}>
-                        <Text style={[styles.switchLabel, { color: theme.text }]}>Schedule Follow-up?</Text>
-                        <Switch value={scheduleFollowUp} onValueChange={setScheduleFollowUp} trackColor={{ true: '#2563EB' }} />
+                        <TouchableOpacity
+                            activeOpacity={0.7}
+                            onPress={() => setScheduleFollowUp(prev => !prev)}
+                            style={{ flex: 1, paddingVertical: 4 }}
+                        >
+                            <Text style={[styles.switchLabel, { color: theme.text }]}>Schedule Follow-up?</Text>
+                        </TouchableOpacity>
+                        <Switch
+                            testID="schedule-followup-switch"
+                            accessibilityLabel="Schedule Follow-up"
+                            value={scheduleFollowUp}
+                            onValueChange={(nextVal) => setScheduleFollowUp(Boolean(nextVal))}
+                            trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
+                            thumbColor="#FFFFFF"
+                        />
                     </View>
 
                     {scheduleFollowUp && (
@@ -747,7 +961,7 @@ export default function InventoryFeedbackScreen() {
                 </ScrollView>
             </KeyboardAvoidingView>
 
-            <View style={[styles.footer, { backgroundColor: theme.background, borderTopColor: theme.border }]}>
+            <View style={[styles.footer, { backgroundColor: theme.background, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 16) }]}>
                 <TouchableOpacity style={[styles.saveBtn, { backgroundColor: "#0B1E3D" }]} onPress={handleSave} disabled={saving}>
                     {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>Save Update</Text>}
                 </TouchableOpacity>
@@ -763,11 +977,11 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: '700' },
     backBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
     quickBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center' },
-    heroQuickRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
-    heroQuickBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+    heroQuickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+    heroQuickBtn: { flexBasis: '47%', flexGrow: 1, minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
     heroQuickText: { fontSize: 12, fontWeight: '700', color: '#E2E8F0' },
-    scroll: { padding: 16, paddingBottom: 100 },
-    infoCard: { padding: 16, borderRadius: 16, borderLeftWidth: 4, marginBottom: 20 },
+    scroll: { padding: 16, paddingBottom: 40 },
+    infoCard: { padding: 16, borderRadius: 16, borderWidth: 1, borderLeftWidth: 4, marginBottom: 20 },
     unitLabel: { fontSize: 10, fontWeight: '800', marginBottom: 4, letterSpacing: 0.5 },
     unitValue: { fontSize: 16, fontWeight: '700' },
     statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1 },

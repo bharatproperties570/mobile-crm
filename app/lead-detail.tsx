@@ -522,11 +522,13 @@ export default function LeadDetailScreen() {
         const sub1 = DeviceEventEmitter.addListener(SyncEvents.ACTIVITY_COMPLETED, handleSync);
         const sub2 = DeviceEventEmitter.addListener(SyncEvents.LEAD_UPDATED, handleSync);
         const sub3 = DeviceEventEmitter.addListener(SyncEvents.NOTE_ADDED, handleSync);
+        const sub4 = DeviceEventEmitter.addListener(SyncEvents.INVENTORY_UPDATED, handleSync);
 
         return () => {
             sub1.remove();
             sub2.remove();
             sub3.remove();
+            sub4.remove();
         };
     }, [fetchData]);
 

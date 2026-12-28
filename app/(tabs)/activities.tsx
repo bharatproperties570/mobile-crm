@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, memo, useMemo, useRef } from "react";
 import {
     View, Text, StyleSheet, TouchableOpacity,
-    ActivityIndicator, RefreshControl, TextInput, Alert, Vibration, Linking, Modal, Pressable, Animated, StatusBar, ScrollView
+    ActivityIndicator, RefreshControl, TextInput, Alert, Vibration, Linking, Modal, Pressable, Animated, StatusBar, ScrollView, DeviceEventEmitter
 } from "react-native";
+import { SyncEvents } from "@/utils/sync-events";
 import { FlashList } from "@shopify/flash-list";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -525,10 +526,27 @@ export default function ActivitiesScreen() {
         });
     }, [typeFilter, statusFilter, advFilters, sortConfig, setHookFilters]);
 
+    const needsSyncRefreshRef = useRef(false);
+
+    useEffect(() => {
+        const handleSync = () => {
+            lastFetchTime.current = 0;
+            needsSyncRefreshRef.current = true;
+            reloadActivities(1);
+        };
+        const sub1 = DeviceEventEmitter.addListener(SyncEvents.ACTIVITY_COMPLETED, handleSync);
+        const sub2 = DeviceEventEmitter.addListener(SyncEvents.INVENTORY_UPDATED, handleSync);
+        return () => {
+            sub1.remove();
+            sub2.remove();
+        };
+    }, [reloadActivities]);
+
     useFocusEffect(
         React.useCallback(() => {
             const now = Date.now();
-            if (lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000)) {
+            if (needsSyncRefreshRef.current || (lastFetchTime.current > 0 && (now - lastFetchTime.current > 120000))) {
+                needsSyncRefreshRef.current = false;
                 reloadActivities(1);
             }
         }, [reloadActivities])
