@@ -50,10 +50,10 @@ export const DEFAULT_BOOKING_FILTERS: BookingFilters = {
 };
 
 export const DEFAULT_BOOKING_SORT: BookingSortConfig = {
-    sortBy: 'bookingDate',
-    sortOrder: -1,
-    label: 'Latest Booking Date',
-    icon: 'time-outline',
+    sortBy: 'unitNo',
+    sortOrder: 1,
+    label: 'Unit Sequence',
+    icon: 'grid-outline',
 };
 
 export const BOOKING_STATUS_OPTIONS = [
@@ -132,6 +132,7 @@ export const BOOKING_DATE_PRESET_OPTIONS = [
 ];
 
 export const BOOKING_SORT_OPTIONS: BookingSortConfig[] = [
+    { sortBy: 'unitNo', sortOrder: 1, label: 'Unit Sequence', icon: 'grid-outline' },
     { sortBy: 'bookingDate', sortOrder: -1, label: 'Latest Booking Date', icon: 'time-outline' },
     { sortBy: 'bookingDate', sortOrder: 1, label: 'Oldest Booking Date', icon: 'hourglass-outline' },
     { sortBy: 'totalDealAmount', sortOrder: -1, label: 'Highest Deal Value', icon: 'trending-up-outline' },
@@ -333,8 +334,8 @@ export const buildBookingApiParams = (
         limit: 50,
         includeFacets: 'true',
         includeStats: 'true',
-        sortBy: sortConfig.sortBy || 'bookingDate',
-        sortOrder: sortConfig.sortOrder ?? -1,
+        sortBy: sortConfig.sortBy || 'unitNo',
+        sortOrder: sortConfig.sortOrder ?? 1,
     };
 
     if (s.type) params.type = s.type;
@@ -530,6 +531,14 @@ export const sortBookingsLocally = (
     const by = sortConfig?.sortBy || 'bookingDate';
 
     return arr.sort((a, b) => {
+        if (by === 'unitNo') {
+            const ua = String(a?.property?.unitNo || a?.property?.unitNumber || a?.property?.unit || a?.unitNumber || a?.unitNo || a?.applicationNo || '').trim();
+            const ub = String(b?.property?.unitNo || b?.property?.unitNumber || b?.property?.unit || b?.unitNumber || b?.unitNo || b?.applicationNo || '').trim();
+            if (!ua && !ub) return 0;
+            if (!ua) return 1;
+            if (!ub) return -1;
+            return ua.localeCompare(ub, undefined, { numeric: true, sensitivity: 'base' }) * order;
+        }
         if (by === 'health') {
             const wa = HEALTH_WEIGHT[computeBookingHealthLabel(a)] || 1;
             const wb = HEALTH_WEIGHT[computeBookingHealthLabel(b)] || 1;

@@ -17,9 +17,11 @@ import { safeApiCallSingle } from "@/services/api.helpers";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
 import { printBookingDocument } from "@/utils/bookingPrint";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
+import { AccountsRentalViews, type AccountsRentalMode } from "@/components/rental/AccountsRentalViews";
 import { refreshOverdueRentSchedules, expireOverdueReservations, generateRentObligations } from "@/services/rentalField.service";
 import { getRentalCommandTelemetry } from "@/services/dashboard.service";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
@@ -259,14 +261,16 @@ export default function BookingsScreen() {
     const mutedText = isDark ? (theme?.textMuted || theme?.textLight || '#94A3B8') : (theme?.textLight || theme?.textMuted || '#64748B');
     const accentBlue = accents.primary;
 
-    const normalizeBookingView = (raw?: string): 'Deals' | 'Ledger' | 'Analytics' => {
+    const normalizeBookingView = (raw?: string): 'Deals' | 'Ledger' | 'Accounts' | 'Analytics' => {
         const lower = String(raw || '').toLowerCase();
         if (lower === 'analytics') return 'Analytics';
+        if (lower === 'accounts' || lower === 'cashbook') return 'Accounts';
         if (lower === 'ledger') return 'Ledger';
         return 'Deals';
     };
 
-    const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>(() => normalizeBookingView(paramView));
+    const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Accounts' | 'Analytics'>(() => normalizeBookingView(paramView));
+    const [accountsTab, setAccountsTab] = useState<'sale' | AccountsRentalMode>('sale');
     const [rentalBatchBusy, setRentalBatchBusy] = useState('');
     const [rentalTelemetry, setRentalTelemetry] = useState<any>(null);
     const [stats, setStats] = useState<any>(null);
@@ -338,7 +342,7 @@ export default function BookingsScreen() {
         initialFilters: { activeFilters: { ...DEFAULT_BOOKING_FILTERS }, sortConfig: { ...DEFAULT_BOOKING_SORT } },
         limit: 20,
         debounceMs: 200,
-        cacheKey: "@cache_bookings_list_default_v1",
+        cacheKey: "@cache_bookings_list_default_v2",
         isDefaultFilterFn: (f) =>
             countActiveBookingFilters(f.activeFilters) === 0 &&
             f.sortConfig.sortBy === DEFAULT_BOOKING_SORT.sortBy &&
@@ -463,6 +467,57 @@ export default function BookingsScreen() {
 
     const isCustomSort = sortConfig.sortBy !== DEFAULT_BOOKING_SORT.sortBy || sortConfig.sortOrder !== DEFAULT_BOOKING_SORT.sortOrder;
 
+    const saleCashbookRows = useMemo(() => {
+        return (bookings || []).flatMap((b: any) => {
+            const leadFull = [b.lead?.name, b.lead?.surname].filter(Boolean).join(' ').trim();
+            const partyName = b.customer?.buyer?.name || leadFull || b.lead?.fullName || 'General Client';
+            const ref = b.applicationNo || b.id || (b._id ? `#${String(b._id).slice(-6).toUpperCase()}` : 'Booking');
+            const fallbackDate = b.bookingDate || b.dealDate || b.createdAt;
+            const schedule = Array.isArray(b.paymentSchedule) ? b.paymentSchedule : [];
+            const scheduleRows = schedule.flatMap((sch: any, sIdx: number) => {
+                if (Array.isArray(sch.transactions) && sch.transactions.length > 0) {
+                    return sch.transactions.map((t: any, tIdx: number) => ({
+                        _id: `${b._id}_sch_${sch._id || sIdx}_tx_${t._id || tIdx}`,
+                        bookingId: b._id,
+                        booking: b,
+                        clientName: partyName,
+                        reference: `${ref} • ${sch.paymentPurpose || sch.label || 'Installment'} • ${t.paymentMode || sch.paymentMode || 'Paid'}`,
+                        date: t.paidDate || t.date || sch.paidDate || fallbackDate,
+                        amount: Number(t.amount || 0),
+                        status: t.status || t.paymentMode || 'Paid',
+                    }));
+                }
+                if (Number(sch.paidAmount || 0) > 0) {
+                    return [{
+                        _id: `${b._id}_sch_${sch._id || sIdx}`,
+                        bookingId: b._id,
+                        booking: b,
+                        clientName: partyName,
+                        reference: `${ref} • ${sch.paymentPurpose || sch.label || 'Installment'}`,
+                        date: sch.paidDate || fallbackDate,
+                        amount: Number(sch.paidAmount || 0),
+                        status: sch.status || sch.paymentMode || 'Paid',
+                    }];
+                }
+                return [];
+            });
+            if (scheduleRows.length > 0) return scheduleRows;
+            if (Number(b.totalPaidAmount || 0) > 0) {
+                return [{
+                    _id: `${b._id}_paid`,
+                    bookingId: b._id,
+                    booking: b,
+                    clientName: partyName,
+                    reference: `${ref} • Collected`,
+                    date: fallbackDate,
+                    amount: Number(b.totalPaidAmount),
+                    status: 'Paid',
+                }];
+            }
+            return [];
+        }).filter((r: any) => r && r.amount > 0);
+    }, [bookings]);
+
     const activeFilterCount = useMemo(
         () => countActiveBookingFilters(activeFilters),
         [activeFilters]
@@ -539,6 +594,17 @@ export default function BookingsScreen() {
                                 </View>
                             </View>
                             <Text style={styles.subtitle}>Bookings, Collections & Ledger</Text>
+                        </View>
+
+                        <View style={styles.headerRightBtns}>
+                            <TouchableOpacity
+                                style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
+                                onPress={() => router.push("/add-booking" as any)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Add booking"
+                            >
+                                <HeaderAddIcon icon="document-text-outline" badgeBgColor={accents.primary} />
+                            </TouchableOpacity>
                         </View>
                     </View>
 
@@ -680,7 +746,7 @@ export default function BookingsScreen() {
 
             {/* Underlined Tab Strip matching Lead Details UI */}
             <SegmentedControl
-                tabs={['Deals', 'Ledger', 'Analytics']}
+                tabs={['Deals', 'Ledger', 'Accounts', 'Analytics']}
                 activeTab={viewState}
                 onTabChange={setViewState}
                 cardBg={cardBg}
@@ -898,6 +964,85 @@ export default function BookingsScreen() {
                         </View>
                     </View>
                 </ScrollView>
+            ) : viewState === 'Accounts' ? (
+                <View style={{ flex: 1 }}>
+                    <View style={{ backgroundColor: cardBg, borderBottomWidth: 1, borderBottomColor: cardBorder }}>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}>
+                            {[
+                                ['sale', 'Sale Ledger'],
+                                ['collections', 'Rent Collections'],
+                                ['statements', 'Owner Statements'],
+                                ['settlements', 'Settlements & 2230'],
+                                ['incentives', 'Incentives'],
+                            ].map(([tabKey, tabLabel]) => {
+                                const active = accountsTab === tabKey;
+                                const pillBg = tabKey === 'sale' ? accents.primary : '#0F766E';
+                                return (
+                                    <TouchableOpacity
+                                        key={tabKey}
+                                        onPress={() => setAccountsTab(tabKey as any)}
+                                        style={{
+                                            paddingHorizontal: 12,
+                                            paddingVertical: 7,
+                                            borderRadius: 10,
+                                            borderWidth: 1,
+                                            borderColor: active ? pillBg : cardBorder,
+                                            backgroundColor: active ? pillBg : subBoxBg,
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#FFFFFF' : secondaryText }}>
+                                            {tabLabel}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </ScrollView>
+                    </View>
+
+                    {accountsTab !== 'sale' ? (
+                        <AccountsRentalViews mode={accountsTab} />
+                    ) : (
+                        <FlashList
+                            data={saleCashbookRows}
+                            keyExtractor={(item: any) => String(item._id)}
+                            contentContainerStyle={styles.list}
+                            onEndReached={loadMore}
+                            onEndReachedThreshold={0.5}
+                            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefreshBookings(); fetchBookingStats(true); }} tintColor={accentBlue} />}
+                            renderItem={({ item }: any) => {
+                                const parsedDate = item.date ? new Date(item.date) : null;
+                                const dateLabel = parsedDate && !Number.isNaN(parsedDate.getTime()) && parsedDate.getFullYear() >= 2000
+                                    ? parsedDate.toLocaleDateString()
+                                    : '—';
+                                return (
+                                    <TouchableOpacity
+                                        activeOpacity={0.8}
+                                        onPress={() => handleBookingPress(item.booking)}
+                                        style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}
+                                    >
+                                        <View style={{ flex: 1, paddingRight: 10 }}>
+                                            <Text style={{ fontSize: 15, fontWeight: '800', color: primaryText }} numberOfLines={1}>{item.clientName}</Text>
+                                            <Text style={{ fontSize: 12, fontWeight: '600', color: secondaryText, marginTop: 3 }} numberOfLines={1}>{item.reference}</Text>
+                                            <Text style={{ fontSize: 11, color: mutedText, marginTop: 4 }}>{dateLabel}</Text>
+                                        </View>
+                                        <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                                            <Text style={{ fontSize: 16, fontWeight: '900', color: '#10B981' }}>+ ₹{Number(item.amount || 0).toLocaleString('en-IN')}</Text>
+                                            <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: '#10B98118' }}>
+                                                <Text style={{ fontSize: 10, fontWeight: '800', color: '#10B981' }}>{String(item.status || 'PAID').toUpperCase()}</Text>
+                                            </View>
+                                        </View>
+                                    </TouchableOpacity>
+                                );
+                            }}
+                            ListEmptyComponent={
+                                <View style={[styles.empty, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+                                    <Ionicons name="receipt-outline" size={48} color={accentBlue} />
+                                    <Text style={[styles.emptyText, { color: mutedText }]}>No collection transactions yet</Text>
+                                </View>
+                            }
+                        />
+                    )}
+                </View>
             ) : viewState === 'Ledger' ? (
                 <View style={{ flex: 1 }}>
                     {!selectedBookingForLedger ? (
@@ -1196,7 +1341,7 @@ export default function BookingsScreen() {
                     <Pressable style={[actionSheetStyles.sheetContainer, { backgroundColor: cardBg, borderColor: cardBorder, borderTopWidth: isDark ? 1 : 0, maxHeight: '78%' }]} onPress={() => {}}>
                         <ActionSheetHeader
                             title="Sort Bookings"
-                            subtitle="Order by date, deal value, balance & health"
+                            subtitle="Order by unit sequence, date, deal value, balance & health"
                             accentColor={accents.primary}
                             icon="swap-vertical"
                             onClose={() => setSortModalVisible(false)}
@@ -1262,6 +1407,7 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(59, 130, 246, 0.12)',
     },
     headerTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+    headerRightBtns: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     headerTitleLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     title: { fontSize: 22, fontWeight: "800", color: '#FFFFFF', letterSpacing: -0.3 },
     whiteCountBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 7 },

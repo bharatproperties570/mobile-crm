@@ -96,6 +96,8 @@ describe('ConversationScreen (Coexistence Parity)', () => {
           text: 'Replied directly from my WhatsApp Business App',
           sender: 'agent',
           time: '2026-12-27T10:00:00.000Z',
+          status: 'Failed',
+          error: 'Meta WhatsApp billing window closed',
           source: 'smb_message_echo',
           edited: true,
         },
@@ -138,5 +140,11 @@ describe('ConversationScreen (Coexistence Parity)', () => {
     expect(getByText('This message was deleted in WhatsApp')).toBeTruthy();
     expect(getByText('AI Paused — Manual human conversation active (WhatsApp Business App / CRM)')).toBeTruthy();
     expect(getByText('From: 📱 Bharat SMB App')).toBeTruthy();
+    expect(getByText('Failed · Retry')).toBeTruthy();
+    expect(getByText('Meta WhatsApp billing window closed')).toBeTruthy();
+    expect(getByText('WA API')).toBeTruthy();
+    expect(getByText('WA Web')).toBeTruthy();
+    expect(getByText('SMS')).toBeTruthy();
+    expect(getByText('Email')).toBeTruthy();
   });
 });

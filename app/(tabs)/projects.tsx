@@ -31,6 +31,8 @@ import { shareContent } from "@/utils/share";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
+import ProjectsMapView from "@/components/ProjectsMapView";
 import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -154,6 +156,7 @@ export default function ProjectsScreen() {
     const [activeTab, setActiveTab] = useState<"all" | "live" | "completed" | "building">("all");
     const [showFilterModal, setShowFilterModal] = useState(false);
     const [sortVisible, setSortVisible] = useState(false);
+    const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
     const [sortConfig, setSortConfig] = useState({ label: 'Newest First', by: 'createdAt', order: -1, icon: 'time-outline' });
     const [isPublishing, setIsPublishing] = useState(false);
     const lastFocusRefreshRef = useRef<number>(0);
@@ -489,13 +492,31 @@ export default function ProjectsScreen() {
                         </View>
 
                         <View style={styles.headerRightBtns}>
+                            <View style={styles.viewModeToggle}>
+                                <TouchableOpacity
+                                    onPress={() => setViewMode('list')}
+                                    style={[styles.viewToggleBtn, viewMode === 'list' && styles.viewToggleBtnActive]}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="List view"
+                                >
+                                    <Ionicons name="list" size={16} color={viewMode === 'list' ? accents.heroBg : '#CBD5E1'} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    onPress={() => setViewMode('map')}
+                                    style={[styles.viewToggleBtn, viewMode === 'map' && styles.viewToggleBtnActive]}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Map view"
+                                >
+                                    <Ionicons name="map" size={16} color={viewMode === 'map' ? accents.heroBg : '#CBD5E1'} />
+                                </TouchableOpacity>
+                            </View>
                             <TouchableOpacity
                                 style={[styles.heroIconBtn, { backgroundColor: accents.primary }]}
                                 onPress={() => router.push("/add-project")}
                                 accessibilityRole="button"
                                 accessibilityLabel="Add project"
                             >
-                                <Ionicons name="add" size={20} color="#FFFFFF" />
+                                <HeaderAddIcon icon="layers-outline" badgeBgColor={accents.primary} />
                             </TouchableOpacity>
                         </View>
                     </View>
@@ -573,41 +594,53 @@ export default function ProjectsScreen() {
                 loading={(loading || filtering) && projects.length === 0}
                 skeleton={<ListSkeleton count={5} variant="card" />}
             >
-                <FlashList
-                    data={flatProjectRows}
-                    keyExtractor={(row: ProjectListRow) => row.key}
-                    getItemType={(row: ProjectListRow) => row.kind}
-                    stickyHeaderIndices={stickyHeaderIndices}
-                    renderItem={({ item: row }: { item: ProjectListRow }) =>
-                        row.kind === "header" ? (
-                            <View style={[styles.sectionHeader, { backgroundColor: theme.background }]}>
-                                <View style={[styles.sectionHeaderBadge, { backgroundColor: accents.primary + "15" }]}>
-                                    <Text style={[styles.sectionTitle, { color: accents.primary }]}>{row.title.toUpperCase()}</Text>
+                {viewMode === 'map' ? (
+                    <ProjectsMapView
+                        projects={filteredProjects}
+                        theme={theme}
+                        isDark={isDark}
+                        accentColor={accents.primary}
+                        getLookupValue={getLookupValue}
+                        onOpenProject={handleProjectPress}
+                        onSwitchToList={() => setViewMode('list')}
+                    />
+                ) : (
+                    <FlashList
+                        data={flatProjectRows}
+                        keyExtractor={(row: ProjectListRow) => row.key}
+                        getItemType={(row: ProjectListRow) => row.kind}
+                        stickyHeaderIndices={stickyHeaderIndices}
+                        renderItem={({ item: row }: { item: ProjectListRow }) =>
+                            row.kind === "header" ? (
+                                <View style={[styles.sectionHeader, { backgroundColor: theme.background }]}>
+                                    <View style={[styles.sectionHeaderBadge, { backgroundColor: accents.primary + "15" }]}>
+                                        <Text style={[styles.sectionTitle, { color: accents.primary }]}>{row.title.toUpperCase()}</Text>
+                                    </View>
+                                    <Text style={[styles.sectionCount, { color: theme.textLight }]}>
+                                        {row.count}
+                                    </Text>
                                 </View>
-                                <Text style={[styles.sectionCount, { color: theme.textLight }]}>
-                                    {row.count}
-                                </Text>
+                            ) : (
+                                <ProjectCard
+                                    project={row.project}
+                                    onPress={handleProjectPress}
+                                    onMenuPress={handleProjectMenuPress}
+                                />
+                            )
+                        }
+                        contentContainerStyle={styles.list}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.5}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
+                        ListEmptyComponent={
+                            <View style={styles.empty}>
+                                <Ionicons name="business-outline" size={64} color={theme.border} />
+                                <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No project matches" : "Database is empty"}</Text>
                             </View>
-                        ) : (
-                            <ProjectCard
-                                project={row.project}
-                                onPress={handleProjectPress}
-                                onMenuPress={handleProjectMenuPress}
-                            />
-                        )
-                    }
-                    contentContainerStyle={styles.list}
-                    onEndReached={loadMore}
-                    onEndReachedThreshold={0.5}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
-                    ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
-                    ListEmptyComponent={
-                        <View style={styles.empty}>
-                            <Ionicons name="business-outline" size={64} color={theme.border} />
-                            <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No project matches" : "Database is empty"}</Text>
-                        </View>
-                    }
-                />
+                        }
+                    />
+                )}
             </SkeletonHandoff>
 
             {/* Sort Modal */}
@@ -912,6 +945,22 @@ const styles = StyleSheet.create({
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
+    },
+    viewModeToggle: {
+        flexDirection: "row",
+        backgroundColor: "rgba(255, 255, 255, 0.10)",
+        borderRadius: 10,
+        padding: 2,
+        borderWidth: 1,
+        borderColor: "rgba(255, 255, 255, 0.14)",
+    },
+    viewToggleBtn: {
+        paddingVertical: 5,
+        paddingHorizontal: 8,
+        borderRadius: 8,
+    },
+    viewToggleBtnActive: {
+        backgroundColor: "#FFFFFF",
     },
     heroIconBtn: {
         width: 36,

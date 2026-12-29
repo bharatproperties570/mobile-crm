@@ -460,4 +460,47 @@ describe('UnifiedMatchCenter', () => {
       }),
     });
   });
+
+  it('supports Local Phone WhatsApp send with privacy redaction and shows fallback button on server dispatch failure', async () => {
+    const { Linking } = require('react-native');
+    const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValueOnce(true);
+
+    (api.post as jest.Mock).mockResolvedValueOnce({
+      data: {
+        success: true,
+        results: [{ leadId: 'lead-1', results: [{ channel: 'whatsapp', status: 'failed', error: 'Meta billing issue' }] }],
+      },
+    });
+
+    const { getByLabelText, getAllByLabelText, getAllByText } = render(
+      <UnifiedMatchCenter
+        mode="lead"
+        entityId="lead-1"
+        entity={{ _id: 'lead-1', firstName: 'Aarav', mobile: '9876543210', email: 'aarav@example.com' }}
+        matches={[
+          {
+            _id: 'deal-55',
+            unitNo: 'A-101',
+            projectName: 'Skyline Enclave',
+            price: 9000000,
+            score: 92,
+          },
+        ]}
+      />
+    );
+
+    fireEvent.press(getByLabelText('Select A-101 • Skyline Enclave'));
+    fireEvent.press(getByLabelText('Dispatch Selected Matches'));
+    expect(getAllByText('Phone WA').length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText('Phone Email').length).toBeGreaterThanOrEqual(1);
+    expect(getAllByText('Phone SMS').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.press(getAllByLabelText('Dispatch Now')[0]);
+    await waitFor(() => expect(getAllByLabelText('Send via Phone WhatsApp Instead').length).toBeGreaterThanOrEqual(1));
+
+    fireEvent.press(getAllByLabelText('Send via Phone WhatsApp Instead')[0]);
+    await waitFor(() =>
+      expect(openUrlSpy).toHaveBeenCalledWith(expect.stringContaining('https://wa.me/919876543210?text='))
+    );
+  });
 });

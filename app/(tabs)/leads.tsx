@@ -22,6 +22,7 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
 import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import { triggerHaptic } from "@/utils/haptics";
 import { extractList, extractTotal, safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
@@ -376,8 +377,15 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
     const scoreVal = lead.leadScore || lead.intent_index || lead.intentIndex || 50;
     const scoreColor = scoreVal >= 81 ? "#8B5CF6" : scoreVal >= 61 ? "#EF4444" : scoreVal >= 31 ? "#F59E0B" : "#64748B";
 
-    const stageLabel = String(getLookupValue("Stage", lead.stage) || "Incoming");
+    const rawStageLabel = String(getLookupValue("Stage", lead.stage) || "Incoming").trim();
+    const lowStage = rawStageLabel.toLowerCase();
+    const stageLabel =
+        lowStage.includes("site visit") || lowStage.includes("meeting") || lowStage.includes("call") || lowStage.includes("follow")
+            ? "Opportunity"
+            : (rawStageLabel || "Incoming");
     const stageCfg = STAGE_CONFIG[stageLabel] || STAGE_CONFIG.default;
+    const siteVisitCount = Number(lead?.interactionCounts?.siteVisit || 0);
+    const meetingCount = Number(lead?.interactionCounts?.meeting || 0);
 
     const selectLocation = getLookupValue("Location", lead.location);
     const searchLocation = lead.locArea || lead.searchLocation || "";
@@ -555,15 +563,53 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
                                         <Text style={{ fontSize: 12, color: '#10B981', fontWeight: '800', marginLeft: 4 }}>{budgetText}</Text>
                                     </View>
                                 )}
+                                {(siteVisitCount > 0 || meetingCount > 0) && (
+                                    <View style={styles.interactionPillsRow}>
+                                        {siteVisitCount > 0 && (
+                                            <View
+                                                accessibilityLabel={`${siteVisitCount} Site Visit`}
+                                                style={[
+                                                    styles.interactionPill,
+                                                    {
+                                                        backgroundColor: isDark ? 'rgba(245, 158, 11, 0.16)' : '#FFFBEB',
+                                                        borderColor: isDark ? 'rgba(251, 191, 36, 0.35)' : '#FDE68A',
+                                                    },
+                                                ]}
+                                            >
+                                                <Ionicons name="business-outline" size={10.5} color="#D97706" />
+                                                <Text style={[styles.interactionPillText, { color: isDark ? '#FBBF24' : '#B45309' }]}>{siteVisitCount}</Text>
+                                            </View>
+                                        )}
+                                        {meetingCount > 0 && (
+                                            <View
+                                                accessibilityLabel={`${meetingCount} Meeting`}
+                                                style={[
+                                                    styles.interactionPill,
+                                                    {
+                                                        backgroundColor: isDark ? 'rgba(139, 92, 246, 0.16)' : '#F5F3FF',
+                                                        borderColor: isDark ? 'rgba(167, 139, 250, 0.35)' : '#DDD6FE',
+                                                    },
+                                                ]}
+                                            >
+                                                <Ionicons name="people-outline" size={10.5} color="#7C3AED" />
+                                                <Text style={[styles.interactionPillText, { color: isDark ? '#C4B5FD' : '#6D28D9' }]}>{meetingCount}</Text>
+                                            </View>
+                                        )}
+                                    </View>
+                                )}
                             </View>
 
                             {Boolean(requirementText || configText) && (
                                 <View style={styles.requirementRow}>
-                                    {Boolean(requirementText) && (
-                                        <View style={[styles.sizeBadge, { backgroundColor: isDark ? stageCfg.color + '26' : stageCfg.color + '16', borderColor: stageCfg.color + '35', borderWidth: 1 }]}>
-                                            <Text style={[styles.sizeText, { color: stageCfg.color }]}>{requirementText}</Text>
-                                        </View>
-                                    )}
+                                    {Boolean(requirementText) && (() => {
+                                        const lowReq = requirementText.toLowerCase();
+                                        const reqColor = lowReq.includes('rent') ? '#F59E0B' : lowReq.includes('lease') ? '#8B5CF6' : '#2563EB';
+                                        return (
+                                            <View style={[styles.sizeBadge, { backgroundColor: reqColor + (isDark ? '24' : '15'), borderColor: reqColor + '35', borderWidth: 1 }]}>
+                                                <Text style={[styles.sizeText, { color: reqColor }]}>{requirementText}</Text>
+                                            </View>
+                                        );
+                                    })()}
                                     {Boolean(configText) && (
                                         <Text style={{ fontSize: 11.5, color: theme.textSecondary, fontWeight: '600', marginLeft: requirementText ? 8 : 0, flex: 1 }} numberOfLines={1}>
                                             {configText}
@@ -1186,7 +1232,7 @@ export default function LeadsScreen() {
                             accessibilityRole="button"
                             accessibilityLabel="Add lead"
                         >
-                            <Ionicons name="add" size={20} color="#FFFFFF" />
+                            <HeaderAddIcon icon="people-outline" badgeBgColor={accents.primary} />
                         </TouchableOpacity>
                     </View>
                 </View>
@@ -1786,7 +1832,18 @@ const styles = StyleSheet.create({
     cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 },
     cardName: { fontSize: 15, fontWeight: '800', flex: 1, letterSpacing: -0.2 },
     moreBtn: { padding: 2 },
-    metaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 },
+    metaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginBottom: 4, gap: 4 },
+    interactionPillsRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 'auto' },
+    interactionPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 3,
+        paddingHorizontal: 5.5,
+        paddingVertical: 1.5,
+        borderRadius: 6,
+        borderWidth: 1,
+    },
+    interactionPillText: { fontSize: 10, fontWeight: '800' },
     requirementRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 0 },
     sizeBadge: { paddingHorizontal: 7, paddingVertical: 2.5, borderRadius: 6 },
     sizeText: { fontSize: 10, fontWeight: '800' },

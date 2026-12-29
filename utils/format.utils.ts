@@ -175,3 +175,39 @@ export function getSizeLabel(item: any, getLookupValue?: (type: string, val: any
     
     return "—";
 }
+
+/**
+ * Converts a numeric rupee value into Indian numbering words (Crore / Lakh / Thousand).
+ */
+export function numberToIndianWords(num: unknown): string {
+    if (num === undefined || num === null || num === '') return '';
+    const raw = typeof num === 'object' && num !== null ? (num as any).value : num;
+    const n = Math.round(Number(raw));
+    if (!Number.isFinite(n) || n <= 0) return '';
+
+    const ones = [
+        '', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ',
+        'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ',
+        'Seventeen ', 'Eighteen ', 'Nineteen ',
+    ];
+    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+    const s = String(n);
+    if (s.length > 9) return 'Exceeds 99 Cr';
+    const match = ('000000000' + s).slice(-9).match(/^(\d{2})(\d{2})(\d{2})(\d{1})(\d{2})$/);
+    if (!match) return '';
+
+    const twoDigits = (d: string) => {
+        const val = Number(d);
+        if (!val) return '';
+        return ones[val] || `${tens[Number(d[0])]} ${ones[Number(d[1])]}`;
+    };
+
+    let out = '';
+    if (Number(match[1])) out += `${twoDigits(match[1])}Crore `;
+    if (Number(match[2])) out += `${twoDigits(match[2])}Lakh `;
+    if (Number(match[3])) out += `${twoDigits(match[3])}Thousand `;
+    if (Number(match[4])) out += `${ones[Number(match[4])]}Hundred `;
+    if (Number(match[5])) out += `${out ? 'and ' : ''}${twoDigits(match[5])}`;
+    return out.trim();
+}

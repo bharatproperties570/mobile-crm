@@ -11,6 +11,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Swipeable, GestureHandlerRootView } from 'react-native-gesture-handler';
 import DealsMapView from '@/components/DealsMapView';
 import HeroSearchBar from '@/components/common/HeroSearchBar';
+import HeaderAddIcon from '@/components/common/HeaderAddIcon';
 import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import { getDeals, type Deal, updateDeal } from "@/services/deals.service";
 import { getMatchingLeads } from "@/services/leads.service";
@@ -670,7 +671,7 @@ export default function DealsScreen() {
         initialFilters: { sortBy: "newest", filters: EMPTY_DEAL_FILTERS, activePipelineStage: null },
         limit: 20,
         debounceMs: 200,
-        cacheKey: "@cache_deals_list_default_v1",
+        cacheKey: "@cache_deals_list_default_v3",
         enabled: isAuthenticated,
         isDefaultFilterFn: (f) =>
             f.sortBy === "newest" &&
@@ -679,12 +680,14 @@ export default function DealsScreen() {
         fetcher: (params, opts) => getDeals(params, opts),
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
             const sortField =
-                f.sortBy === 'newest' || f.sortBy === 'oldest'
+                f.sortBy === 'unit-seq'
+                    ? 'unitNo'
+                    : f.sortBy === 'newest' || f.sortBy === 'oldest'
                     ? 'createdAt'
                     : f.sortBy === 'amount-high' || f.sortBy === 'amount-low'
                     ? 'price'
                     : f.sortBy;
-            const sortOrder = f.sortBy === 'oldest' || f.sortBy === 'amount-low' ? '1' : '-1';
+            const sortOrder = f.sortBy === 'unit-seq' || f.sortBy === 'oldest' || f.sortBy === 'amount-low' ? '1' : '-1';
             const apiFilters = buildDealApiParams(f.filters);
             const params: Record<string, any> = {
                 ...apiFilters,
@@ -883,7 +886,7 @@ export default function DealsScreen() {
                             accessibilityRole="button"
                             accessibilityLabel="Add deal"
                         >
-                            <Ionicons name="add" size={20} color="#fff" />
+                            <HeaderAddIcon icon="wallet-outline" badgeBgColor={accents.primary} />
                         </TouchableOpacity>
                     </View>
                 </View>
@@ -1494,6 +1497,7 @@ export default function DealsScreen() {
 
                         <View style={{ padding: 18, gap: 8 }}>
                             {[
+                                { id: 'unit-seq', label: 'Unit Sequence', icon: 'grid-outline' },
                                 { id: 'newest', label: 'Newest First', icon: 'time' },
                                 { id: 'oldest', label: 'Oldest First', icon: 'hourglass' },
                                 { id: 'amount-high', label: 'Amount: High to Low', icon: 'trending-up' },

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
     AppState, View, Text, StyleSheet, TextInput, TouchableOpacity,
-    KeyboardAvoidingView, Platform, ActivityIndicator, Image,
+    KeyboardAvoidingView, Platform, ActivityIndicator, Image, Linking,
     Dimensions, Alert, Pressable, Modal, StatusBar, ScrollView
 } from 'react-native';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
@@ -24,6 +24,7 @@ import {
     sendWhatsAppTemplateMessage,
     getSmsTemplates,
     sendSmsMessage,
+    requestActivityStreamTicket,
 } from '@/services/communication.service';
 import api from '@/services/api';
 import * as DocumentPicker from 'expo-document-picker';
@@ -93,6 +94,10 @@ export default function ConversationScreen() {
         String(paramStatus || (String(paramHandedOff || '') === 'true' ? 'handed_off' : 'active'))
     );
     const [emailSubject, setEmailSubject] = useState<string>('');
+    const [recipientEmail, setRecipientEmail] = useState<string>(() => {
+        const raw = String(email || (String(participant || '').includes('@') ? participant : '') || '').trim();
+        return raw.includes('@') ? raw : '';
+    });
     const [outboundChannel, setOutboundChannel] = useState<string>(() => {
         const v = String(via || 'whatsapp_api').toLowerCase();
         if (v === 'sms') return 'sms';
@@ -116,46 +121,125 @@ export default function ConversationScreen() {
     });
     const pendingUploadRef = useRef<{ signature: string; documentId: string; fileName: string; type: 'image' | 'document'; idempotencyKey: string } | null>(null);
 
+    const mapThreadMessage = useCallback((m: any, idx: number, fallbackId: string) => {
+        const sender = m.sender === 'inbound' || m.direction === 'inbound' || m.sender === 'customer' || m.role === 'user'
+            ? 'customer'
+            : (m.sender === 'ai' || m.role === 'assistant' ? 'ai' : 'agent');
+        const rawStatus = m.status || m.metadata?.status || m.outcome || (sender === 'customer' ? 'Received' : 'Delivered');
+        const errorReason = m.error || m.metadata?.error || m.metadata?.failureReason || null;
+        return {
+            id: m.id || m._id || `${fallbackId}_${idx}`,
+            text: m.text || m.content || m.body || m.message || '',
+            sender,
+            time: m.time || m.timestamp || m.createdAt || new Date().toISOString(),
+            status: String(rawStatus),
+            errorReason: errorReason ? String(errorReason) : undefined,
+            type: m.attachment || m.metadata?.url ? 'media' : 'text',
+            metadata: m.metadata || m.attachment,
+            source: m.source || m.metadata?.source,
+            edited: Boolean(m.edited || m.metadata?.edited),
+            revoked: Boolean(m.revoked || m.metadata?.revoked),
+            via: m.via || m.platform,
+        };
+    }, []);
+
     const fetchMessages = useCallback(async () => {
         try {
             const viaStr = String(via || '');
+            const identifier = String(phone || participant || id || '');
+
             if (viaStr === 'Email' && id) {
-                const emailRes = await getEmailContent(String(id));
+                const emailAddr = recipientEmail || (String(participant || '').includes('@') ? String(participant) : '');
+                const [emailRes, threadRes] = await Promise.all([
+                    getEmailContent(String(id)),
+                    emailAddr
+                        ? safeApiCallSingle(() => getThreadHistory(emailAddr, { via: 'Email' })).catch(() => ({ raw: null, data: null }))
+                        : Promise.resolve({ raw: null, data: null }),
+                ]);
                 const emailData = emailRes?.data || emailRes;
+                const combined: any[] = [];
                 if (emailData) {
                     const subj = emailData.subject || '(No Subject)';
                     setEmailSubject(subj);
+                    if (!recipientEmail && emailData.from && String(emailData.from).includes('@')) {
+                        const m = String(emailData.from).match(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/);
+                        if (m) setRecipientEmail(m[0]);
+                    }
                     const plainBody = emailData.text || (emailData.html ? String(emailData.html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
-                    setMessages([{
+                    combined.push({
                         id: String(id),
                         text: `Subject: ${subj}\n\n${plainBody || 'No readable email body.'}`,
                         sender: 'customer',
                         time: emailData.date || new Date().toISOString(),
+                        status: 'Received',
                         type: 'text',
-                    }]);
+                    });
+                }
+                const tPayload: any = threadRes?.raw || threadRes?.data;
+                const rawThread = Array.isArray(tPayload?.data) ? tPayload.data : [];
+                rawThread.forEach((m: any, idx: number) => combined.push(mapThreadMessage(m, idx, emailAddr || String(id))));
+                if (combined.length > 0) {
+                    const seen = new Set<string>();
+                    const deduped = combined
+                        .sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime())
+                        .filter((m) => {
+                            const key = `${m.sender}_${String(m.text || '').slice(0, 80)}_${String(m.time || '').slice(0, 16)}`;
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        });
+                    setMessages(deduped);
                 }
                 return;
             }
 
             if (viaStr === 'AI' && id) {
                 markAiConversationRead(String(id)).catch(() => {});
-                const aiRes = await safeApiCall(() => getConversationMessages(String(id)));
+                const [aiRes, threadRes] = await Promise.all([
+                    safeApiCall(() => getConversationMessages(String(id))),
+                    phone
+                        ? safeApiCallSingle(() => getThreadHistory(String(phone), { via: 'all' })).catch(() => ({ raw: null, data: null }))
+                        : Promise.resolve({ raw: null, data: null }),
+                ]);
                 const conv: any = aiRes.data;
                 const rawMsgs = Array.isArray(conv) ? conv : (conv?.messages || []);
                 if (conv?.status) setAiStatus(conv.status);
-                if (Array.isArray(rawMsgs) && rawMsgs.length > 0) {
-                    setMessages(rawMsgs.map((m: any, idx: number) => ({
-                        id: m._id || `${id}_${idx}`,
-                        text: m.content || m.text || '',
-                        sender: m.role === 'user' || m.sender === 'customer' ? 'customer' : (m.role === 'assistant' ? 'ai' : 'agent'),
-                        time: m.timestamp || m.createdAt || new Date().toISOString(),
-                        type: 'text',
-                    })));
+                const tPayload: any = threadRes?.raw || threadRes?.data;
+                if (tPayload?.email && !recipientEmail) setRecipientEmail(String(tPayload.email));
+                if (tPayload?.matchedLead?._id) setLinkedEntity({ entityType: 'Lead', entityId: String(tPayload.matchedLead._id) });
+                else if (tPayload?.matchedContact?._id) setLinkedEntity({ entityType: 'Contact', entityId: String(tPayload.matchedContact._id) });
+
+                const aiMapped = Array.isArray(rawMsgs)
+                    ? rawMsgs.map((m: any, idx: number) =>
+                        mapThreadMessage(
+                            {
+                                ...m,
+                                status: m.metadata?.status || (m.role === 'user' ? 'Received' : 'Delivered'),
+                            },
+                            idx,
+                            String(id)
+                        )
+                    )
+                    : [];
+                const rawThread = Array.isArray(tPayload?.data) ? tPayload.data : [];
+                const threadMapped = rawThread.map((m: any, idx: number) => mapThreadMessage(m, idx, identifier || String(id)));
+
+                const merged = [...aiMapped, ...threadMapped];
+                if (merged.length > 0) {
+                    const seen = new Set<string>();
+                    const deduped = merged
+                        .sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime())
+                        .filter((m) => {
+                            const key = `${m.sender}_${String(m.text || '').trim()}_${Math.floor(new Date(m.time).getTime() / 5000)}`;
+                            if (seen.has(key)) return false;
+                            seen.add(key);
+                            return true;
+                        });
+                    setMessages(deduped);
                     return;
                 }
             }
 
-            const identifier = String(phone || participant || id || '');
             if (identifier) {
                 const threadRes = await safeApiCallSingle(() =>
                     getThreadHistory(identifier, {
@@ -170,26 +254,15 @@ export default function ConversationScreen() {
                     : (Array.isArray(tPayload) ? tPayload : (tPayload?.messages || tPayload?.thread || []));
                 if (tPayload?.matchedLead?._id) setLinkedEntity({ entityType: 'Lead', entityId: String(tPayload.matchedLead._id) });
                 else if (tPayload?.matchedContact?._id) setLinkedEntity({ entityType: 'Contact', entityId: String(tPayload.matchedContact._id) });
+                const resolvedEmail = tPayload?.email || tPayload?.matchedLead?.email || tPayload?.matchedContact?.email;
+                if (resolvedEmail && String(resolvedEmail).includes('@')) setRecipientEmail(String(resolvedEmail));
                 if (tPayload?.aiStatus || tPayload?.conversationStatus) {
                     setAiStatus(String(tPayload.aiStatus || tPayload.conversationStatus));
                 }
                 if (tPayload?.conversationId) markAiConversationRead(String(tPayload.conversationId)).catch(() => {});
 
                 if (Array.isArray(rawThread) && rawThread.length > 0) {
-                    const mapped = rawThread.map((m: any, idx: number) => ({
-                        id: m.id || m._id || `${identifier}_${idx}`,
-                        text: m.text || m.content || m.body || m.message || '',
-                        sender: m.sender === 'inbound' || m.direction === 'inbound' || m.sender === 'customer' || m.role === 'user'
-                            ? 'customer'
-                            : (m.sender === 'ai' || m.role === 'assistant' ? 'ai' : 'agent'),
-                        time: m.time || m.timestamp || m.createdAt || new Date().toISOString(),
-                        type: m.attachment || m.metadata?.url ? 'media' : 'text',
-                        metadata: m.metadata || m.attachment,
-                        source: m.source || m.metadata?.source,
-                        edited: Boolean(m.edited || m.metadata?.edited),
-                        revoked: Boolean(m.revoked || m.metadata?.revoked),
-                        via: m.via || m.platform,
-                    }));
+                    const mapped = rawThread.map((m: any, idx: number) => mapThreadMessage(m, idx, identifier));
                     setMessages(mapped.sort((a: any, b: any) => new Date(a.time).getTime() - new Date(b.time).getTime()));
                     return;
                 }
@@ -306,46 +379,143 @@ export default function ConversationScreen() {
             if (currentAppState === 'active') {
                 fetchMessages();
             }
-        }, 15000);
+        }, 6000);
         return () => {
             appSub.remove();
             clearInterval(interval);
         };
     }, [fetchMessages]);
 
-    const handleSendMessage = async () => {
-        if (!inputText.trim() || sending) return;
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof EventSource === 'undefined' || typeof requestActivityStreamTicket !== 'function') {
+            return;
+        }
+        let es: EventSource | null = null;
+        let cancelled = false;
+        (async () => {
+            try {
+                const ticketRes = await requestActivityStreamTicket();
+                const ticket = ticketRes?.ticket || ticketRes?.data?.ticket;
+                if (!ticket || cancelled) return;
+                const baseUrl = String(api?.defaults?.baseURL || '').replace(/\/+$/, '');
+                if (!baseUrl) return;
+                es = new EventSource(`${baseUrl}/activities/stream-live?ticket=${encodeURIComponent(ticket)}`);
+                const onLive = () => {
+                    if (!cancelled) fetchMessages();
+                };
+                es.onmessage = onLive;
+                es.addEventListener('NEW_MESSAGE', onLive);
+                es.addEventListener('STATUS_UPDATE', onLive);
+            } catch {
+                // ignore optional SSE fallback
+            }
+        })();
+        return () => {
+            cancelled = true;
+            if (es) es.close();
+        };
+    }, [fetchMessages]);
 
-        const text = inputText.trim();
-        setInputText('');
+    const openLocalDeviceChannel = useCallback(async (mode: 'whatsapp' | 'email' | 'sms', messageText: string) => {
+        const cleanDigits = String(phone || '').replace(/\D/g, '').slice(-10);
+        const intlPhone = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+        if (mode === 'whatsapp') {
+            if (!intlPhone) {
+                Alert.alert("Missing Phone", "Phone number unavailable for local WhatsApp.");
+                return;
+            }
+            const url = `https://wa.me/${intlPhone}?text=${encodeURIComponent(messageText || '')}`;
+            await Linking.openURL(url);
+            return;
+        }
+        if (mode === 'email') {
+            if (!recipientEmail) {
+                Alert.alert("Missing Email", "Recipient email address unavailable.");
+                return;
+            }
+            const subj = emailSubject ? `Re: ${emailSubject.replace(/^Re:\s*/i, '')}` : `Follow-up — ${participant || 'Client'}`;
+            const url = `mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(messageText || '')}`;
+            await Linking.openURL(url);
+            return;
+        }
+        if (!cleanDigits) {
+            Alert.alert("Missing Phone", "Phone number unavailable for local SMS.");
+            return;
+        }
+        const sep = Platform.OS === 'ios' ? '&' : '?';
+        await Linking.openURL(`sms:${intlPhone}${sep}body=${encodeURIComponent(messageText || '')}`);
+    }, [phone, recipientEmail, emailSubject, participant]);
+
+    const dispatchMessageText = async (text: string, retryId?: string) => {
+        const optId = retryId || `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        setMessages((prev) => {
+            const exists = prev.some((m) => m.id === optId);
+            if (exists) {
+                return prev.map((m) => (m.id === optId ? { ...m, status: 'Sending', errorReason: undefined } : m));
+            }
+            return [
+                ...prev,
+                {
+                    id: optId,
+                    text,
+                    sender: 'agent',
+                    time: new Date().toISOString(),
+                    status: 'Sending',
+                    type: 'text',
+                    via: outboundChannel,
+                },
+            ];
+        });
         setSending(true);
+
+        const markFailed = (reason: string) => {
+            setMessages((prev) =>
+                prev.map((m) => (m.id === optId ? { ...m, status: 'Failed', errorReason: reason } : m))
+            );
+            Alert.alert("Delivery Failed", reason, [
+                ...(phone ? [{ text: "Send via Phone WhatsApp", onPress: () => openLocalDeviceChannel('whatsapp', text) }] : []),
+                { text: "OK", style: "cancel" },
+            ]);
+        };
 
         try {
             if (outboundChannel === 'email' || String(via) === 'Email') {
-                const toAddr = String(email || (String(participant || '').includes('@') ? participant : '') || '');
+                const toAddr = String(recipientEmail || '');
                 if (!toAddr) {
-                    Alert.alert("Missing Email", "Recipient email address is unavailable.");
-                    setInputText(text);
+                    markFailed("Recipient email address is unavailable.");
                     return;
                 }
-                await sendEmail({
+                const res = await sendEmail({
                     to: toAddr,
                     subject: emailSubject ? `Re: ${emailSubject.replace(/^Re:\s*/i, '')}` : `Message for ${participant || 'Client'}`,
                     body: text,
                     entityId: linkedEntity?.entityId,
                     entityType: linkedEntity?.entityType,
                 });
-                setMessages(prev => [...prev, { id: `local_${Date.now()}`, text, sender: 'agent', time: new Date().toISOString(), type: 'text' }]);
+                if (res?.success === false) {
+                    markFailed(res?.error || res?.message || "Email gateway rejected dispatch.");
+                    return;
+                }
+                setMessages((prev) => prev.map((m) => (m.id === optId ? { ...m, status: 'Sent' } : m)));
                 return;
             }
 
             if (outboundChannel === 'sms') {
-                await sendSmsMessage({
-                    to: String(phone || ''),
+                if (!phone) {
+                    markFailed("Recipient mobile number is unavailable.");
+                    return;
+                }
+                const res = await sendSmsMessage({
+                    to: String(phone),
                     message: text,
                     entityId: linkedEntity?.entityId,
                     entityType: linkedEntity?.entityType,
                 });
+                if (res?.success === false) {
+                    markFailed(res?.error || res?.message || "SMS gateway rejected dispatch.");
+                    return;
+                }
+                setMessages((prev) => prev.map((m) => (m.id === optId ? { ...m, status: 'Sent' } : m)));
                 fetchMessages();
                 return;
             }
@@ -359,16 +529,24 @@ export default function ConversationScreen() {
                 entityType: linkedEntity?.entityType,
             });
 
-            if (res.success) {
+            if (res?.success) {
+                setMessages((prev) => prev.map((m) => (m.id === optId ? { ...m, status: 'Sent' } : m)));
                 fetchMessages();
             } else {
-                Alert.alert("Failed", res.error || "Could not send message");
+                markFailed(res?.error || "Could not send message via CRM gateway.");
             }
         } catch (e: any) {
-            Alert.alert("Error", e?.response?.data?.message || "Something went wrong while sending.");
+            markFailed(e?.response?.data?.error || e?.response?.data?.message || e?.message || "Something went wrong while sending.");
         } finally {
             setSending(false);
         }
+    };
+
+    const handleSendMessage = async () => {
+        if (!inputText.trim() || sending) return;
+        const text = inputText.trim();
+        setInputText('');
+        await dispatchMessageText(text);
     };
 
     const handleToggleAiTakeover = async () => {
@@ -650,7 +828,45 @@ export default function ConversationScreen() {
                         <Text style={[styles.timeText, { color: isMe ? 'rgba(255,255,255,0.75)' : mutedText }]}>
                             {new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </Text>
+                        {isMe && (() => {
+                            const st = String(item.status || 'Delivered').toLowerCase();
+                            if (st === 'failed') {
+                                return (
+                                    <TouchableOpacity
+                                        onPress={() => item.text && dispatchMessageText(item.text, item.id)}
+                                        style={{ flexDirection: 'row', alignItems: 'center', gap: 3, marginLeft: 2 }}
+                                        accessibilityLabel="Retry failed message"
+                                    >
+                                        <Ionicons name="alert-circle" size={11} color="#FECACA" />
+                                        <Text style={{ fontSize: 9, fontWeight: '800', color: '#FECACA' }}>Failed · Retry</Text>
+                                    </TouchableOpacity>
+                                );
+                            }
+                            if (st === 'sending') {
+                                return (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                                        <Ionicons name="time-outline" size={11} color="rgba(255,255,255,0.75)" />
+                                        <Text style={{ fontSize: 9, fontWeight: '700', color: 'rgba(255,255,255,0.75)' }}>Sending</Text>
+                                    </View>
+                                );
+                            }
+                            if (st === 'read') {
+                                return <Ionicons name="checkmark-done" size={12} color="#38BDF8" />;
+                            }
+                            if (st === 'delivered') {
+                                return <Ionicons name="checkmark-done" size={12} color="rgba(255,255,255,0.85)" />;
+                            }
+                            if (st === 'unconfirmed') {
+                                return <Ionicons name="help-circle-outline" size={11} color="#FDE68A" />;
+                            }
+                            return <Ionicons name="checkmark" size={12} color="rgba(255,255,255,0.8)" />;
+                        })()}
                     </View>
+                    {isMe && String(item.status || '').toLowerCase() === 'failed' && Boolean(item.errorReason) && (
+                        <Text style={{ fontSize: 9.5, color: '#FECACA', marginTop: 3, fontWeight: '600' }} numberOfLines={2}>
+                            {item.errorReason}
+                        </Text>
+                    )}
                 </View>
             </View>
         );
@@ -769,25 +985,36 @@ export default function ConversationScreen() {
             >
                 {String(via) !== 'Email' && (
                     <View style={{ backgroundColor: cardBg, borderTopWidth: 1, borderTopColor: cardBorder, paddingTop: 8 }}>
-                        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12 }}>
+                        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                             {[
-                                { id: 'whatsapp_api', label: 'WA API', color: '#22C55E' },
-                                { id: 'whatsapp_web', label: 'WA Web', color: '#10B981' },
-                                { id: 'sms', label: 'SMS', color: '#F59E0B' },
-                                ...(email ? [{ id: 'email', label: 'Email', color: '#0EA5E9' }] : []),
+                                { id: 'whatsapp_api', label: 'WA API', color: '#22C55E', ready: waAccounts.some((a: any) => String(a.provider || '').toUpperCase() !== 'BAILEYS' && a.status === 'ACTIVE') },
+                                { id: 'whatsapp_web', label: 'WA Web', color: '#10B981', ready: waAccounts.some((a: any) => String(a.provider || '').toUpperCase() === 'BAILEYS' && a.status === 'ACTIVE') },
+                                { id: 'sms', label: 'SMS', color: '#F59E0B', ready: Boolean(phone) },
+                                { id: 'email', label: 'Email', color: '#0EA5E9', ready: Boolean(recipientEmail) },
                             ].map((ch) => {
                                 const active = outboundChannel === ch.id;
                                 return (
                                     <TouchableOpacity
                                         key={ch.id}
-                                        onPress={() => setOutboundChannel(ch.id)}
+                                        onPress={() => {
+                                            if (ch.id === 'email' && !recipientEmail) {
+                                                Alert.alert("Email Unavailable", "No email address linked to this lead/contact.");
+                                                return;
+                                            }
+                                            setOutboundChannel(ch.id);
+                                        }}
                                         style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 4,
                                             paddingHorizontal: 10,
                                             paddingVertical: 4,
                                             borderRadius: 8,
+                                            opacity: ch.id === 'email' && !recipientEmail ? 0.55 : 1,
                                             backgroundColor: active ? ch.color : (isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F9'),
                                         }}
                                     >
+                                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: active ? '#FFFFFF' : (ch.ready ? '#22C55E' : '#94A3B8') }} />
                                         <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#FFFFFF' : mutedText }}>{ch.label}</Text>
                                     </TouchableOpacity>
                                 );
@@ -1003,6 +1230,39 @@ export default function ConversationScreen() {
                                         fetchMessages();
                                     }}
                                 />
+                                {Boolean(phone) && (
+                                    <ActionGridTile
+                                        icon="logo-whatsapp"
+                                        label="Phone WhatsApp"
+                                        color="#22C55E"
+                                        onPress={() => {
+                                            setActionSheetVisible(false);
+                                            openLocalDeviceChannel('whatsapp', inputText.trim());
+                                        }}
+                                    />
+                                )}
+                                {Boolean(recipientEmail) && (
+                                    <ActionGridTile
+                                        icon="mail-outline"
+                                        label="Phone Email"
+                                        color="#0EA5E9"
+                                        onPress={() => {
+                                            setActionSheetVisible(false);
+                                            openLocalDeviceChannel('email', inputText.trim());
+                                        }}
+                                    />
+                                )}
+                                {Boolean(phone) && (
+                                    <ActionGridTile
+                                        icon="chatbox-outline"
+                                        label="Phone SMS"
+                                        color="#F59E0B"
+                                        onPress={() => {
+                                            setActionSheetVisible(false);
+                                            openLocalDeviceChannel('sms', inputText.trim());
+                                        }}
+                                    />
+                                )}
                             </View>
                         </View>
                     </View>

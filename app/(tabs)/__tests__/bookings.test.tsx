@@ -7,8 +7,10 @@ jest.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
 
+const mockPush = jest.fn();
+
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
+  useRouter: () => ({ push: mockPush, back: jest.fn() }),
   useLocalSearchParams: () => ({}),
 }));
 
@@ -352,9 +354,19 @@ describe('BookingsScreen', () => {
     expect(queryByText('Sort: Highest Balance Due')).toBeNull();
   });
 
-  it('supports Analytics tab, Ledger view, Documents modal, and PaymentScheduleDrawer', async () => {
-    const { getByText, getAllByText } = render(<BookingsScreen />);
+  it('supports Analytics tab, Ledger view, Documents modal, Add button, and PaymentScheduleDrawer', async () => {
+    const { getByText, getAllByText, getByLabelText } = render(<BookingsScreen />);
     await waitFor(() => expect(getByText('BK-2026-01')).toBeTruthy());
+
+    // Header Add booking button
+    fireEvent.press(getByLabelText('Add booking'));
+    expect(mockPush).toHaveBeenCalledWith('/add-booking');
+
+    // Open consolidated Accounts Cashbook tab inside Bookings
+    fireEvent.press(getByText('Accounts'));
+    expect(getByText('Sale Ledger')).toBeTruthy();
+    expect(getByText('Rent Collections')).toBeTruthy();
+    expect(getByText('Owner Statements')).toBeTruthy();
 
     // Open Analytics tab
     fireEvent.press(getByText('Analytics'));

@@ -38,7 +38,10 @@ import {
 import { buildGenericFilterChips } from '@/utils/filterOptionHelpers';
 
 import { SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import ListSkeleton from '@/components/common/ListSkeleton';
+
+const INBOX_CACHE_KEY = '@cache_comm_inbox_v1';
 
 const CHANNELS = [
     { id: 'all', label: 'All', icon: 'globe-outline', color: '#2563EB' },
@@ -109,6 +112,26 @@ export default function CommunicationHub() {
     const abortRef = useRef<AbortController | null>(null);
     const didInitSearchRef = useRef(false);
     const prevEmailSearchRef = useRef(false);
+    const hasHydratedCacheRef = useRef(false);
+
+    useEffect(() => {
+        let active = true;
+        AsyncStorage.getItem(INBOX_CACHE_KEY)
+            .then((raw) => {
+                if (!active || !raw) return;
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed?.activities) || Array.isArray(parsed?.aiConvos)) {
+                    hasHydratedCacheRef.current = true;
+                    if (Array.isArray(parsed.activities)) setActivities(parsed.activities);
+                    if (Array.isArray(parsed.aiConvos)) setAiConvos(parsed.aiConvos);
+                    if (Array.isArray(parsed.emails)) setEmails(parsed.emails);
+                    setLoading(false);
+                    fadeAnim.setValue(1);
+                }
+            })
+            .catch(() => {});
+        return () => { active = false; };
+    }, []);
 
     useEffect(() => {
         if (!didInitSearchRef.current) {
@@ -130,18 +153,25 @@ export default function CommunicationHub() {
 
         if (shouldAppend) setLoadingMore(true);
         else if (isRefresh) setRefreshing(true);
-        else if (activities.length === 0 && aiConvos.length === 0 && emails.length === 0) setLoading(true);
+        else if (!hasHydratedCacheRef.current && activities.length === 0 && aiConvos.length === 0 && emails.length === 0) setLoading(true);
         else setSearching(true);
 
         try {
             if (isRefresh && targetPage === 1) {
-                await CallSyncService.syncLogs();
+                // Non-blocking call-log sync so live inbox stream opens immediately
+                Promise.resolve(CallSyncService.syncLogs()).catch(() => {});
             }
 
             const limit = 25;
             const q = debouncedSearchQ;
             const apiFilters = buildCommunicationApiParams(commFilters);
-            const streamParams: Record<string, any> = { ...apiFilters, page: String(targetPage), limit: String(limit), sortOrder };
+            const streamParams: Record<string, any> = {
+                ...apiFilters,
+                page: String(targetPage),
+                limit: String(limit),
+                sortOrder,
+                includeFacets: 'false',
+            };
             const aiParams: Record<string, any> = { ...apiFilters, page: String(targetPage), limit: String(limit), sortOrder };
             if (q) {
                 streamParams.search = q;
@@ -172,6 +202,9 @@ export default function CommunicationHub() {
 
             let msgCount = 0;
             let aiCount = 0;
+
+            let mappedActivitiesSnapshot: any[] | null = null;
+            let mappedAiSnapshot: any[] | null = null;
 
             if (msgRes.data) {
                 const mapped = msgRes.data.map((act: any) => {
@@ -220,10 +253,12 @@ export default function CommunicationHub() {
                         entityId: act.entityId || act.relatedTo?.[0]?.id || act.relatedTo?.[0]?._id,
                         entityType: act.entityType || act.relatedTo?.[0]?.type || (act.entityId ? 'Lead' : undefined),
                         phone: act.phone || act.phoneNumber || act.details?.from,
+                        email: act.email || act.details?.email || undefined,
                         thread: act.thread || []
                     };
                 });
                 msgCount = mapped.length;
+                mappedActivitiesSnapshot = mapped;
                 setActivities(prev => (shouldAppend ? [...prev, ...mapped] : mapped));
             }
 
@@ -248,13 +283,25 @@ export default function CommunicationHub() {
                         entityId: conv.lead?._id || conv.contact?._id,
                         entityType: conv.lead ? 'Lead' : (conv.contact ? 'Contact' : undefined),
                         phone: conv.lead?.mobile || conv.contact?.phones?.[0]?.number || conv.phone || conv.phoneNumber,
+                        email: conv.lead?.email || conv.contact?.emails?.[0]?.address || undefined,
                         status: conv.status,
                         isHandedOff: conv.status === 'handed_off',
                         messages: conv.messages
                     };
                 });
                 aiCount = mappedAI.length;
+                mappedAiSnapshot = mappedAI;
                 setAiConvos(prev => (shouldAppend ? [...prev, ...mappedAI] : mappedAI));
+            }
+
+            if (targetPage === 1 && !q && channel === 'all' && (mappedActivitiesSnapshot || mappedAiSnapshot)) {
+                AsyncStorage.setItem(
+                    INBOX_CACHE_KEY,
+                    JSON.stringify({
+                        activities: mappedActivitiesSnapshot || [],
+                        aiConvos: mappedAiSnapshot || [],
+                    })
+                ).catch(() => {});
             }
 
             setPage(targetPage);
@@ -286,38 +333,41 @@ export default function CommunicationHub() {
                 }));
             }
 
+            // Decouple Gmail IMAP sync so slow Gmail responses never block the WhatsApp/AI/SMS inbox skeleton
             if (targetPage === 1 && (isRefresh || channel === 'Email' || emails.length === 0 || Boolean(q) || prevEmailSearchRef.current)) {
                 prevEmailSearchRef.current = Boolean(q);
-                const emailRes = await safeApiCallSingle<any>(() => getEmails({ limit: 25, ...(q ? { search: q } : {}) }, signalOpt));
-                if (reqId !== requestIdRef.current) return;
-
-                if (emailRes.error) {
-                    const errStr = `${emailRes.error || ''} ${emailRes.backendMessage || ''}`;
-                    const isAuthExpired =
-                        /\b(401|403)\b/.test(errStr) ||
-                        /oauth|token|expired|invalid_grant|not connected|google.*connect/i.test(errStr);
-                    setEmailError(isAuthExpired ? 'oauth' : 'network');
-                } else {
-                    setEmailError(null);
-                    const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : (emailRes.data?.emails || []);
-                    if (Array.isArray(rawEmails)) {
-                        const mappedEmails = rawEmails.map((e: any) => ({
-                            id: e.id || e.uid,
-                            participant: e.fromName || e.from || 'Unknown',
-                            via: 'Email',
-                            subject: e.subject || '(no subject)',
-                            date: e.date,
-                            isMatched: !!e.associated,
-                            entityId: e.entityId || e.associated?.id || e.associated?._id,
-                            entityType: e.entityType || e.associated?.type,
-                            email: e.fromEmail || (typeof e.from === 'string' && e.from.includes('@') ? e.from : undefined),
-                            outcome: 'Received',
-                            snippet: e.snippet
-                        }));
-                        setEmails(mappedEmails);
-                        setEmailError(null);
-                    }
-                }
+                safeApiCallSingle<any>(() => getEmails({ limit: 25, ...(q ? { search: q } : {}) }, signalOpt))
+                    .then((emailRes) => {
+                        if (reqId !== requestIdRef.current) return;
+                        if (emailRes.error) {
+                            const errStr = `${emailRes.error || ''} ${emailRes.backendMessage || ''}`;
+                            const isAuthExpired =
+                                /\b(401|403)\b/.test(errStr) ||
+                                /oauth|token|expired|invalid_grant|not connected|google.*connect/i.test(errStr);
+                            setEmailError(isAuthExpired ? 'oauth' : 'network');
+                        } else {
+                            setEmailError(null);
+                            const rawEmails = Array.isArray(emailRes.data) ? emailRes.data : (emailRes.data?.emails || []);
+                            if (Array.isArray(rawEmails)) {
+                                const mappedEmails = rawEmails.map((e: any) => ({
+                                    id: e.id || e.uid,
+                                    participant: e.fromName || e.from || 'Unknown',
+                                    via: 'Email',
+                                    subject: e.subject || '(no subject)',
+                                    date: e.date,
+                                    isMatched: !!e.associated,
+                                    entityId: e.entityId || e.associated?.id || e.associated?._id,
+                                    entityType: e.entityType || e.associated?.type,
+                                    email: e.fromEmail || (typeof e.from === 'string' && e.from.includes('@') ? e.from : undefined),
+                                    outcome: 'Received',
+                                    snippet: e.snippet
+                                }));
+                                setEmails(mappedEmails);
+                                setEmailError(null);
+                            }
+                        }
+                    })
+                    .catch(() => {});
             }
         } catch (e: any) {
             if (e?.name !== 'AbortError' && e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {

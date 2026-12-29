@@ -14,6 +14,7 @@ import { splitIntakeMessage, parseDealContent, ParsedDeal, ParserConfig } from "
 import { parseWhatsAppZip } from "@/utils/importParsers";
 import { parsingService, ParsingRule } from "@/services/parsing.service";
 import IntakeItemCard, { IntakeCardMeta } from "@/components/IntakeItemCard";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 
 export default function IntakeScreen() {
@@ -657,7 +658,7 @@ export default function IntakeScreen() {
                                 accessibilityRole="button"
                                 accessibilityLabel="Paste raw deal"
                             >
-                                <Ionicons name="add" size={22} color="#FFFFFF" />
+                                <HeaderAddIcon icon="scan-outline" badgeBgColor={accents.primary} />
                             </TouchableOpacity>
                         </View>
                     </View>

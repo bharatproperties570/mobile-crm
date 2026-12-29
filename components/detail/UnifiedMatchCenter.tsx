@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import {
     ActivityIndicator,
     Alert,
+    Linking,
     Modal,
     Platform,
     Pressable,
@@ -498,6 +499,140 @@ export function UnifiedMatchCenter({
             notifyNativeAlert("Dispatch Error", msg);
         } finally {
             setSending(false);
+        }
+    };
+
+    const buildLocalDispatchContent = () => {
+        const selectedMatches = dispatchTargetIds
+            .map((targetId) => safeMatches.find((m: any, idx: number) => String(m?._id || idx) === targetId))
+            .filter(Boolean);
+
+        const formatDealLine = (d: any, index: number) => {
+            const project = extractLookupLabel(d?.projectName || d?.projectId?.name || d?.inventoryId?.projectName) || "Property";
+            const unit = d?.unitNo || d?.unitNumber || d?.inventoryId?.unitNo || "";
+            const block = extractLookupLabel(d?.block || d?.inventoryId?.block);
+            const location = extractLookupLabel(d?.location || d?.locCity || d?.inventoryId?.location);
+            const size = extractLookupLabel(d?.sizeLabel || d?.sizeConfig || d?.inventoryId?.sizeLabel) || (d?.size ? `${d.size} ${d.sizeUnit || ""}`.trim() : "");
+            const price = formatIndianBudget(d?.price || d?.expectedPrice);
+            const parts = [
+                `${index + 1}. *${project}*${!hideUnit && unit ? ` (Unit ${unit})` : ""}`,
+                !hideLocation && (block || location) ? `📍 ${[block, location].filter(Boolean).join(", ")}` : "",
+                size ? `📐 ${size}` : "",
+                !hidePrice && price ? `💰 ${price}` : "",
+            ].filter(Boolean);
+            return parts.join("\n   ");
+        };
+
+        if (mode === "lead") {
+            const clientName = entity
+                ? `${entity.firstName || ""} ${entity.lastName || ""}`.trim() || entity.name || "Sir/Ma'am"
+                : "Sir/Ma'am";
+            const phone = String(entity?.mobile || entity?.phones?.[0]?.number || "").trim();
+            const emailAddr = String(entity?.email || entity?.emails?.[0]?.address || "").trim();
+            const lines = selectedMatches.map((m, idx) => formatDealLine(m, idx));
+            const subject = `Curated Property Matches for ${clientName} — Bharat Properties`;
+            const message = [
+                `Namaste ${clientName} 👋`,
+                ``,
+                `Based on your property requirement, here ${lines.length > 1 ? "are top curated options" : "is a curated property option"} for you:`,
+                ``,
+                ...lines,
+                ``,
+                `Please let us know when you'd like to schedule a site visit.`,
+                `— Bharat Properties`,
+            ].join("\n");
+            return { phone, email: emailAddr, subject, message, count: selectedMatches.length || 1 };
+        }
+
+        // Deal mode: sending this deal to selected lead(s)
+        const targetLead = selectedMatches[0] || {};
+        const clientName =
+            `${targetLead?.firstName || ""} ${targetLead?.lastName || ""}`.trim() ||
+            targetLead?.contactDetails?.name ||
+            targetLead?.name ||
+            "Sir/Ma'am";
+        const phone = String(targetLead?.mobile || targetLead?.contactDetails?.mobile || targetLead?.phones?.[0]?.number || "").trim();
+        const emailAddr = String(targetLead?.email || targetLead?.contactDetails?.email || targetLead?.emails?.[0]?.address || "").trim();
+        const dealBlock = formatDealLine(entity || {}, 0);
+        const subject = `Property Opportunity — Bharat Properties`;
+        const message = [
+            `Namaste ${clientName} 👋`,
+            ``,
+            `Here is a matching property option from Bharat Properties:`,
+            ``,
+            dealBlock,
+            ``,
+            `Let us know if you would like a guided site visit.`,
+            `— Bharat Properties`,
+        ].join("\n");
+        return { phone, email: emailAddr, subject, message, count: selectedMatches.length || 1 };
+    };
+
+    const handleLocalDeviceSend = async (channel: "whatsapp" | "email" | "sms") => {
+        if (dispatchTargetIds.length === 0) {
+            const msg = "Please select at least one match first.";
+            setModalFeedback({ type: "error", title: "Select Match", message: msg });
+            notifyNativeAlert("Select Match", msg);
+            return;
+        }
+        const { phone, email: emailAddr, subject, message, count } = buildLocalDispatchContent();
+        try {
+            if (channel === "whatsapp") {
+                const digits = phone.replace(/\D/g, "").slice(-10);
+                if (!digits) {
+                    Alert.alert("Missing Phone", "No valid mobile number available for Phone WhatsApp.");
+                    return;
+                }
+                const url = `https://wa.me/91${digits}?text=${encodeURIComponent(message)}`;
+                await Linking.openURL(url);
+            } else if (channel === "email") {
+                if (!emailAddr) {
+                    Alert.alert("Missing Email", "No valid email address available for this client.");
+                    return;
+                }
+                const url = `mailto:${encodeURIComponent(emailAddr)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`;
+                await Linking.openURL(url);
+            } else {
+                const digits = phone.replace(/\D/g, "").slice(-10);
+                if (!digits) {
+                    Alert.alert("Missing Phone", "No valid mobile number available for Phone SMS.");
+                    return;
+                }
+                const sep = Platform.OS === "ios" ? "&" : "?";
+                await Linking.openURL(`sms:+91${digits}${sep}body=${encodeURIComponent(message)}`);
+            }
+
+            // Best-effort CRM Activity timeline log for local device outreach
+            Promise.resolve(
+                api.post("/activities", {
+                    type: channel === "whatsapp" ? "WhatsApp" : channel === "email" ? "Email" : "SMS",
+                    subject: `Shared ${count} Match${count > 1 ? "es" : ""} via Phone ${channel === "whatsapp" ? "WhatsApp" : channel.toUpperCase()}`,
+                    entityType: mode === "deal" ? "Deal" : "Lead",
+                    entityId,
+                    status: "Completed",
+                    outcome: "Sent",
+                    description: message,
+                    dueDate: new Date().toISOString().split("T")[0],
+                    details: {
+                        direction: "Outgoing",
+                        platform: `Phone ${channel}`,
+                        phoneNumber: phone || undefined,
+                        email: emailAddr || undefined,
+                        hidePrice,
+                        hideUnit,
+                        hideLocation,
+                    },
+                })
+            ).catch(() => {});
+
+            setDispatchModalVisible(false);
+            setToastFeedback({
+                type: "success",
+                title: "Opened Phone App",
+                message: `Pre-filled match details in ${channel === "whatsapp" ? "WhatsApp" : channel.toUpperCase()}.`,
+            });
+        } catch (err: any) {
+            Alert.alert("Unable to Open App", err?.message || "Could not launch device app.");
         }
     };
 
@@ -1041,7 +1176,65 @@ export function UnifiedMatchCenter({
                                                 </View>
 
                                                 <View style={styles.rightTopCluster}>
-                                                    {mode === "lead" && (
+                                                    {/* Local Device Direct Send (Works Offline / Bypasses Meta Billing Limits) */}
+                        <Text style={[styles.tuneSectionLabel, { color: theme.textSecondary, marginTop: 4 }]}>
+                            OR SEND VIA PHONE APP (LOCAL)
+                        </Text>
+                        <View style={styles.localSendRow}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(34,197,94,0.14)" : "#F0FDF4",
+                                        borderColor: isDark ? "rgba(34,197,94,0.35)" : "#BBF7D0",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("whatsapp")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone WhatsApp"
+                            >
+                                <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#4ADE80" : "#15803D" }]}>
+                                    Phone WA
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(59,130,246,0.14)" : "#EFF6FF",
+                                        borderColor: isDark ? "rgba(59,130,246,0.35)" : "#BFDBFE",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("email")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone Email"
+                            >
+                                <Ionicons name="mail-outline" size={16} color="#2563EB" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#93C5FD" : "#1D4ED8" }]}>
+                                    Phone Email
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(245,158,11,0.14)" : "#FFFBEB",
+                                        borderColor: isDark ? "rgba(245,158,11,0.35)" : "#FDE68A",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("sms")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone SMS"
+                            >
+                                <Ionicons name="chatbox-outline" size={16} color="#D97706" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#FBBF24" : "#B45309" }]}>
+                                    Phone SMS
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+
+                        {mode === "lead" && (
                                                         <View
                                                             style={[
                                                                 styles.stageMiniPill,
@@ -1284,7 +1477,65 @@ export function UnifiedMatchCenter({
                                         </View>
 
                                         <View style={styles.footerActions}>
-                                            {mode === "lead" && (
+                                            {/* Local Device Direct Send (Works Offline / Bypasses Meta Billing Limits) */}
+                        <Text style={[styles.tuneSectionLabel, { color: theme.textSecondary, marginTop: 4 }]}>
+                            OR SEND VIA PHONE APP (LOCAL)
+                        </Text>
+                        <View style={styles.localSendRow}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(34,197,94,0.14)" : "#F0FDF4",
+                                        borderColor: isDark ? "rgba(34,197,94,0.35)" : "#BBF7D0",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("whatsapp")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone WhatsApp"
+                            >
+                                <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#4ADE80" : "#15803D" }]}>
+                                    Phone WA
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(59,130,246,0.14)" : "#EFF6FF",
+                                        borderColor: isDark ? "rgba(59,130,246,0.35)" : "#BFDBFE",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("email")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone Email"
+                            >
+                                <Ionicons name="mail-outline" size={16} color="#2563EB" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#93C5FD" : "#1D4ED8" }]}>
+                                    Phone Email
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(245,158,11,0.14)" : "#FFFBEB",
+                                        borderColor: isDark ? "rgba(245,158,11,0.35)" : "#FDE68A",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("sms")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone SMS"
+                            >
+                                <Ionicons name="chatbox-outline" size={16} color="#D97706" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#FBBF24" : "#B45309" }]}>
+                                    Phone SMS
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+
+                        {mode === "lead" && (
                                                 <>
                                                     <TouchableOpacity
                                                         style={[
@@ -1515,6 +1766,64 @@ export function UnifiedMatchCenter({
                             />
                         </View>
 
+                        {/* Local Device Direct Send (Works Offline / Bypasses Meta Billing Limits) */}
+                        <Text style={[styles.tuneSectionLabel, { color: theme.textSecondary, marginTop: 4 }]}>
+                            OR SEND VIA PHONE APP (LOCAL)
+                        </Text>
+                        <View style={styles.localSendRow}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(34,197,94,0.14)" : "#F0FDF4",
+                                        borderColor: isDark ? "rgba(34,197,94,0.35)" : "#BBF7D0",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("whatsapp")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone WhatsApp"
+                            >
+                                <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#4ADE80" : "#15803D" }]}>
+                                    Phone WA
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(59,130,246,0.14)" : "#EFF6FF",
+                                        borderColor: isDark ? "rgba(59,130,246,0.35)" : "#BFDBFE",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("email")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone Email"
+                            >
+                                <Ionicons name="mail-outline" size={16} color="#2563EB" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#93C5FD" : "#1D4ED8" }]}>
+                                    Phone Email
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(245,158,11,0.14)" : "#FFFBEB",
+                                        borderColor: isDark ? "rgba(245,158,11,0.35)" : "#FDE68A",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("sms")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone SMS"
+                            >
+                                <Ionicons name="chatbox-outline" size={16} color="#D97706" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#FBBF24" : "#B45309" }]}>
+                                    Phone SMS
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+
                         {mode === "lead" && (
                             <>
                                 <Text style={[styles.tuneSectionLabel, { color: theme.textSecondary }]}>
@@ -1651,6 +1960,29 @@ export function UnifiedMatchCenter({
                                     <Text style={[styles.feedbackMessage, { color: theme.textSecondary }]}>
                                         {modalFeedback.message}
                                     </Text>
+                                    {modalFeedback.type === "error" && (
+                                        <TouchableOpacity
+                                            onPress={() => handleLocalDeviceSend("whatsapp")}
+                                            style={{
+                                                marginTop: 8,
+                                                flexDirection: "row",
+                                                alignItems: "center",
+                                                gap: 5,
+                                                alignSelf: "flex-start",
+                                                backgroundColor: "#16A34A",
+                                                paddingHorizontal: 10,
+                                                paddingVertical: 5,
+                                                borderRadius: 8,
+                                            }}
+                                            accessibilityRole="button"
+                                            accessibilityLabel="Send via Phone WhatsApp Instead"
+                                        >
+                                            <Ionicons name="logo-whatsapp" size={13} color="#FFFFFF" />
+                                            <Text style={{ color: "#FFFFFF", fontSize: 11.5, fontWeight: "800" }}>
+                                                Send via Phone WhatsApp Instead
+                                            </Text>
+                                        </TouchableOpacity>
+                                    )}
                                 </View>
                             </View>
                         )}
@@ -1740,6 +2072,64 @@ export function UnifiedMatchCenter({
                                     </TouchableOpacity>
                                 );
                             })}
+                        </View>
+
+                        {/* Local Device Direct Send (Works Offline / Bypasses Meta Billing Limits) */}
+                        <Text style={[styles.tuneSectionLabel, { color: theme.textSecondary, marginTop: 4 }]}>
+                            OR SEND VIA PHONE APP (LOCAL)
+                        </Text>
+                        <View style={styles.localSendRow}>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(34,197,94,0.14)" : "#F0FDF4",
+                                        borderColor: isDark ? "rgba(34,197,94,0.35)" : "#BBF7D0",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("whatsapp")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone WhatsApp"
+                            >
+                                <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#4ADE80" : "#15803D" }]}>
+                                    Phone WA
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(59,130,246,0.14)" : "#EFF6FF",
+                                        borderColor: isDark ? "rgba(59,130,246,0.35)" : "#BFDBFE",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("email")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone Email"
+                            >
+                                <Ionicons name="mail-outline" size={16} color="#2563EB" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#93C5FD" : "#1D4ED8" }]}>
+                                    Phone Email
+                                </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[
+                                    styles.localSendBtn,
+                                    {
+                                        backgroundColor: isDark ? "rgba(245,158,11,0.14)" : "#FFFBEB",
+                                        borderColor: isDark ? "rgba(245,158,11,0.35)" : "#FDE68A",
+                                    },
+                                ]}
+                                onPress={() => handleLocalDeviceSend("sms")}
+                                accessibilityRole="button"
+                                accessibilityLabel="Phone SMS"
+                            >
+                                <Ionicons name="chatbox-outline" size={16} color="#D97706" />
+                                <Text style={[styles.localSendText, { color: isDark ? "#FBBF24" : "#B45309" }]}>
+                                    Phone SMS
+                                </Text>
+                            </TouchableOpacity>
                         </View>
 
                         {mode === "lead" && (
@@ -2156,6 +2546,18 @@ const styles = StyleSheet.create({
         borderWidth: 1,
     },
     channelLabel: { fontSize: 12.5, fontWeight: "700" },
+    localSendRow: { flexDirection: "row", gap: 8, marginBottom: 12 },
+    localSendBtn: {
+        flex: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 6,
+        paddingVertical: 10,
+        borderRadius: 11,
+        borderWidth: 1,
+    },
+    localSendText: { fontSize: 12, fontWeight: "800" },
     portfolioBtn: {
         flexDirection: "row",
         alignItems: "center",

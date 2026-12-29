@@ -57,6 +57,12 @@ jest.mock('@/context/UserContext', () => ({
 
 jest.mock('@/components/FilterModal', () => () => null);
 
+jest.mock('@/components/MapComponent', () => ({
+  MapView: () => null,
+  Marker: () => null,
+  Callout: () => null,
+}));
+
 jest.mock('@/services/projects.service', () => ({
   getProjects: jest.fn(),
   updateProject: jest.fn(),
@@ -70,6 +76,8 @@ describe('ProjectsScreen UI & Functional Integrity', () => {
       status: 'Ready to Move',
       category: 'Residential',
       isPublished: true,
+      latitude: 30.7333,
+      longitude: 76.7794,
       locationSearch: 'Sector 17, Chandigarh',
       address: { city: 'Chandigarh', location: 'Sector 17' },
     },
@@ -159,5 +167,17 @@ describe('ProjectsScreen UI & Functional Integrity', () => {
     const errors = errorSpy.mock.calls.flat().map(String).join(' ');
     expect(errors).not.toContain('Unexpected text node');
     expect(errors).not.toContain('Objects are not valid as a React child');
+  });
+
+  it('switches to Project Map View cleanly without crashing even with missing native Google Maps key', async () => {
+    const { getByLabelText, getByText } = render(<ProjectsScreen />);
+    await waitFor(() => expect(getByText('Skyline Enclave')).toBeTruthy(), { timeout: 4000 });
+
+    fireEvent.press(getByLabelText('Map view'));
+    await waitFor(() => expect(getByText(/1 of 2 projects mapped/i)).toBeTruthy(), { timeout: 3000 });
+    expect(getByText('Skyline Enclave')).toBeTruthy();
+
+    fireEvent.press(getByLabelText('List view'));
+    await waitFor(() => expect(getByText('Emerald Heights')).toBeTruthy(), { timeout: 3000 });
   });
 });

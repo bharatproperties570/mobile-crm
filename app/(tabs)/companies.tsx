@@ -33,6 +33,7 @@ import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
 import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 
@@ -607,7 +608,7 @@ export default function CompaniesScreen() {
                                 accessibilityRole="button"
                                 accessibilityLabel="Add company"
                             >
-                                <Ionicons name="add" size={20} color="#fff" />
+                                <HeaderAddIcon icon="business-outline" badgeBgColor={accents.primary} />
                             </TouchableOpacity>
                         </View>
                     </View>

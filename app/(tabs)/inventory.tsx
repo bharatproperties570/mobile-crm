@@ -17,6 +17,7 @@ import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
 import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
@@ -540,7 +541,7 @@ export default function InventoryScreen() {
         initialFilters: { filters: DEFAULT_INVENTORY_FILTERS, sortBy: sortConfig.by, sortOrder: sortConfig.order, activeQuickFilter: '' },
         limit: 20,
         debounceMs: 200,
-        cacheKey: "@cache_inventory_list_default_v1",
+        cacheKey: "@cache_inventory_list_default_v2",
         isDefaultFilterFn: (f) =>
             !f.activeQuickFilter &&
             f.sortBy === DEFAULT_INVENTORY_SORT.by &&
@@ -863,7 +864,7 @@ export default function InventoryScreen() {
                                 accessibilityRole="button"
                                 accessibilityLabel="Add inventory"
                             >
-                                <Ionicons name="add" size={20} color="#fff" />
+                                <HeaderAddIcon icon="grid-outline" badgeBgColor={accents.primary} />
                             </TouchableOpacity>
                         </View>
                     </View>

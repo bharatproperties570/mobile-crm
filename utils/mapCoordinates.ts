@@ -63,6 +63,7 @@ export function parseEntityCoordinates(record: any, projects?: any[]): LatLngPoi
     const proj = directProj || contextProj;
 
     const candidates: Array<LatLngPoint | null> = [
+        fromGeoJsonPair(record.geoPoint?.coordinates),
         fromGeoJsonPair(record.location?.coordinates),
         fromGeoJsonPair(record.locationCoordinates),
         toValidCoordPair(record.latitude ?? record.lat, record.longitude ?? record.lng),

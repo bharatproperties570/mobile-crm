@@ -64,10 +64,10 @@ export interface InventorySavedPreset {
 export const DEFAULT_INVENTORY_FILTERS: InventoryFilters = {};
 
 export const DEFAULT_INVENTORY_SORT: InventorySortOption = {
-    label: 'Newest Added',
-    by: 'createdAt',
-    order: -1,
-    icon: 'calendar-outline',
+    label: 'Unit Sequence',
+    by: 'unitNo',
+    order: 1,
+    icon: 'grid-outline',
 };
 
 export const INVENTORY_SORT_OPTIONS: InventorySortOption[] = [

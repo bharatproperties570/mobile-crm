@@ -149,6 +149,7 @@ describe('LeadsScreen Lead-Style UI & Full Field Preservation', () => {
           projectName: ['Skyline Enclave'],
           locCity: 'Chandigarh',
           owner: '65a1b2c3d4e5f60011223399',
+          interactionCounts: { siteVisit: 2, meeting: 1 },
           createdAt: new Date(Date.now() - 3600 * 1000).toISOString(),
         },
       ],
@@ -199,6 +200,8 @@ describe('LeadsScreen Lead-Style UI & Full Field Preservation', () => {
     expect(getByText('Residential • Plot')).toBeTruthy();
     expect(getByText('Skyline Enclave, Chandigarh')).toBeTruthy();
     expect(getByText('Sneha Koli')).toBeTruthy();
+    expect(getByLabelText('2 Site Visit')).toBeTruthy();
+    expect(getByLabelText('1 Meeting')).toBeTruthy();
 
     // Swipe actions
     expect(getByText('Call')).toBeTruthy();

@@ -73,10 +73,10 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
     expect(navigate).toHaveBeenCalledWith('leads');
   });
 
-  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Company -> Inventory -> Bookings -> Accounts without standalone rental-field tab', () => {
+  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Company -> Inventory -> Bookings -> Inbox without standalone accounts or rental-field tabs', () => {
     const tabNames = TABS_CONFIG.map((t) => t.name);
     expect(tabNames).not.toContain('rental-field');
-    expect(tabNames).toContain('accounts');
+    expect(tabNames).not.toContain('accounts');
 
     const unsortedRoutes = [...routes].reverse();
     const { getAllByRole } = render(
@@ -98,7 +98,7 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
       'Company',
       'Inventory',
       'Bookings',
-      'Accounts',
+      'Inbox',
     ]);
   });
 

@@ -21,6 +21,7 @@ import { applyOptimisticSwrPatch, applyOptimisticSwrRemove, usePaginatedSearch }
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
+import HeaderAddIcon from "@/components/common/HeaderAddIcon";
 import { GlidingTabIndicator, OriginAwareSheet, SkeletonHandoff, TabLayoutRect } from "@/components/common/MotionPrimitives";
 import { triggerHaptic } from "@/utils/haptics";
 import ActivityFilterModal from "@/components/filter/ActivityFilterModal";
@@ -808,7 +809,7 @@ export default function ActivitiesScreen() {
                                 accessibilityRole="button"
                                 accessibilityLabel="Add activity"
                             >
-                                <Ionicons name="add" size={22} color="#FFFFFF" />
+                                <HeaderAddIcon icon="calendar-outline" badgeBgColor={accents.primary} />
                             </TouchableOpacity>
                         </View>
                     </View>

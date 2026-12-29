@@ -354,8 +354,8 @@ describe('Enterprise Web-CRM Filter Modals Integration', () => {
                 projects={manyProjects}
             />
         );
-        // 9 sort options -> horizontal swipe, 15 projects -> dropdown
-        expect(bookTree.getByText('9 · Swipe →')).toBeTruthy();
+        // 10 sort options (including Unit Sequence) -> horizontal swipe, 15 projects -> dropdown
+        expect(bookTree.getByText('10 · Swipe →')).toBeTruthy();
         expect(bookTree.getByText('15 options')).toBeTruthy();
         fireEvent.press(bookTree.getByText('Search project / sector...'));
         fireEvent.press(bookTree.getByText('Project Alpha 15'));
