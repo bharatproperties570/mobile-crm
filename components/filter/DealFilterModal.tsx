@@ -122,7 +122,7 @@ export default function DealFilterModal({
         setActivePresetId('');
         if (!projectsProp || projectsProp.length === 0) {
             let active = true;
-            getProjects({ limit: '500' })
+            getProjects({ view: 'compact', includeFacets: false, limit: '500' })
                 .then((res) => {
                     if (!active) return;
                     const list = res?.records || res?.data || (Array.isArray(res) ? res : []);

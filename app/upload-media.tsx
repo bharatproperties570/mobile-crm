@@ -17,6 +17,7 @@ import {
     inferImageMimeType,
 } from "@/utils/mediaValidation";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
+import OptimizedImage from "@/components/common/OptimizedImage";
 
 export { VIDEO_UPLOAD_UNAVAILABLE_MESSAGE, isVideoMediaAsset };
 
@@ -357,7 +358,7 @@ export default function UploadMediaScreen() {
                     {media.map((item, index) => (
                         <View key={item.documentId || index} style={styles.mediaCard}>
                             {item.url ? (
-                                <Image source={{ uri: item.url || item }} style={styles.image} />
+                                <OptimizedImage uri={typeof item.url === 'string' ? item.url : String(item)} style={styles.image} />
                             ) : (
                                 <View style={[styles.image, { alignItems: 'center', justifyContent: 'center', backgroundColor: isDarkMedia ? '#1E293B' : '#E2E8F0', padding: 6 }]}>
                                     <Ionicons name="shield-checkmark-outline" size={22} color={mediaAccent} />

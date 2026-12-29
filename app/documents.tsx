@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, FlatList, Alert, ActivityIndicator, SafeAreaView } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, Alert, SafeAreaView } from "react-native";
+import { FlashList } from "@shopify/flash-list";
+import ListSkeleton from "@/components/common/ListSkeleton";
 import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { useDocumentManager, NormalizedDocument } from "@/hooks/useDocumentManager";
 import { getDocumentLifecycleInfo } from "@/utils/inventoryDocuments";
@@ -130,12 +132,12 @@ export default function DocumentsScreen() {
             </View>
 
             {loading ? (
-                <View style={styles.center}><ActivityIndicator color={theme.primary} size="large" /></View>
+                <ListSkeleton count={6} variant="card" />
             ) : (
-                <FlatList
+                <FlashList
                     data={phase11Docs}
                     renderItem={renderItem}
-                    keyExtractor={(item, index) => index.toString()}
+                    keyExtractor={(item: any, index: number) => String(item._id || item.id || index)}
                     contentContainerStyle={styles.list}
                     ListEmptyComponent={
                         <View style={styles.empty}>

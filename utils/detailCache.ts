@@ -118,6 +118,43 @@ export async function deleteDetailSnapshot(kind: DetailEntityKind, id: string | 
     }
 }
 
+/**
+ * Optimistically patches seeded & in-memory detail snapshots in 0ms and returns
+ * a rollback closure to restore prior snapshots if the server request rejects.
+ */
+export function patchDetailSnapshot<T extends Record<string, any>>(
+    kind: DetailEntityKind,
+    id: string | undefined | null,
+    patch: Record<string, any>
+): () => void {
+    const cleanId = String(id || "").trim();
+    if (!cleanId || !patch || typeof patch !== "object") return () => {};
+
+    const key = makeKey(kind, cleanId);
+    const prevDetail = detailMemoryStore.get(key);
+    const prevSeed = seedEntityStore.get(key);
+
+    if (prevDetail?.data && typeof prevDetail.data === "object") {
+        touchLru(detailMemoryStore, key, {
+            data: { ...prevDetail.data, ...patch } as T,
+            updatedAt: Date.now(),
+        });
+    }
+    if (prevSeed?.data && typeof prevSeed.data === "object") {
+        touchLru(seedEntityStore, key, {
+            data: { ...prevSeed.data, ...patch } as T,
+            updatedAt: Date.now(),
+        });
+    }
+
+    return () => {
+        if (prevDetail) detailMemoryStore.set(key, prevDetail);
+        else detailMemoryStore.delete(key);
+        if (prevSeed) seedEntityStore.set(key, prevSeed);
+        else seedEntityStore.delete(key);
+    };
+}
+
 export function clearDetailCacheForTests(): void {
     detailMemoryStore.clear();
     seedEntityStore.clear();

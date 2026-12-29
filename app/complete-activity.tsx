@@ -9,6 +9,7 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { completeActivity, getActivityById } from "@/services/activities.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
 import { syncDealStage } from "@/services/stageEngine.service";
+import { applyOptimisticSwrPatch } from "@/hooks/usePaginatedSearch";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
@@ -103,6 +104,10 @@ export default function CompleteActivityScreen() {
             }
 
             const { emitSyncEvent, SyncEvents } = require("@/utils/sync-events");
+            applyOptimisticSwrPatch("@cache_activities_list_default_v1", params.id, {
+                status: "Completed",
+                outcome: primaryOutcome,
+            });
             emitSyncEvent(SyncEvents.ACTIVITY_COMPLETED, { id: params.id, entityId: formData.entityId || formData.relatedTo?.[0]?.id });
             emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: formData.entityId || formData.relatedTo?.[0]?.id });
 

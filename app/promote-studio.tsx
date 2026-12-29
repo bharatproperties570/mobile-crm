@@ -20,6 +20,7 @@ import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import Toast from "react-native-toast-message";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
+import OptimizedImage from "@/components/common/OptimizedImage";
 import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 import { getDealById } from "@/services/deals.service";
 import { getProjectById } from "@/services/projects.service";
@@ -711,7 +712,7 @@ export default function PromoteStudioScreen() {
                             <FormSectionHeader title="Creative Asset" icon="image-outline" color="#EC4899" />
                             {mediaUrl ? (
                                 <View style={styles.mediaPreviewWrap}>
-                                    <Image source={{ uri: mediaUrl }} style={styles.mediaPreview} resizeMode="cover" />
+                                    <OptimizedImage uri={mediaUrl} style={styles.mediaPreview} resizeMode="cover" />
                                 </View>
                             ) : (
                                 <View style={[styles.mediaEmpty, { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg }]}>

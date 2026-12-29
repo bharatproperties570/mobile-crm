@@ -85,4 +85,100 @@ const styles = StyleSheet.create({
     pill: { width: 54, height: 22, borderRadius: 7 },
     footerBox: { borderRadius: 10, padding: 9 },
     lineSm: { height: 10, borderRadius: 5, width: '78%' },
+    dashWrap: { paddingHorizontal: 16, paddingTop: 12, gap: 14 },
+    dashHero: { borderRadius: 18, borderWidth: 1, padding: 16, gap: 12 },
+    dashGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+    dashStat: { width: '48%', borderRadius: 14, borderWidth: 1, padding: 14, gap: 8 },
 });
+
+/**
+ * Shimmer skeleton placeholder for DashboardCommand screen initial load.
+ */
+export function DashboardSkeleton() {
+    const { theme, isDarkMode } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const shimmer = useRef(new Animated.Value(0.45)).current;
+
+    useEffect(() => {
+        const anim = Animated.loop(
+            Animated.sequence([
+                Animated.timing(shimmer, { toValue: 0.9, duration: 650, useNativeDriver: true }),
+                Animated.timing(shimmer, { toValue: 0.45, duration: 650, useNativeDriver: true }),
+            ])
+        );
+        anim.start();
+        return () => anim.stop();
+    }, [shimmer]);
+
+    const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
+    const border = theme.border || (isDark ? '#27272A' : '#E2E8F0');
+    const boneBg = isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0';
+    const softBoneBg = isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9';
+
+    return (
+        <Animated.View style={[styles.dashWrap, { opacity: shimmer }]} accessibilityLabel="Loading dashboard">
+            <View style={[styles.dashHero, { backgroundColor: cardBg, borderColor: border }]}>
+                <View style={{ width: '45%', height: 12, borderRadius: 6, backgroundColor: softBoneBg }} />
+                <View style={{ width: '65%', height: 22, borderRadius: 8, backgroundColor: boneBg }} />
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <View style={{ flex: 1, height: 38, borderRadius: 10, backgroundColor: softBoneBg }} />
+                    <View style={{ flex: 1, height: 38, borderRadius: 10, backgroundColor: softBoneBg }} />
+                </View>
+            </View>
+            <View style={styles.dashGrid}>
+                {Array.from({ length: 4 }).map((_, i) => (
+                    <View key={i} style={[styles.dashStat, { backgroundColor: cardBg, borderColor: border }]}>
+                        <View style={{ width: '50%', height: 10, borderRadius: 5, backgroundColor: softBoneBg }} />
+                        <View style={{ width: '70%', height: 20, borderRadius: 7, backgroundColor: boneBg }} />
+                    </View>
+                ))}
+            </View>
+            <ListSkeleton count={3} variant="card" />
+        </Animated.View>
+    );
+}
+
+/**
+ * Shimmer skeleton placeholder for entity detail pages (`lead-detail`, `deal-detail`, `contact-detail`).
+ */
+export function DetailSkeleton() {
+    const { theme, isDarkMode } = useTheme();
+    const isDark = Boolean(isDarkMode) || theme.background === '#121212' || theme.background === '#0F172A';
+    const shimmer = useRef(new Animated.Value(0.45)).current;
+
+    useEffect(() => {
+        const anim = Animated.loop(
+            Animated.sequence([
+                Animated.timing(shimmer, { toValue: 0.9, duration: 650, useNativeDriver: true }),
+                Animated.timing(shimmer, { toValue: 0.45, duration: 650, useNativeDriver: true }),
+            ])
+        );
+        anim.start();
+        return () => anim.stop();
+    }, [shimmer]);
+
+    const cardBg = isDark ? (theme.card || '#181818') : '#FFFFFF';
+    const border = theme.border || (isDark ? '#27272A' : '#E2E8F0');
+    const boneBg = isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0';
+    const softBoneBg = isDark ? 'rgba(255,255,255,0.05)' : '#F1F5F9';
+
+    return (
+        <Animated.View style={[styles.dashWrap, { opacity: shimmer }]} accessibilityLabel="Loading details">
+            <View style={[styles.dashHero, { backgroundColor: cardBg, borderColor: border }]}>
+                <View style={{ width: '35%', height: 11, borderRadius: 5, backgroundColor: softBoneBg }} />
+                <View style={{ width: '70%', height: 22, borderRadius: 8, backgroundColor: boneBg }} />
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                    <View style={{ width: 68, height: 26, borderRadius: 8, backgroundColor: softBoneBg }} />
+                    <View style={{ width: 68, height: 26, borderRadius: 8, backgroundColor: softBoneBg }} />
+                    <View style={{ width: 68, height: 26, borderRadius: 8, backgroundColor: softBoneBg }} />
+                </View>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+                {Array.from({ length: 4 }).map((_, i) => (
+                    <View key={i} style={{ flex: 1, height: 34, borderRadius: 10, backgroundColor: cardBg, borderWidth: 1, borderColor: border }} />
+                ))}
+            </View>
+            <ListSkeleton count={4} variant="card" />
+        </Animated.View>
+    );
+}

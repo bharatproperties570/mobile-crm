@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { InteractionManager } from 'react-native';
 import api from "@/services/api";
 import { useAuth } from "./AuthContext";
@@ -158,8 +158,13 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return teamIndex.get(id);
     }, [teamIndex]);
 
+    const contextValue = useMemo(
+        () => ({ users, teams, userIndex, teamIndex, loading, findUser, findTeam, refreshUsers }),
+        [users, teams, userIndex, teamIndex, loading, findUser, findTeam, refreshUsers]
+    );
+
     return (
-        <UserContext.Provider value={{ users, teams, userIndex, teamIndex, loading, findUser, findTeam, refreshUsers }}>
+        <UserContext.Provider value={contextValue}>
             {children}
         </UserContext.Provider>
     );

@@ -38,6 +38,7 @@ import { ContactLeadDetailsTab, formatFullAddress } from "@/components/detail/Co
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import { useAppWidth } from "@/utils/responsive";
 import { usePermissions } from "@/hooks/usePermissions";
+import { DetailSkeleton } from "@/components/common/ListSkeleton";
 import { ContactRentalTab } from "@/components/rental/ContactRentalTab";
 import { SyncEvents } from "@/utils/sync-events";
 import { DetailTabErrorBanner, LazyDetailTab } from "@/components/detail/DetailPrimitives";
@@ -310,8 +311,8 @@ export default function ContactDetailScreen() {
 
     if (loading) {
         return (
-            <View style={[styles.center, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.container, { backgroundColor: theme.background, paddingTop: 48 }]}>
+                <DetailSkeleton />
             </View>
         );
     }

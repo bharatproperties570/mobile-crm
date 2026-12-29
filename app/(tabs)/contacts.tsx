@@ -4,7 +4,6 @@ import {
     Text,
     StyleSheet,
     SectionList,
-    FlatList,
     TextInput,
     RefreshControl,
     ActivityIndicator,
@@ -18,6 +17,7 @@ import {
     Modal,
     Pressable,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { seedDetailEntity } from "@/utils/detailCache";
@@ -755,14 +755,14 @@ export default function ContactsScreen() {
                         }
                     />
                 ) : (
-                    <FlatList
+                    <FlashList
                         data={uniqueContacts}
                         contentContainerStyle={{
                             paddingTop: 12,
                             paddingBottom: 140,
                             paddingHorizontal: 10,
                         }}
-                        keyExtractor={(item) => item._id}
+                        keyExtractor={(item: any) => item._id}
                         onScrollBeginDrag={() => {
                             if (activeRowRef.current) {
                                 activeRowRef.current.close();
@@ -778,9 +778,6 @@ export default function ContactsScreen() {
                                 onSwipeWillOpen={onSwipeableWillOpen}
                             />
                         )}
-                        initialNumToRender={12}
-                        maxToRenderPerBatch={12}
-                        windowSize={7}
                         onEndReached={loadMore}
                         onEndReachedThreshold={0.8}
                         refreshControl={

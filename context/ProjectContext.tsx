@@ -1,5 +1,5 @@
 // v1.0.2 - Fixed 401 handling
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { InteractionManager } from 'react-native';
 import api from "@/services/api";
 import { useAuth } from "./AuthContext";
@@ -78,7 +78,9 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
 
         try {
-            const res = await api.get('/projects', { params: { limit: 1000 } });
+            const res = await api.get('/projects', {
+                params: { limit: 500, view: 'compact', includeFacets: false }
+            });
             const data = res.data?.records || res.data?.data || (Array.isArray(res.data) ? res.data : []);
 
             if (Array.isArray(data)) {
@@ -116,8 +118,13 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return projectIndex.get(id);
     }, [projectIndex]);
 
+    const contextValue = useMemo(
+        () => ({ projects, loading, refreshProjects, findProject }),
+        [projects, loading, refreshProjects, findProject]
+    );
+
     return (
-        <ProjectContext.Provider value={{ projects, loading, refreshProjects, findProject }}>
+        <ProjectContext.Provider value={contextValue}>
             {children}
         </ProjectContext.Provider>
     );

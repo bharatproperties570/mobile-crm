@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSegments, useRootNavigationState } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { storage } from "@/services/storage";
@@ -865,23 +865,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
     };
 
+    const loginRef = useRef(login);
+    loginRef.current = login;
+    const logoutRef = useRef(logout);
+    logoutRef.current = logout;
+    const checkAuthRef = useRef(checkAuth);
+    checkAuthRef.current = checkAuth;
+    const refreshSessionUserRef = useRef(refreshSessionUser);
+    refreshSessionUserRef.current = refreshSessionUser;
+    const updateSessionTokensRef = useRef(updateSessionTokens);
+    updateSessionTokensRef.current = updateSessionTokens;
+
+    const stableLogin = useCallback(
+        (newToken: string, newRefreshToken: string, userData: any) => loginRef.current(newToken, newRefreshToken, userData),
+        []
+    );
+    const stableLogout = useCallback(
+        (skipServerRevoke = false) => logoutRef.current(skipServerRevoke),
+        []
+    );
+    const stableCheckAuth = useCallback(() => checkAuthRef.current(), []);
+    const stableRefreshSessionUser = useCallback(() => refreshSessionUserRef.current(), []);
+    const stableUpdateSessionTokens = useCallback(
+        (newToken: string, newRefreshToken?: string) => updateSessionTokensRef.current(newToken, newRefreshToken),
+        []
+    );
+
+    const contextValue = useMemo(
+        () => ({
+            token,
+            refreshToken,
+            user,
+            isAuthenticated: !!token,
+            loading,
+            sessionGeneration,
+            lastCacheCleanup,
+            login: stableLogin,
+            logout: stableLogout,
+            checkAuth: stableCheckAuth,
+            refreshSessionUser: stableRefreshSessionUser,
+            updateSessionTokens: stableUpdateSessionTokens,
+        }),
+        [
+            token,
+            refreshToken,
+            user,
+            loading,
+            sessionGeneration,
+            lastCacheCleanup,
+            stableLogin,
+            stableLogout,
+            stableCheckAuth,
+            stableRefreshSessionUser,
+            stableUpdateSessionTokens,
+        ]
+    );
+
     return (
-        <AuthContext.Provider
-            value={{
-                token,
-                refreshToken,
-                user,
-                isAuthenticated: !!token,
-                loading,
-                sessionGeneration,
-                lastCacheCleanup,
-                login,
-                logout,
-                checkAuth,
-                refreshSessionUser,
-                updateSessionTokens,
-            }}
-        >
+        <AuthContext.Provider value={contextValue}>
             {children}
         </AuthContext.Provider>
     );

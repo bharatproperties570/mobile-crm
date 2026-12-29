@@ -41,6 +41,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { useNotifications } from "@/context/NotificationContext";
 import { NotificationListModal } from "@/components/NotificationListModal";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { DashboardSkeleton } from "@/components/common/ListSkeleton";
 import { getFieldCommandSummary, MobileFieldSummaryPayload } from "@/services/rentalField.service";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
 import { ActionSheetHeader } from "@/components/ActionSheetPrimitives";
@@ -1846,7 +1847,7 @@ export default function MissionControlScreen() {
                             </TouchableOpacity>
                         )}
                         {loading ? (
-                            <ActivityIndicator size="large" color={accentBlue} style={{ marginTop: 48 }} />
+                            <DashboardSkeleton />
                         ) : currentDept === 'Rental' ? (
                             <>
                                 <RentalCommandDashboard

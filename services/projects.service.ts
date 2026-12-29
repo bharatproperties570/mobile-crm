@@ -1,4 +1,4 @@
-import api from "./api";
+import api, { dedupedGet } from "./api";
 
 export interface ProjectBlock {
     name: string;
@@ -77,7 +77,7 @@ export interface Project {
 }
 
 export const getProjects = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
-    const res = await api.get("/projects", { params: { limit: "200", ...params }, signal: options?.signal });
+    const res = await dedupedGet("/projects", { params: { limit: "50", ...params }, signal: options?.signal });
     return res.data;
 };
 

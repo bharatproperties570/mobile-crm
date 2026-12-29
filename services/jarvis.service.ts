@@ -176,6 +176,119 @@ class JarvisMobileService {
   }
 
   /**
+   * Execute voice/text command with token-by-token SSE streaming over progressive XHR
+   * (compatible with React Native Hermes iOS/Android & Web), falling back cleanly to sendCommand.
+   */
+  async sendCommandStream(
+    transcript: string,
+    inputType: 'voice' | 'text' = 'voice',
+    callbacks: {
+      onDelta?: (delta: { text: string; accumulated: string }) => void;
+      onStatus?: (info: { status?: string; intent?: string }) => void;
+    } = {}
+  ): Promise<JarvisCommandResponse> {
+    if (typeof XMLHttpRequest === 'undefined') {
+      return this.sendCommand(transcript, inputType);
+    }
+
+    const baseUrl = String(api.defaults.baseURL || '').replace(/\/$/, '');
+    const token = await storage.getItem('authToken').catch(() => null);
+    if (!baseUrl) {
+      return this.sendCommand(transcript, inputType);
+    }
+
+    return new Promise((resolve) => {
+      let processedLen = 0;
+      let sseBuffer = '';
+      let finalPayload: JarvisCommandResponse | null = null;
+      let settled = false;
+
+      const finish = (res: JarvisCommandResponse) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+
+      const dispatchBlock = (block: string) => {
+        if (!block.trim()) return;
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const rawLine of block.split('\n')) {
+          const line = rawLine.replace(/\r$/, '');
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length === 0) return;
+        try {
+          const parsed = JSON.parse(dataLines.join('\n'));
+          if (eventName === 'delta') {
+            callbacks.onDelta?.(parsed);
+          } else if (eventName === 'status') {
+            callbacks.onStatus?.(parsed);
+          } else if (eventName === 'done') {
+            finalPayload = parsed as JarvisCommandResponse;
+          }
+        } catch {
+          // Ignore partial SSE JSON chunks
+        }
+      };
+
+      const consumeChunkText = (fullText: string) => {
+        const deltaText = fullText.slice(processedLen);
+        if (!deltaText) return;
+        processedLen = fullText.length;
+        sseBuffer += deltaText;
+        const blocks = sseBuffer.split('\n\n');
+        sseBuffer = blocks.pop() || '';
+        for (const block of blocks) {
+          dispatchBlock(block);
+        }
+      };
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${baseUrl}/jarvis/command/stream`, true);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.setRequestHeader('Accept', 'text/event-stream');
+      xhr.setRequestHeader('Bypass-Tunnel-Reminder', 'true');
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.timeout = 45000;
+
+      xhr.onprogress = () => {
+        if (xhr.responseText) {
+          consumeChunkText(xhr.responseText);
+        }
+      };
+
+      xhr.onload = async () => {
+        if (xhr.responseText) {
+          consumeChunkText(xhr.responseText);
+        }
+        if (sseBuffer.trim()) dispatchBlock(sseBuffer);
+
+        if (xhr.status >= 200 && xhr.status < 300 && finalPayload) {
+          finish(finalPayload);
+          return;
+        }
+        finish(await this.sendCommand(transcript, inputType));
+      };
+
+      xhr.onerror = async () => {
+        finish(await this.sendCommand(transcript, inputType));
+      };
+
+      xhr.ontimeout = async () => {
+        finish(await this.sendCommand(transcript, inputType));
+      };
+
+      try {
+        xhr.send(JSON.stringify({ transcript, inputType, source: 'mobile' }));
+      } catch {
+        this.sendCommand(transcript, inputType).then(finish);
+      }
+    });
+  }
+
+  /**
    * Confirm and execute a pending Tier 2 action
    */
   async confirmAction(actionId: string): Promise<JarvisCommandResponse> {

@@ -25,7 +25,7 @@ import HeroSearchBar from "@/components/common/HeroSearchBar";
 import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import { triggerHaptic } from "@/utils/haptics";
 import { extractList, extractTotal, safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
-import { seedDetailEntity } from "@/utils/detailCache";
+import { deleteDetailSnapshot, patchDetailSnapshot, seedDetailEntity } from "@/utils/detailCache";
 import api from "@/services/api";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
@@ -115,7 +115,7 @@ const LeadScoreRing = memo(({ score, color, size = 40 }: any) => {
     );
 });
 
-const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: any) => {
+const ActionSheet = memo(({ visible, onClose, lead, onUpdate, onOptimisticPatch, onOptimisticRemove, users, onMatch }: any) => {
     const router = useRouter();
     const { theme, isDarkMode } = useTheme();
     const { getLookupsByType, getLookupValue } = useLookup();
@@ -131,6 +131,7 @@ const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: 
     const handleAction = async (updateData: any) => {
         setUpdating(true);
         const payload = { ...updateData };
+        const optimisticPatch: Record<string, any> = { ...updateData };
         if (updateData.assignedTo) {
             payload.assignment = {
                 assignedTo: updateData.assignedTo,
@@ -139,15 +140,22 @@ const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: 
             };
             payload.owner = updateData.assignedTo;
             delete payload.assignedTo;
+            optimisticPatch.owner = updateData.assignedTo;
+            optimisticPatch.assignment = payload.assignment;
         }
+
+        const rollbackList = typeof onOptimisticPatch === "function" ? onOptimisticPatch(lead._id, optimisticPatch) : () => {};
+        const rollbackDetail = patchDetailSnapshot("lead", lead._id, optimisticPatch);
+        Vibration.vibrate(20);
+        onClose();
 
         const res = await safeApiCallSingle(() => updateLead(lead._id, payload));
         setUpdating(false);
         if (!res.error) {
-            Vibration.vibrate(20);
             onUpdate();
-            onClose();
         } else {
+            rollbackList();
+            rollbackDetail();
             Alert.alert("Error", "Failed to update lead: " + (res.error || "Unknown error"));
         }
     };
@@ -273,15 +281,15 @@ const ActionSheet = memo(({ visible, onClose, lead, onUpdate, users, onMatch }: 
                                             style: "destructive",
                                             onPress: async () => {
                                                 if (!lead?._id) return Alert.alert("Error", "Lead ID missing");
+                                                const rollbackList = typeof onOptimisticRemove === "function" ? onOptimisticRemove(lead._id) : () => {};
+                                                Vibration.vibrate(50);
+                                                onClose();
                                                 try {
-                                                    console.log("[LeadsList] Attempting to delete lead:", lead._id);
                                                     await deleteLead(lead._id);
-                                                    Vibration.vibrate(50);
-                                                    Alert.alert("Success", "Lead removed successfully.");
+                                                    await deleteDetailSnapshot("lead", lead._id);
                                                     onUpdate();
-                                                    onClose();
                                                 } catch (err: any) {
-                                                    console.error("Delete Lead Error:", err);
+                                                    rollbackList();
                                                     const errorMsg = err.response?.data?.message || err.message || "Unknown error occurred";
                                                     Alert.alert("Failed to Delete", errorMsg);
                                                 }
@@ -651,6 +659,7 @@ export default function LeadsScreen() {
 
     const {
         items: leads,
+        setItems: setLeads,
         search,
         setSearch,
         setFilters: setHookFilters,
@@ -1267,17 +1276,37 @@ export default function LeadsScreen() {
                 ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginVertical: 16 }} /> : null}
                 ListEmptyComponent={
                     loading ? (
-                        <View style={styles.empty}>
-                            <ActivityIndicator size="large" color={accents.primaryTint} />
-                            <Text style={[styles.emptyText, { color: theme.textMuted }]}>Loading leads...</Text>
-                        </View>
+                        <ListSkeleton count={6} variant="card" />
                     ) : (
                         <View style={styles.empty}><Ionicons name="person-outline" size={64} color={theme.textMuted} /><Text style={[styles.emptyText, { color: theme.textMuted }]}>No leads found matching criteria.</Text></View>
                     )
                 }
             />
             </SkeletonHandoff>
-            <ActionSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} lead={selectedLead} onUpdate={() => reloadLeads(1)} users={users} onMatch={handleRunMatch} />
+            <ActionSheet
+                visible={sheetVisible}
+                onClose={() => setSheetVisible(false)}
+                lead={selectedLead}
+                onUpdate={() => reloadLeads(1)}
+                onOptimisticPatch={(id: string, patch: Record<string, any>) => {
+                    let prevSnapshot: any[] = [];
+                    setLeads((prev) => {
+                        prevSnapshot = prev;
+                        return prev.map((l: any) => (l._id === id ? { ...l, ...patch } : l));
+                    });
+                    return () => setLeads(prevSnapshot);
+                }}
+                onOptimisticRemove={(id: string) => {
+                    let prevSnapshot: any[] = [];
+                    setLeads((prev) => {
+                        prevSnapshot = prev;
+                        return prev.filter((l: any) => l._id !== id);
+                    });
+                    return () => setLeads(prevSnapshot);
+                }}
+                users={users}
+                onMatch={handleRunMatch}
+            />
             <LeadFilterModal
                 visible={filterVisible}
                 filters={advFilters}

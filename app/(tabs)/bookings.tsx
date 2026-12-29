@@ -914,7 +914,7 @@ export default function BookingsScreen() {
                             </View>
                         </View>
                     ) : ledgerLoading ? (
-                        <View style={styles.center}><ActivityIndicator size="large" color={accentBlue} /></View>
+                        <ListSkeleton count={5} variant="card" />
                     ) : (
                         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 100 }}>
                             <View style={[styles.card, { backgroundColor: cardBg, borderColor: cardBorder, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>

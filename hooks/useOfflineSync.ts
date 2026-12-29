@@ -1,7 +1,8 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
 import NetInfo, { NetInfoState } from '@react-native-community/netinfo';
 import { useAuth } from '../context/AuthContext';
+import { flushMobileTelemetry } from '../services/observability.service';
 import {
   clearConflictOfflineMutations,
   flushOfflineQueue,
@@ -102,6 +103,7 @@ function useOfflineSyncEngine(): OfflineSyncState {
 
       if (connected && isAuthenticated && prev !== true) {
         await syncNow();
+        void flushMobileTelemetry(undefined, { platform: Platform.OS });
       }
     };
 
@@ -111,6 +113,8 @@ function useOfflineSyncEngine(): OfflineSyncState {
     const appSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active' && isAuthenticated) {
         NetInfo.fetch().then(handleState).catch(() => {});
+      } else if (nextState === 'background') {
+        void flushMobileTelemetry(undefined, { platform: Platform.OS });
       }
     });
 
@@ -121,7 +125,7 @@ function useOfflineSyncEngine(): OfflineSyncState {
     };
   }, [isAuthenticated, refreshQueueStats, syncNow]);
 
-  return {
+  return useMemo(() => ({
     isConnected,
     pendingCount,
     conflictCount,
@@ -133,7 +137,19 @@ function useOfflineSyncEngine(): OfflineSyncState {
     syncNow,
     refreshQueueStats,
     clearConflicts,
-  };
+  }), [
+    isConnected,
+    pendingCount,
+    conflictCount,
+    failedCount,
+    isSyncing,
+    migrationStatus,
+    migrationError,
+    capacityExceeded,
+    syncNow,
+    refreshQueueStats,
+    clearConflicts,
+  ]);
 }
 
 export function OfflineSyncProvider({ children }: { children: React.ReactNode }) {

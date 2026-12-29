@@ -41,7 +41,7 @@ export interface Booking {
 }
 
 export const getBookings = async (params?: any, options?: { signal?: AbortSignal }) => {
-    const res = await api.get("/bookings", { params: { limit: "200", ...params }, signal: options?.signal });
+    const res = await api.get("/bookings", { params: { limit: "50", ...params }, signal: options?.signal });
     return res.data;
 };
 

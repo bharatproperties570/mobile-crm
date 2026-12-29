@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Linking } from 'react-native';
 import { getActivities } from "@/services/activities.service";
 import { safeApiCall, extractList } from "@/services/api.helpers";
@@ -278,13 +278,19 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
         });
     };
 
-    const initiateDial = (mobile: string) => {
+    const initiateDial = useCallback((mobile: string) => {
         Linking.openURL(`tel:${mobile}`);
-    };
+    }, []);
 
-    const trackCall = (mobile: string, entityId: string, entityType: string, entityName: string) => {
+    const closeBanner = useCallback(() => {
+        setActiveBanner(null);
+    }, []);
+
+    const handleIncomingCallRef = useRef<any>(null);
+    handleIncomingCallRef.current = handleIncomingCall;
+
+    const trackCall = useCallback((mobile: string, entityId: string, entityType: string, entityName: string) => {
         const startTime = Date.now();
-        // 1. Set outgoing context immediately
         updateLastCall({
             mobile,
             entityId,
@@ -294,35 +300,45 @@ export function CallTrackingProvider({ children }: { children: React.ReactNode }
             direction: 'Outgoing Call'
         });
 
-        // 2. Immediately open the dial pad (Enterprise Speed UX)
         initiateDial(mobile);
 
-        // 3. Fetch caller banner asynchronously without clobbering outgoing direction
-        handleIncomingCall(mobile, {
+        handleIncomingCallRef.current?.(mobile, {
             entityId,
             entityType,
             entityName,
             startTime,
             direction: 'Outgoing Call'
         });
-    };
+    }, [initiateDial]);
+
+    const contextValue = useMemo(() => ({
+        trackCall,
+        notifyIncomingCall,
+        simulateIncomingCall,
+        openPostCallSheet,
+        closePostCallSheet,
+        activeBanner,
+        postCallSession,
+        closeBanner,
+        initiateDial
+    }), [
+        trackCall,
+        notifyIncomingCall,
+        simulateIncomingCall,
+        openPostCallSheet,
+        closePostCallSheet,
+        activeBanner,
+        postCallSession,
+        closeBanner,
+        initiateDial
+    ]);
 
     return (
-        <CallTrackingContext.Provider value={{
-            trackCall,
-            notifyIncomingCall,
-            simulateIncomingCall,
-            openPostCallSheet,
-            closePostCallSheet,
-            activeBanner,
-            postCallSession,
-            closeBanner: () => setActiveBanner(null),
-            initiateDial
-        }}>
+        <CallTrackingContext.Provider value={contextValue}>
             {children}
             <CallBanner
                 info={activeBanner}
-                onClose={() => setActiveBanner(null)}
+                onClose={closeBanner}
                 onDial={initiateDial}
             />
             <PostCallOutcomeSheet

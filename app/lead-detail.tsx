@@ -43,6 +43,7 @@ import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
+import { DetailSkeleton } from "@/components/common/ListSkeleton";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import api from "@/services/api";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -569,8 +570,8 @@ export default function LeadDetailScreen() {
 
     if (loading) {
         return (
-            <View style={[styles.center, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.container, { backgroundColor: theme.background, paddingTop: 48 }]}>
+                <DetailSkeleton />
             </View>
         );
     }

@@ -37,7 +37,7 @@ export interface Inventory {
 }
 
 export const getInventory = async (params?: Record<string, any>, options?: { signal?: AbortSignal }) => {
-    const res = await api.get("/inventory", { params: { limit: "200", ...params }, signal: options?.signal });
+    const res = await api.get("/inventory", { params: { limit: "50", ...params }, signal: options?.signal });
     return res.data;
 };
 

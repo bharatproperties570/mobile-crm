@@ -25,7 +25,7 @@ export interface Activity {
 }
 
 export const getActivities = async (params: any = {}, options?: { signal?: AbortSignal }) => {
-    const res = await api.get("/activities", { params: { limit: "200", ...params }, signal: options?.signal });
+    const res = await api.get("/activities", { params: { limit: "50", ...params }, signal: options?.signal });
     return res.data;
 };
 

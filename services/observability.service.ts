@@ -38,13 +38,18 @@ export interface ApiMetricRecord {
 
 const MAX_EVENTS = 120;
 const MAX_API_METRICS = 120;
+const SLOW_API_THRESHOLD_MS = 2500;
+const MIN_TELEMETRY_FLUSH_INTERVAL_MS = 30_000;
 
 const SENSITIVE_KEY_PATTERN =
   /(token|authorization|password|secret|signedurl|presigned|aws|credential|cookie|apikey|api_key|mobile|phone|email|pan|aadhaar)/i;
 
 const eventBuffer: ObservabilityEvent[] = [];
 const apiMetricBuffer: ApiMetricRecord[] = [];
+let pendingRumQueue: Array<{ name: string; value: number; rating: 'good' | 'needs-improvement' | 'poor'; detail?: string }> = [];
 let eventCounter = 0;
+let telemetryEndpointUrl = '';
+let lastTelemetryFlushAt = 0;
 
 /**
  * Strip signed URL query params, Bearer tokens, and query secret tokens from URLs/strings.
@@ -188,6 +193,60 @@ export function trackApiMetric(record: Omit<ApiMetricRecord, 'timestamp' | 'path
       status: entry.status,
     });
   }
+
+  if (entry.durationMs >= SLOW_API_THRESHOLD_MS && !entry.path.includes('telemetry/vitals')) {
+    const cleanDetailPath = entry.path.replace(/\/[0-9a-f]{24}(?=\/|$)/gi, '/:id');
+    pendingRumQueue.push({
+      name: 'API_SLOW',
+      value: entry.durationMs,
+      rating: entry.durationMs >= 4000 ? 'poor' : 'needs-improvement',
+      detail: `${entry.method} ${cleanDetailPath} (${entry.status || 0})`.slice(0, 80),
+    });
+    if (pendingRumQueue.length > 20) {
+      pendingRumQueue = pendingRumQueue.slice(-20);
+    }
+    if (telemetryEndpointUrl && !process.env.JEST_WORKER_ID) {
+      void flushMobileTelemetry(telemetryEndpointUrl);
+    }
+  }
+}
+
+export function registerTelemetryEndpoint(endpointUrl: string) {
+  telemetryEndpointUrl = endpointUrl || '';
+}
+
+export async function flushMobileTelemetry(
+  endpointUrl: string = telemetryEndpointUrl,
+  options: { force?: boolean; platform?: string } = {}
+): Promise<boolean> {
+  if (!endpointUrl || pendingRumQueue.length === 0) return false;
+  if (process.env.JEST_WORKER_ID && !options.force) return false;
+
+  const now = Date.now();
+  if (!options.force && now - lastTelemetryFlushAt < MIN_TELEMETRY_FLUSH_INTERVAL_MS) {
+    return false;
+  }
+
+  const fetchFn = typeof globalThis.fetch === 'function' ? globalThis.fetch : null;
+  if (!fetchFn) return false;
+
+  lastTelemetryFlushAt = now;
+  const metricsBatch = pendingRumQueue.splice(0, 20);
+
+  try {
+    await fetchFn(endpointUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        route: 'mobile-app',
+        connection: options.platform || 'mobile',
+        metrics: metricsBatch,
+      }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function getObservabilitySnapshot() {
@@ -214,4 +273,6 @@ export function getObservabilitySnapshot() {
 export function clearObservabilityBuffers() {
   eventBuffer.length = 0;
   apiMetricBuffer.length = 0;
+  pendingRumQueue = [];
+  lastTelemetryFlushAt = 0;
 }

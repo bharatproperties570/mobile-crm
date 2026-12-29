@@ -1,4 +1,4 @@
-import api from "./api";
+import api, { dedupedGet } from "./api";
 
 export interface Lookup {
     _id: string;
@@ -12,7 +12,7 @@ export const getLookups = async (type?: string, parentId?: string) => {
     const params: any = { limit: 1000 };
     if (type) params.lookup_type = type;
     if (parentId && parentId !== "undefined") params.parent_lookup_id = parentId;
-    const res = await api.get("/lookups", { params });
+    const res = await dedupedGet("/lookups", { params });
     return res.data;
 };
 
@@ -27,7 +27,7 @@ export interface HierarchicalDocCategory {
 
 export const getHierarchicalDocs = async (): Promise<{ status: 'success' | 'error'; data: HierarchicalDocCategory[] }> => {
     try {
-        const res = await api.get("/lookups", { params: { limit: 2000, lookup_type: 'DocumentCategory,Document-Category,DocumentType,Document-Type' } });
+        const res = await dedupedGet("/lookups", { params: { limit: 2000, lookup_type: 'DocumentCategory,Document-Category,DocumentType,Document-Type' } });
         const allLookups = res.data?.data || (Array.isArray(res.data) ? res.data : []);
 
         const categories = allLookups.filter((item: any) =>

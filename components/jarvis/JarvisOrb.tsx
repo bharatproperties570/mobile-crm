@@ -65,7 +65,7 @@ export const JarvisOrb: React.FC = () => {
   const insets = useSafeAreaInsets();
 
   const [modalVisible, setModalVisible] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'processing' | 'speaking'>('idle');
+  const [status, setStatus] = useState<'idle' | 'processing' | 'streaming' | 'speaking'>('idle');
   const [inputText, setInputText] = useState('');
   const [speechResponse, setSpeechResponse] = useState('');
   const [displayData, setDisplayData] = useState<any>(null);
@@ -242,9 +242,15 @@ export const JarvisOrb: React.FC = () => {
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setStatus('processing');
+    setSpeechResponse('');
     setInputText('');
 
-    const res = await jarvisMobileService.sendCommand(text, 'voice');
+    const res = await jarvisMobileService.sendCommandStream(text, 'voice', {
+      onDelta: ({ accumulated }) => {
+        setStatus('streaming');
+        setSpeechResponse(accumulated);
+      }
+    });
 
     if (res.success) {
       setSpeechResponse(res.speechResponse);
@@ -534,12 +540,12 @@ export const JarvisOrb: React.FC = () => {
                     style={[
                       styles.largeOrbRing,
                       { transform: [{ scale: pulseAnim }, { rotate: spin }] },
-                      status === 'processing' && { borderColor: '#f59e0b' },
+                      (status === 'processing' || status === 'streaming') && { borderColor: '#f59e0b' },
                       status === 'speaking' && { borderColor: '#10b981' },
                     ]}
                   >
                     <View style={styles.largeOrbCore}>
-                      {status === 'processing' ? (
+                      {(status === 'processing' || status === 'streaming') ? (
                         <Ionicons name="sync" size={32} color="#f59e0b" />
                       ) : status === 'speaking' ? (
                         <Ionicons name="volume-high" size={32} color="#10b981" />
@@ -549,7 +555,8 @@ export const JarvisOrb: React.FC = () => {
                     </View>
                   </Animated.View>
                   <Text style={styles.statusSubtitle}>
-                    {status === 'processing' ? '⚡ Processing command...' :
+                    {status === 'streaming' ? '✨ Streaming response...' :
+                     status === 'processing' ? '⚡ Processing command...' :
                      status === 'speaking' ? '🔊 Speaking...' : 'Ready for voice command, Sir'}
                   </Text>
                 </View>

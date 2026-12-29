@@ -17,7 +17,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
-import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import { applyOptimisticSwrPatch, applyOptimisticSwrRemove, usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
@@ -583,18 +583,21 @@ export default function ActivitiesScreen() {
     );
 
     const handleReschedule = async (item: Activity, timeframe: 'tomorrow' | 'nextWeek') => {
-        try {
-            const nextDate = new Date();
-            if (timeframe === 'tomorrow') nextDate.setDate(nextDate.getDate() + 1);
-            else nextDate.setDate(nextDate.getDate() + 7);
+        const nextDate = new Date();
+        if (timeframe === 'tomorrow') nextDate.setDate(nextDate.getDate() + 1);
+        else nextDate.setDate(nextDate.getDate() + 7);
+        const patch = { dueDate: nextDate.toISOString(), status: 'Pending' };
 
-            await updateActivity(item._id!, {
-                dueDate: nextDate.toISOString(),
-                status: 'Pending'
-            });
-            reloadActivities(1);
-            Vibration.vibrate(15);
-        } catch (e) {
+        const previous = activities;
+        setActivities((prev) => prev.map((a) => (a._id === item._id ? { ...a, ...patch } : a)));
+        const rollbackSwr = applyOptimisticSwrPatch("@cache_activities_list_default_v1", item._id, patch);
+        Vibration.vibrate(15);
+
+        try {
+            await updateActivity(item._id!, patch);
+        } catch {
+            rollbackSwr();
+            setActivities(previous);
             Alert.alert("Error", "Failed to reschedule activity");
         }
     };
@@ -742,10 +745,19 @@ export default function ActivitiesScreen() {
             { text: "Cancel", style: "cancel" },
             {
                 text: "Delete", style: "destructive", onPress: async () => {
+                    let prevSnapshot: Activity[] = [];
+                    setActivities((prev) => {
+                        prevSnapshot = prev;
+                        return prev.filter((a) => a._id !== id);
+                    });
+                    const rollbackSwr = applyOptimisticSwrRemove("@cache_activities_list_default_v1", id);
                     try {
                         await deleteActivity(id);
-                        setActivities(prev => prev.filter(a => a._id !== id));
-                    } catch { Alert.alert("Error", "Failed to delete"); }
+                    } catch {
+                        rollbackSwr();
+                        setActivities(prevSnapshot);
+                        Alert.alert("Error", "Failed to delete");
+                    }
                 }
             }
         ]);

@@ -1,9 +1,11 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
-    View, Text, StyleSheet, TouchableOpacity, FlatList,
+    View, Text, StyleSheet, TouchableOpacity,
     ActivityIndicator, Alert, RefreshControl, Animated,
     ScrollView
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
+import ListSkeleton from "@/components/common/ListSkeleton";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -295,11 +297,8 @@ export default function SequencesScreen() {
 
     if (loading) {
         return (
-            <View style={[styles.container, { backgroundColor: ft.pageBg }]}>
-                <View style={styles.center}>
-                    <ActivityIndicator color={ft.accentBlue} size="large" />
-                    <Text style={[styles.loadingText, { color: ft.mutedText }]}>Loading Sequences…</Text>
-                </View>
+            <View style={[styles.container, { backgroundColor: ft.pageBg, paddingTop: 48 }]}>
+                <ListSkeleton count={5} variant="card" />
             </View>
         );
     }
@@ -336,10 +335,10 @@ export default function SequencesScreen() {
 
             {/* Sequence List */}
             <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
-                <FlatList
+                <FlashList
                     data={sequences.filter(s => s.active)}
                     renderItem={renderSequenceCard}
-                    keyExtractor={item => item.id}
+                    keyExtractor={(item: any) => item.id}
                     contentContainerStyle={styles.list}
                     refreshControl={
                         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#1E3A8A" />

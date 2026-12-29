@@ -58,6 +58,7 @@ import {
 import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import DealPriceJourneyCard from "./components/DealPriceJourneyCard";
 import { shareContent } from "@/utils/share";
+import { DetailSkeleton } from "@/components/common/ListSkeleton";
 import DetailHeroHeader, { formatHeroDateTime, HeroActionItem } from "@/components/detail/DetailHeroHeader";
 import { useDetailTabSync } from "@/hooks/useDetailTabSync";
 import ActivityTimelineTab from "@/components/detail/ActivityTimelineTab";
@@ -655,8 +656,8 @@ export default function DealDetailScreen() {
 
     if (loading) {
         return (
-            <View style={[styles.center, { backgroundColor: theme.background }]}>
-                <ActivityIndicator size="large" color={theme.primary} />
+            <View style={[styles.container, { backgroundColor: theme.background, paddingTop: 48 }]}>
+                <DetailSkeleton />
             </View>
         );
     }

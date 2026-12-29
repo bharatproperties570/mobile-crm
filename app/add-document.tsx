@@ -77,7 +77,7 @@ export default function AddDocumentScreen() {
         try {
             const [catRes, projRes, entityRes] = await Promise.all([
                 getHierarchicalDocs(),
-                getProjects(),
+                getProjects({ view: "compact", includeFacets: false, limit: "200" }),
                 type === "Contact" ? getContactById(id!) : 
                 type === "Lead" ? getLeadById(id!) :
                 type === "Deal" ? getDealById(id!) :

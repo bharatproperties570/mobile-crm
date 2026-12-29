@@ -14,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import { useLookup } from '@/context/LookupContext';
 import { DetailCard, DetailSectionHeader } from './DetailPrimitives';
+import OptimizedImage from '@/components/common/OptimizedImage';
 import {
     resolveBuiltupSpecs,
     resolveLocationIntelligence,
@@ -237,7 +238,7 @@ export const BuiltupDetailsSection: React.FC<SectionProps> = ({ item, linkedInve
                                     onPress={() => setZoomImageUrl(floor.imageUrl!)}
                                     style={[styles.floorThumbWrap, { borderColor: theme.border }]}
                                 >
-                                    <Image source={{ uri: floor.imageUrl }} style={styles.floorThumb} resizeMode="cover" />
+                                    <OptimizedImage uri={floor.imageUrl} style={styles.floorThumb} resizeMode="cover" />
                                     <View style={styles.floorZoomBadge}>
                                         <Ionicons name="search" size={12} color="#FFFFFF" />
                                     </View>
@@ -323,7 +324,7 @@ export const BuiltupDetailsSection: React.FC<SectionProps> = ({ item, linkedInve
                         <Ionicons name="close" size={24} color="#FFFFFF" />
                     </TouchableOpacity>
                     {zoomImageUrl ? (
-                        <Image source={{ uri: zoomImageUrl }} style={styles.lightboxImg} resizeMode="contain" />
+                        <OptimizedImage uri={zoomImageUrl} style={styles.lightboxImg} resizeMode="contain" />
                     ) : null}
                 </View>
             </Modal>

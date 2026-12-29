@@ -10,11 +10,119 @@ interface SwrCacheEntry<T> {
     cachedAt: number;
 }
 
+type SwrMutationEvent =
+    | { prefix: string; type: "patch"; id: string; patch: Record<string, any> }
+    | { prefix: string; type: "remove"; id: string };
+
 const MAX_SWR_CACHE_ENTRIES = 60;
 const SWR_TTL_MS = 180_000; // 3 minutes session SWR window
 const swrMemoryCache = new Map<string, SwrCacheEntry<any>>();
+const swrMutationListeners = new Set<(event: SwrMutationEvent) => void>();
 const fetcherScopeIds = new WeakMap<Function, number>();
 let nextFetcherScopeId = 1;
+
+function emitSwrMutation(event: SwrMutationEvent) {
+    swrMutationListeners.forEach((listener) => {
+        try {
+            listener(event);
+        } catch {
+            // Listener failures never propagate
+        }
+    });
+}
+
+function patchObjectPreservingPopulated(existing: any, patch: Record<string, any>) {
+    if (!existing || typeof existing !== "object") return existing;
+    const merged = { ...existing };
+    for (const [k, v] of Object.entries(patch)) {
+        const cur = merged[k];
+        if (
+            cur &&
+            typeof cur === "object" &&
+            !Array.isArray(cur) &&
+            typeof v === "string" &&
+            /^[a-f0-9]{24}$/i.test(v) &&
+            ("_id" in cur || "lookup_value" in cur)
+        ) {
+            merged[k] = { ...cur, _id: v };
+        } else {
+            merged[k] = v;
+        }
+    }
+    return merged;
+}
+
+/**
+ * Optimistically patch a record across all cached SWR pages matching `cacheKeyPrefix`
+ * and active mounted `usePaginatedSearch` instances, returning a clean rollback handle.
+ */
+export function applyOptimisticSwrPatch(
+    cacheKeyPrefix: string,
+    itemId: string | undefined | null,
+    patch: Record<string, any>
+): () => void {
+    const cleanId = String(itemId || "").trim();
+    if (!cacheKeyPrefix || !cleanId || !patch || typeof patch !== "object") return () => {};
+
+    const snapshots = new Map<string, SwrCacheEntry<any>>();
+    const prefixToken = `${cacheKeyPrefix}::`;
+
+    for (const [key, entry] of swrMemoryCache.entries()) {
+        if (!key.startsWith(prefixToken)) continue;
+        snapshots.set(key, entry);
+        swrMemoryCache.set(key, {
+            ...entry,
+            items: entry.items.map((item) =>
+                String(item?._id || item?.id) === cleanId
+                    ? patchObjectPreservingPopulated(item, patch)
+                    : item
+            ),
+        });
+    }
+
+    emitSwrMutation({ prefix: cacheKeyPrefix, type: "patch", id: cleanId, patch });
+
+    return () => {
+        for (const [key, entry] of snapshots.entries()) {
+            swrMemoryCache.set(key, entry);
+        }
+    };
+}
+
+/**
+ * Optimistically remove a record from all cached SWR pages matching `cacheKeyPrefix`
+ * and active mounted `usePaginatedSearch` instances, returning a clean rollback handle.
+ */
+export function applyOptimisticSwrRemove(
+    cacheKeyPrefix: string,
+    itemId: string | undefined | null
+): () => void {
+    const cleanId = String(itemId || "").trim();
+    if (!cacheKeyPrefix || !cleanId) return () => {};
+
+    const snapshots = new Map<string, SwrCacheEntry<any>>();
+    const prefixToken = `${cacheKeyPrefix}::`;
+
+    for (const [key, entry] of swrMemoryCache.entries()) {
+        if (!key.startsWith(prefixToken)) continue;
+        snapshots.set(key, entry);
+        const filtered = entry.items.filter((item) => String(item?._id || item?.id) !== cleanId);
+        const removedDelta = entry.items.length - filtered.length;
+        swrMemoryCache.set(key, {
+            ...entry,
+            items: filtered,
+            total: Math.max(0, (entry.total || 0) - removedDelta),
+        });
+    }
+
+    emitSwrMutation({ prefix: cacheKeyPrefix, type: "remove", id: cleanId });
+
+    return () => {
+        for (const [key, entry] of snapshots.entries()) {
+            swrMemoryCache.set(key, entry);
+        }
+    };
+}
 
 function getFetcherScope(cacheKey: string | undefined, fetcher: Function): string {
     if (cacheKey) return cacheKey;
@@ -417,6 +525,32 @@ export function usePaginatedSearch<T = any, F = Record<string, any>>(
         if (!enabled) return;
         executeFetch(1, "initial");
     }, [enabled, debouncedSearch, filters, executeFetch]);
+
+    // Subscribe to cross-screen optimistic SWR updates matching this hook's cacheKey
+    useEffect(() => {
+        if (!cacheKey) return;
+        const onMutation = (event: SwrMutationEvent) => {
+            if (event.prefix !== cacheKey) return;
+            if (event.type === "patch" && event.patch) {
+                setItems((prev) =>
+                    prev.map((item: any) =>
+                        String(item?._id || item?.id) === event.id
+                            ? patchObjectPreservingPopulated(item, event.patch)
+                            : item
+                    )
+                );
+            } else if (event.type === "remove") {
+                setItems((prev) =>
+                    prev.filter((item: any) => String(item?._id || item?.id) !== event.id)
+                );
+                setTotal((prev) => Math.max(0, prev - 1));
+            }
+        };
+        swrMutationListeners.add(onMutation);
+        return () => {
+            swrMutationListeners.delete(onMutation);
+        };
+    }, [cacheKey]);
 
     // Cleanup on unmount
     useEffect(() => {

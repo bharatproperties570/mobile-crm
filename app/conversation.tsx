@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-    AppState, View, Text, StyleSheet, FlatList, TextInput, TouchableOpacity,
+    AppState, View, Text, StyleSheet, TextInput, TouchableOpacity,
     KeyboardAvoidingView, Platform, ActivityIndicator, Image,
     Dimensions, Alert, Pressable, Modal, StatusBar, ScrollView
 } from 'react-native';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
+import ListSkeleton from '@/components/common/ListSkeleton';
+import OptimizedImage from '@/components/common/OptimizedImage';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
@@ -76,7 +79,7 @@ export default function ConversationScreen() {
     const channelMeta = CHANNEL_COLOR_MAP[String(via || '')] || { color: '#2563EB', icon: 'chatbubbles-outline' };
     const insets = useSafeAreaInsets();
     const router = useRouter();
-    const flatListRef = useRef<FlatList>(null);
+    const flatListRef = useRef<FlashListRef<any>>(null);
 
     const [messages, setMessages] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
@@ -609,7 +612,7 @@ export default function ConversationScreen() {
                         <TouchableOpacity onPress={() => item.metadata?.type === 'image' && setPreviewImage(item.metadata.url)}>
                             <View style={styles.mediaContainer}>
                                 {item.metadata?.type === 'image' ? (
-                                    <Image source={{ uri: item.metadata.url }} style={styles.mediaImage} />
+                                    <OptimizedImage uri={item.metadata.url} style={styles.mediaImage} />
                                 ) : (
                                     <View style={styles.fileContainer}>
                                         <Ionicons name="document-text" size={24} color={isMe ? "#fff" : accentBlue} />
@@ -740,16 +743,16 @@ export default function ConversationScreen() {
                 </View>
             )}
 
-            <FlatList
+            <FlashList
                 ref={flatListRef}
                 data={messages}
-                keyExtractor={(item, index) => String(item.id || `${item.time || 'msg'}_${index}`)}
+                keyExtractor={(item: any, index: number) => String(item.id || `${item.time || 'msg'}_${index}`)}
                 renderItem={renderMessage}
-                contentContainerStyle={[styles.listContent, { paddingBottom: 20 }]}
+                contentContainerStyle={styles.listContent}
                 onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
                 ListEmptyComponent={
                     loading ? (
-                        <ActivityIndicator size="large" color={accentBlue} style={{ marginTop: 50 }} />
+                        <ListSkeleton count={6} variant="compact" />
                     ) : (
                         <View style={[styles.emptyContainer, { backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <Ionicons name="chatbubbles-outline" size={38} color={accentBlue} />
@@ -1009,7 +1012,7 @@ export default function ConversationScreen() {
             {/* Image Preview Modal */}
             <Modal visible={!!previewImage} transparent animationType="fade">
                 <Pressable style={styles.previewOverlay} onPress={() => setPreviewImage(null)}>
-                    <Image source={{ uri: previewImage || '' }} style={styles.fullImage} resizeMode="contain" />
+                    <OptimizedImage uri={previewImage || ''} style={styles.fullImage} resizeMode="contain" />
                     <TouchableOpacity style={styles.closePreview} onPress={() => setPreviewImage(null)}>
                         <Ionicons name="close-circle" size={40} color="#fff" />
                     </TouchableOpacity>

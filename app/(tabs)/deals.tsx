@@ -24,7 +24,7 @@ import { resolveThemeAccents } from "@/utils/themeAccents";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { useAuth } from "@/context/AuthContext";
-import { seedDetailEntity } from "@/utils/detailCache";
+import { deleteDetailSnapshot, patchDetailSnapshot, seedDetailEntity } from "@/utils/detailCache";
 import DealFilterModal from "@/components/filter/DealFilterModal";
 import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
 import {
@@ -37,7 +37,7 @@ import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { getDealScores } from "@/services/stageEngine.service";
 import { formatSize, formatPrice, getSizeLabel } from "@/utils/format.utils";
 import { LivePulseDot } from "@/components/common/LivePulseDot";
-import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import { applyOptimisticSwrPatch, applyOptimisticSwrRemove, usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
 
 if (Platform.OS === 'android' && UIManager?.setLayoutAnimationEnabledExperimental) {
@@ -1124,12 +1124,14 @@ export default function DealsScreen() {
     const handleReassign = async (userId: string) => {
         if (!selectedDeal) return;
         
-        // 🚀 OPTIMISTIC UI
+        // 🚀 OPTIMISTIC UI (list + SWR cache + detail cache)
         const previousDeals = [...deals];
         const previousSelected = { ...selectedDeal };
         const updatedDeal = { ...selectedDeal, assignedTo: userId };
         
         setDeals(prev => prev.map(d => d._id === selectedDeal._id ? updatedDeal : d));
+        const rollbackSwr = applyOptimisticSwrPatch("@cache_deals_list_default_v1", selectedDeal._id, { assignedTo: userId });
+        const rollbackDetail = patchDetailSnapshot("deal", selectedDeal._id, { assignedTo: userId });
         setSelectedDeal(updatedDeal);
         closeHub();
 
@@ -1139,6 +1141,8 @@ export default function DealsScreen() {
         } else {
             const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
             Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting reassignment.");
+            rollbackSwr();
+            rollbackDetail();
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -1147,12 +1151,14 @@ export default function DealsScreen() {
     const handleStageUpdate = async (stage: string) => {
         if (!selectedDeal) return;
         
-        // 🚀 OPTIMISTIC UI
+        // 🚀 OPTIMISTIC UI (list + SWR cache + detail cache)
         const previousDeals = [...deals];
         const previousSelected = { ...selectedDeal };
         const updatedDeal = { ...selectedDeal, stage };
         
         setDeals(prev => prev.map(d => d._id === selectedDeal._id ? updatedDeal : d));
+        const rollbackSwr = applyOptimisticSwrPatch("@cache_deals_list_default_v1", selectedDeal._id, { stage });
+        const rollbackDetail = patchDetailSnapshot("deal", selectedDeal._id, { stage });
         setSelectedDeal(updatedDeal);
         closeHub();
 
@@ -1162,6 +1168,8 @@ export default function DealsScreen() {
         } else {
             const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
             Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting stage change.");
+            rollbackSwr();
+            rollbackDetail();
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -1170,12 +1178,14 @@ export default function DealsScreen() {
     const handleQuickDormant = async () => {
         if (!selectedDeal) return;
 
-        // 🚀 OPTIMISTIC UI
+        // 🚀 OPTIMISTIC UI (list + SWR cache + detail cache)
         const previousDeals = [...deals];
         const previousSelected = { ...selectedDeal };
         const updatedDeal = { ...selectedDeal, status: "Dormant" };
         
         setDeals(prev => prev.map(d => d._id === selectedDeal._id ? updatedDeal : d));
+        const rollbackSwr = applyOptimisticSwrPatch("@cache_deals_list_default_v1", selectedDeal._id, { status: "Dormant" });
+        const rollbackDetail = patchDetailSnapshot("deal", selectedDeal._id, { status: "Dormant" });
         setSelectedDeal(updatedDeal);
         closeHub();
 
@@ -1185,6 +1195,8 @@ export default function DealsScreen() {
         } else {
             const isDup = res.backendCode === 'DUPLICATE_DEAL' || res.httpStatus === 409;
             Alert.alert(isDup ? "Duplicate Deal" : "Update Failed", isDup ? (res.backendMessage || res.error || "An active deal already exists.") : "Reverting status.");
+            rollbackSwr();
+            rollbackDetail();
             setDeals(previousDeals);
             setSelectedDeal(previousSelected);
         }
@@ -1192,6 +1204,7 @@ export default function DealsScreen() {
 
     const handleDeleteDeal = () => {
         if (!selectedDeal || !selectedDeal._id) return;
+        const targetId = selectedDeal._id;
         
         Vibration.vibrate([0, 50, 20, 50]); // Distinguishable double pulse
         Alert.alert(
@@ -1203,20 +1216,23 @@ export default function DealsScreen() {
                     text: "Delete Now",
                     style: "destructive",
                     onPress: async () => {
+                        const previousDeals = [...deals];
+                        const rollbackSwr = applyOptimisticSwrRemove("@cache_deals_list_default_v1", targetId);
+                        setDeals(prev => prev.filter(d => d._id !== targetId));
+                        closeHub();
                         try {
-                            console.log(`[ACTION-DELETE] Triggering delete for deal: ${selectedDeal._id}`);
-                            const res = await api.delete(`/deals/${selectedDeal._id}`);
+                            const res = await api.delete(`/deals/${targetId}`);
                             
                             if (res.status >= 200 && res.status < 300) {
-                                console.log('[ACTION-DELETE] Success on server');
                                 Vibration.vibrate(100);
-                                fetchDeals(); 
-                                closeHub();
+                                await deleteDetailSnapshot("deal", targetId);
                                 Alert.alert("Deleted Successfully", "The deal has been permanently removed.");
                             } else {
                                 throw new Error(res.data?.message || "Server rejected the request");
                             }
                         } catch (err: any) {
+                            rollbackSwr();
+                            setDeals(previousDeals);
                             console.error("[ACTION-DELETE-DEAL] Failed:", err);
                             const msg = err.response?.data?.message || err.message || "Network error";
                             Alert.alert("Delete Failed", msg);
@@ -1385,10 +1401,7 @@ export default function DealsScreen() {
                             ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
                             ListEmptyComponent={
                                 loading ? (
-                                    <View style={styles.empty}>
-                                        <ActivityIndicator size="large" color={accents.primary} />
-                                        <Text style={[styles.emptyText, { color: theme.textLight }]}>Loading deals...</Text>
-                                    </View>
+                                    <ListSkeleton count={6} variant="card" />
                                 ) : (
                                     <View style={styles.empty}>
                                         <Ionicons name="briefcase-outline" size={64} color="#CBD5E1" />

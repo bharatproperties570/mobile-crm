@@ -1,8 +1,10 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ScrollView,
+    View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView,
     RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
 } from "react-native";
+import { AnimatedFlashList } from "@shopify/flash-list";
+import ListSkeleton from "@/components/common/ListSkeleton";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
@@ -287,13 +289,13 @@ export default function AccountsScreen() {
             {accountTab !== 'sale' ? (
                 <AccountsRentalViews mode={accountTab} />
             ) : loading && transactions.length === 0 ? (
-                <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
+                <ListSkeleton count={6} variant="card" />
             ) : (
-                <Animated.FlatList
+                <AnimatedFlashList
                     data={transactions}
-                    keyExtractor={(item) => item._id}
+                    keyExtractor={(item: any) => item._id}
                     style={{ opacity: fadeAnim }}
-                    renderItem={({ item }) => (
+                    renderItem={({ item }: any) => (
                         <LedgerCard
                             item={item}
                             onMenuPress={() => openHub(item)}

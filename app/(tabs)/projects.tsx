@@ -1,8 +1,9 @@
 import { useEffect, useState, useCallback, useMemo, memo, useRef } from "react";
 import {
-    View, Text, StyleSheet, SectionList, TouchableOpacity,
+    View, Text, StyleSheet, TouchableOpacity,
     TextInput, RefreshControl, ActivityIndicator, Dimensions, Animated, Modal, Pressable, Alert, ScrollView, StatusBar
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -441,6 +442,23 @@ export default function ProjectsScreen() {
         }));
     }, [filteredProjects, getLookupValue]);
 
+    type ProjectListRow =
+        | { kind: "header"; key: string; title: string; count: number }
+        | { kind: "item"; key: string; project: Project };
+
+    const { flatProjectRows, stickyHeaderIndices } = useMemo(() => {
+        const rows: ProjectListRow[] = [];
+        const indices: number[] = [];
+        sections.forEach((sec) => {
+            indices.push(rows.length);
+            rows.push({ kind: "header", key: `hdr_${sec.title}`, title: sec.title, count: sec.data.length });
+            sec.data.forEach((proj, idx) => {
+                rows.push({ kind: "item", key: proj._id || `prj_${sec.title}_${idx}`, project: proj });
+            });
+        });
+        return { flatProjectRows: rows, stickyHeaderIndices: indices };
+    }, [sections]);
+
     const handleProjectPress = useCallback((item: Project) => {
         seedDetailEntity("project", item._id, item);
         router.push(`/project-detail?id=${item._id}`);
@@ -555,29 +573,29 @@ export default function ProjectsScreen() {
                 loading={(loading || filtering) && projects.length === 0}
                 skeleton={<ListSkeleton count={5} variant="card" />}
             >
-                <SectionList
-                    sections={sections}
-                    keyExtractor={(item) => item._id}
-                    renderItem={({ item }) => (
-                        <ProjectCard
-                            project={item}
-                            onPress={handleProjectPress}
-                            onMenuPress={handleProjectMenuPress}
-                        />
-                    )}
-                    renderSectionHeader={({ section: { title, data } }) => (
-                        <View style={[styles.sectionHeader, { backgroundColor: theme.background }]}>
-                            <View style={[styles.sectionHeaderBadge, { backgroundColor: accents.primary + "15" }]}>
-                                <Text style={[styles.sectionTitle, { color: accents.primary }]}>{title.toUpperCase()}</Text>
+                <FlashList
+                    data={flatProjectRows}
+                    keyExtractor={(row: ProjectListRow) => row.key}
+                    getItemType={(row: ProjectListRow) => row.kind}
+                    stickyHeaderIndices={stickyHeaderIndices}
+                    renderItem={({ item: row }: { item: ProjectListRow }) =>
+                        row.kind === "header" ? (
+                            <View style={[styles.sectionHeader, { backgroundColor: theme.background }]}>
+                                <View style={[styles.sectionHeaderBadge, { backgroundColor: accents.primary + "15" }]}>
+                                    <Text style={[styles.sectionTitle, { color: accents.primary }]}>{row.title.toUpperCase()}</Text>
+                                </View>
+                                <Text style={[styles.sectionCount, { color: theme.textLight }]}>
+                                    {row.count}
+                                </Text>
                             </View>
-                            <Text style={[styles.sectionCount, { color: theme.textLight }]}>
-                                {data.length}
-                            </Text>
-                        </View>
-                    )}
-                    initialNumToRender={12}
-                    maxToRenderPerBatch={12}
-                    windowSize={7}
+                        ) : (
+                            <ProjectCard
+                                project={row.project}
+                                onPress={handleProjectPress}
+                                onMenuPress={handleProjectMenuPress}
+                            />
+                        )
+                    }
                     contentContainerStyle={styles.list}
                     onEndReached={loadMore}
                     onEndReachedThreshold={0.5}

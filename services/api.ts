@@ -3,7 +3,7 @@ import { Platform } from "react-native";
 import { storage } from "./storage";
 import axiosRetry from "axios-retry";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { recordEvent, reportError, sanitizeUrlPath, trackApiMetric } from "./observability.service";
+import { recordEvent, registerTelemetryEndpoint, reportError, sanitizeUrlPath, trackApiMetric } from "./observability.service";
 
 // ============================================================
 // API BASE URL CONFIGURATION
@@ -519,6 +519,7 @@ if (!__DEV__) {
   NATIVE_URL = LAN_URL;
 }
 const BASE_URL = !__DEV__ ? PROD_URL : Platform.OS === "web" ? WEB_URL : NATIVE_URL;
+registerTelemetryEndpoint(`${String(BASE_URL).replace(/\/$/, "")}/telemetry/vitals`);
 
 if (__DEV__) {
   console.log(`[API] Configuration Initialized:`);
@@ -1007,6 +1008,28 @@ export const setApiBaseUrl = (newBaseUrl: string): boolean => {
   api.defaults.baseURL = newBaseUrl;
   recordEvent("info", "api", "Base URL updated dynamically");
   return true;
+};
+
+const inFlightGetRequests = new Map<string, Promise<any>>();
+
+/**
+ * Coalesces simultaneous identical read-only GET calls (when no AbortSignal is attached)
+ * so concurrent dropdowns/tabs share one HTTP round-trip without duplicating server load.
+ */
+export const dedupedGet = (url: string, config?: Record<string, any>) => {
+  if (config?.signal) {
+    return api.get(url, config);
+  }
+  const cacheKey = buildRequestCacheTarget({ url, params: config?.params });
+  const existing = inFlightGetRequests.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+  const reqPromise = api.get(url, config).finally(() => {
+    inFlightGetRequests.delete(cacheKey);
+  });
+  inFlightGetRequests.set(cacheKey, reqPromise);
+  return reqPromise;
 };
 
 export default api;
