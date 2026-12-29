@@ -139,6 +139,7 @@ export default function AddLead() {
         requirement: "Buy", purpose: "End Use", nri: false,
         propertyType: [], subType: [], unitType: [],
         budget: "", budgetMin: "", budgetMax: "", areaMin: "", areaMax: "", areaMetric: "Sq Yard",
+        rentalPreferredTenant: "Any", rentalMoveInDate: "", rentalLeaseMonths: "11", rentalPetsAllowed: false, rentalVegOnly: false,
         facing: [], roadWidth: [], direction: [],
         funding: "", timeline: "", furnishing: "", transactionType: "",
         searchLocation: "", locCity: "", locArea: "", locPinCode: "", locRange: 5,
@@ -357,6 +358,11 @@ function SearchableDropdown({
                         areaMin: String(l.areaMin || ""),
                         areaMax: String(l.areaMax || ""),
                         areaMetric: l.areaMetric || "Sq Yard",
+                        rentalPreferredTenant: l.rentalPreferences?.preferredTenantType || l.rentalPreferences?.tenantType || "Any",
+                        rentalMoveInDate: l.rentalPreferences?.moveInDate ? String(l.rentalPreferences.moveInDate).slice(0, 10) : "",
+                        rentalLeaseMonths: String(l.rentalPreferences?.leaseDurationMonths || "11"),
+                        rentalPetsAllowed: Boolean(l.rentalPreferences?.petsAllowed),
+                        rentalVegOnly: Boolean(l.rentalPreferences?.vegetarianOnly),
                         facing: Array.isArray(l.facing) ? l.facing.map((v: any) => v?._id || v) : (l.facing?._id ? [l.facing._id] : []),
                         roadWidth: Array.isArray(l.roadWidth) ? l.roadWidth.map((v: any) => v?._id || v) : (l.roadWidth?._id ? [l.roadWidth._id] : []),
                         direction: Array.isArray(l.direction) ? l.direction.map((v: any) => v?._id || v) : (l.direction?._id ? [l.direction._id] : []),
@@ -503,6 +509,15 @@ function SearchableDropdown({
                 budgetMax: formData.budgetMax ? Number(formData.budgetMax) : undefined,
                 areaMin: formData.areaMin ? Number(formData.areaMin) : undefined,
                 areaMax: formData.areaMax ? Number(formData.areaMax) : undefined,
+                ...((formData.requirement === "Rent" || formData.requirement === "Lease") ? {
+                    rentalPreferences: {
+                        preferredTenantType: formData.rentalPreferredTenant || "Any",
+                        moveInDate: formData.rentalMoveInDate || undefined,
+                        leaseDurationMonths: Number(formData.rentalLeaseMonths || 11),
+                        petsAllowed: Boolean(formData.rentalPetsAllowed),
+                        vegetarianOnly: Boolean(formData.rentalVegOnly),
+                    },
+                } : {}),
                 assignment: {
                     assignedTo: formData.owner || undefined,
                     team: formData.teams.length > 0 ? formData.teams : (formData.team ? [formData.team] : []),
@@ -759,6 +774,53 @@ function SearchableDropdown({
                             <Field label="Type" required>
                                 <SelectButton value={formData.requirement} options={["Buy", "Rent", "Lease"].map(r => ({ label: r, value: r }))} onSelect={(v) => setFormData({ ...formData, requirement: v })} />
                             </Field>
+                            {(formData.requirement === "Rent" || formData.requirement === "Lease") && (
+                                <View style={{ padding: 12, borderRadius: 12, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 14 }}>
+                                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F766E', marginBottom: 8 }}>
+                                        Rental &amp; Leasing Preferences
+                                    </Text>
+                                    <Field label="Tenant Profile">
+                                        <SelectButton
+                                            value={formData.rentalPreferredTenant || "Any"}
+                                            options={["Any", "Family", "Bachelor", "Working Professional", "Corporate"].map(v => ({ label: v, value: v }))}
+                                            onSelect={(v) => setFormData({ ...formData, rentalPreferredTenant: v })}
+                                        />
+                                    </Field>
+                                    <View style={styles.row}>
+                                        <View style={{ flex: 1 }}>
+                                            <Field label="Move-In (YYYY-MM-DD)">
+                                                <Input
+                                                    value={formData.rentalMoveInDate}
+                                                    onChangeText={(v) => setFormData({ ...formData, rentalMoveInDate: v })}
+                                                    placeholder="e.g. 2026-06-01"
+                                                />
+                                            </Field>
+                                        </View>
+                                        <View style={{ flex: 1 }}>
+                                            <Field label="Lease Term (Months)">
+                                                <Input
+                                                    value={formData.rentalLeaseMonths}
+                                                    onChangeText={(v) => setFormData({ ...formData, rentalLeaseMonths: v })}
+                                                    placeholder="11"
+                                                    keyboardType="numeric"
+                                                />
+                                            </Field>
+                                        </View>
+                                    </View>
+                                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                                        <PressableChip
+                                            label={formData.rentalPetsAllowed ? "Pets Allowed ✓" : "Pets Allowed"}
+                                            isSelected={Boolean(formData.rentalPetsAllowed)}
+                                            onSelect={() => setFormData({ ...formData, rentalPetsAllowed: !formData.rentalPetsAllowed })}
+                                        />
+                                        <PressableChip
+                                            label={formData.rentalVegOnly ? "Veg Only ✓" : "Veg Only"}
+                                            isSelected={Boolean(formData.rentalVegOnly)}
+                                            onSelect={() => setFormData({ ...formData, rentalVegOnly: !formData.rentalVegOnly })}
+                                        />
+                                    </View>
+                                </View>
+                            )}
                             <Field label="Category">{renderMultiSelect("Category", "propertyType", categoriesList)}</Field>
                             <Field label="Sub Category">
                                 {formData.propertyType.length > 0 

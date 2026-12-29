@@ -224,6 +224,14 @@ export function canAccessTab(user: any, tabName: string): boolean {
   if (tabName === 'rental-field') {
     return hasModulePermission(user, 'rentals', 'view') || hasRentalCapability(user, 'view');
   }
+  if (tabName === 'accounts') {
+    return (
+      hasModulePermission(user, 'bookings', 'view') ||
+      hasModulePermission(user, 'rentals', 'view') ||
+      hasRentalCapability(user, 'settlements') ||
+      hasRentalCapability(user, 'view')
+    );
+  }
   if (!KNOWN_MODULES.has(tabName)) return false;
   return hasModulePermission(user, tabName as CrmModule, 'view');
 }

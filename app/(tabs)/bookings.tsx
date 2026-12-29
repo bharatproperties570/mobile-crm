@@ -20,6 +20,7 @@ import HeroSearchActionControls from "@/components/common/HeroSearchActionContro
 import { printBookingDocument } from "@/utils/bookingPrint";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
+import { refreshOverdueRentSchedules, expireOverdueReservations, generateRentObligations } from "@/services/rentalField.service";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import {
     BOOKING_BUILTIN_VIEWS,
@@ -258,6 +259,7 @@ export default function BookingsScreen() {
     const accentBlue = accents.primary;
 
     const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>('Deals');
+    const [rentalBatchBusy, setRentalBatchBusy] = useState('');
     const [stats, setStats] = useState<any>(null);
     const [facets, setFacets] = useState<any>(null);
     const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
@@ -543,6 +545,109 @@ export default function BookingsScreen() {
                     )}
                 </SafeAreaView>
             </View>
+
+            {/* Booking Scope Mode Switcher (All / Sale / Rental) + Segmented Tab Strip */}
+            <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: cardBg, borderBottomWidth: 1, borderBottomColor: cardBorder }}>
+                {(['All', 'Sale', 'Rental'] as const).map((tm) => {
+                    const active = (tm === 'All' && !activeFilters.type) || activeFilters.type === tm;
+                    const pillColor = tm === 'Rental' ? '#0F766E' : accentBlue;
+                    return (
+                        <TouchableOpacity
+                            key={tm}
+                            onPress={() =>
+                                setActiveFilters((prev) => ({
+                                    ...prev,
+                                    type: tm === 'All' ? '' : tm,
+                                    status: [],
+                                    rentalStatus: [],
+                                    view: '',
+                                }))
+                            }
+                            style={{
+                                flex: 1,
+                                paddingVertical: 6,
+                                borderRadius: 8,
+                                alignItems: 'center',
+                                backgroundColor: active ? pillColor : subBoxBg,
+                            }}
+                        >
+                            <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#FFFFFF' : mutedText }}>
+                                {tm === 'Rental' ? 'Rental / Leases' : tm}
+                            </Text>
+                        </TouchableOpacity>
+                    );
+                })}
+            </View>
+
+            {activeFilters.type === 'Rental' && viewState === 'Deals' && (
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ maxHeight: 46, backgroundColor: isDark ? 'rgba(15,118,110,0.16)' : '#F0FDFA', borderBottomWidth: 1, borderBottomColor: '#99F6E4' }}
+                    contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 7, gap: 8, alignItems: 'center' }}
+                >
+                    <TouchableOpacity
+                        disabled={Boolean(rentalBatchBusy)}
+                        onPress={async () => {
+                            try {
+                                setRentalBatchBusy('overdue');
+                                const r = await refreshOverdueRentSchedules();
+                                Alert.alert('Overdue Refreshed', `${r?.updatedCount ?? r?.overdueCount ?? 0} obligations refreshed.`);
+                                onRefreshBookings();
+                            } catch (err: any) {
+                                Alert.alert('Error', err?.response?.data?.message || 'Refresh overdue failed');
+                            } finally {
+                                setRentalBatchBusy('');
+                            }
+                        }}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#0F766E' }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F766E' }}>
+                            {rentalBatchBusy === 'overdue' ? 'Refreshing...' : 'Refresh Overdue Rent'}
+                        </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        disabled={Boolean(rentalBatchBusy)}
+                        onPress={async () => {
+                            try {
+                                setRentalBatchBusy('expire');
+                                const r = await expireOverdueReservations();
+                                Alert.alert('Holds Released', `${r?.expiredCount ?? 0} expired reservations released.`);
+                                onRefreshBookings();
+                            } catch (err: any) {
+                                Alert.alert('Error', err?.response?.data?.message || 'Expire holds failed');
+                            } finally {
+                                setRentalBatchBusy('');
+                            }
+                        }}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#D97706' }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>
+                            {rentalBatchBusy === 'expire' ? 'Releasing...' : 'Expire Holds'}
+                        </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        disabled={Boolean(rentalBatchBusy)}
+                        onPress={async () => {
+                            try {
+                                setRentalBatchBusy('cycle');
+                                const r = await generateRentObligations(1);
+                                Alert.alert('Cycle Generated', `${r?.createdCount ?? 0} rent obligations created.`);
+                                onRefreshBookings();
+                            } catch (err: any) {
+                                Alert.alert('Error', err?.response?.data?.message || 'Generate rent cycle failed');
+                            } finally {
+                                setRentalBatchBusy('');
+                            }
+                        }}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, backgroundColor: '#0F766E' }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
+                            {rentalBatchBusy === 'cycle' ? 'Generating...' : '+ Generate Monthly Rent'}
+                        </Text>
+                    </TouchableOpacity>
+                </ScrollView>
+            )}
 
             {/* Underlined Tab Strip matching Lead Details UI */}
             <SegmentedControl

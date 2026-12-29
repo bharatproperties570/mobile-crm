@@ -25,6 +25,8 @@ import {
     setBiometricPreference,
 } from "@/services/biometricAuth.service";
 import { useOfflineSync } from "@/hooks/useOfflineSync";
+import { usePermissions } from "@/hooks/usePermissions";
+import { getRentalSettings, saveRentalSettings } from "@/services/rentalField.service";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { useFormTheme } from "@/components/form/FormPrimitives";
 
@@ -64,6 +66,11 @@ export default function SettingsScreen() {
             : activePalette.name
     }`;
     const { user, logout, refreshSessionUser } = useAuth();
+    const { isAdmin, can, hasRentalCapability } = usePermissions();
+    const canViewRentalPolicy = isAdmin || can('rentals', 'view') || hasRentalCapability('view');
+    const canEditRentalPolicy = isAdmin || can('rentals', 'approve');
+    const [rentalSettings, setRentalSettings] = useState<any>(null);
+    const [savingRentalPolicy, setSavingRentalPolicy] = useState(false);
     const notificationCtx = useNotificationsOptional();
     const { simulateIncomingCall } = useCallTracking();
     const {
@@ -121,7 +128,10 @@ export default function SettingsScreen() {
         }
         loadBiometricState();
         loadOverlayStatus();
-    }, [notificationCtx, loadBiometricState, loadOverlayStatus]);
+        if (canViewRentalPolicy && typeof getRentalSettings === 'function') {
+            getRentalSettings().then((d) => setRentalSettings(d)).catch(() => {});
+        }
+    }, [notificationCtx, loadBiometricState, loadOverlayStatus, canViewRentalPolicy]);
 
     const handleToggleCallerOverlay = async (val: boolean) => {
         const res = await CallerOverlayService.setOverlayEnabled(val);
@@ -522,15 +532,57 @@ export default function SettingsScreen() {
                         rightElement={isSyncing ? <ActivityIndicator size="small" color="#3B82F6" /> : undefined}
                     />
                     {conflictCount > 0 && (
-                        <SettingsItem
-                            icon="trash-outline"
-                            label="Clear Conflict Records"
-                            sublabel={`Remove ${conflictCount} locally stored conflict record(s)`}
-                            color="#EF4444"
-                            onPress={handleClearConflicts}
-                        />
+                    <SettingsItem
+                        icon="trash-outline"
+                        label="Clear Conflict Records"
+                        sublabel={`Remove ${conflictCount} locally stored conflict record(s)`}
+                        color="#EF4444"
+                        onPress={handleClearConflicts}
+                    />
                     )}
                 </View>
+
+                {canViewRentalPolicy && (
+                    <>
+                        <SectionHeader title="Rental Engine Policy" />
+                        <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>
+                            <SettingsItem
+                                icon="key-outline"
+                                label="Mandate Default Window"
+                                sublabel={`${rentalSettings?.mandateDefaultDays ?? 15} days · Heartbeat every ${rentalSettings?.heartbeatIntervalDays ?? 3} days`}
+                                color="#0F766E"
+                                onPress={() => {
+                                    if (!canEditRentalPolicy) {
+                                        Alert.alert("Read Only", "Only rental approvers/admins can modify Rental Engine policy.");
+                                        return;
+                                    }
+                                    const nextDays = rentalSettings?.mandateDefaultDays === 15 ? 30 : 15;
+                                    setSavingRentalPolicy(true);
+                                    saveRentalSettings({ mandateDefaultDays: nextDays })
+                                        .then((updated) => {
+                                            setRentalSettings(updated);
+                                            Alert.alert("Policy Updated", `Default mandate window set to ${nextDays} days.`);
+                                        })
+                                        .catch((err) => Alert.alert("Update Failed", err?.response?.data?.message || "Could not update rental settings"))
+                                        .finally(() => setSavingRentalPolicy(false));
+                                }}
+                                rightElement={savingRentalPolicy ? <ActivityIndicator size="small" color="#0F766E" /> : undefined}
+                            />
+                            <SettingsItem
+                                icon="time-outline"
+                                label="Reservation Hold & Grace SLA"
+                                sublabel={`Hold: ${rentalSettings?.reservationHoldHours ?? 48}h · Grace: ${rentalSettings?.gracePeriodDays ?? 5}d · Cooling: ${rentalSettings?.bankCoolingHours ?? 24}h`}
+                                color="#2563EB"
+                                onPress={() =>
+                                    Alert.alert(
+                                        "Rental SLA Policy",
+                                        `Reservation Hold: ${rentalSettings?.reservationHoldHours ?? 48}h\nRent Grace Period: ${rentalSettings?.gracePeriodDays ?? 5} days\nOwner Bank Cooling Guard: ${rentalSettings?.bankCoolingHours ?? 24}h`
+                                    )
+                                }
+                            />
+                        </View>
+                    </>
+                )}
 
                 <SectionHeader title="System & Debug" />
                 <View style={[styles.section, { backgroundColor: theme.card, borderColor: theme.border }]}>

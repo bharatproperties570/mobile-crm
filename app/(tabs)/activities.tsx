@@ -39,6 +39,9 @@ import {
 } from "@/utils/activityFilterUtils";
 import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
 import { summarizeSiteVisitStops } from "@/utils/siteVisitSummary";
+import { useOfflineSync } from "@/hooks/useOfflineSync";
+import { usePermissions } from "@/hooks/usePermissions";
+import { getFieldCommandSummary, MobileFieldSummaryPayload } from "@/services/rentalField.service";
 
 const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: string }> = {
     "Call": { color: "#2563EB", icon: "call-outline", emoji: "📞" },
@@ -59,6 +62,10 @@ const TYPE_META_LIGHT: Record<string, { color: string; icon: string; emoji: stri
     "Portal Syndication": { color: "#0D9488", icon: "globe-outline", emoji: "🌐" },
     "Messaging": { color: "#0284C7", icon: "chatbubbles-outline", emoji: "💬" },
     "SMS": { color: "#0284C7", icon: "chatbox-outline", emoji: "💬" },
+    "Property Inspection": { color: "#0F766E", icon: "clipboard-outline", emoji: "📋" },
+    "Handover": { color: "#0284C7", icon: "key-outline", emoji: "🔑" },
+    "Maintenance Visit": { color: "#D97706", icon: "construct-outline", emoji: "🛠️" },
+    "Lease Renewal": { color: "#7C3AED", icon: "document-attach-outline", emoji: "📄" },
 };
 
 const TYPE_META_DARK: Record<string, { color: string; icon: string; emoji: string }> = {
@@ -80,6 +87,10 @@ const TYPE_META_DARK: Record<string, { color: string; icon: string; emoji: strin
     "Portal Syndication": { color: "#2DD4BF", icon: "globe-outline", emoji: "🌐" },
     "Messaging": { color: "#38BDF8", icon: "chatbubbles-outline", emoji: "💬" },
     "SMS": { color: "#38BDF8", icon: "chatbox-outline", emoji: "💬" },
+    "Property Inspection": { color: "#2DD4BF", icon: "clipboard-outline", emoji: "📋" },
+    "Handover": { color: "#38BDF8", icon: "key-outline", emoji: "🔑" },
+    "Maintenance Visit": { color: "#FBBF24", icon: "construct-outline", emoji: "🛠️" },
+    "Lease Renewal": { color: "#C084FC", icon: "document-attach-outline", emoji: "📄" },
 };
 
 const STATUS_COLORS_LIGHT: Record<string, { bg: string; text: string; border: string }> = {
@@ -110,7 +121,7 @@ const PRIORITY_META: Record<string, { color: string; emoji: string }> = {
     "Low": { color: "#10B981", emoji: "🟢" },
 };
 
-const TYPE_TABS = ["All", "Feedback", "Call", "Site Visit", "Meeting", "Task", "Follow Up", "Email"];
+const TYPE_TABS = ["All", "Feedback", "Call", "Site Visit", "Meeting", "Task", "Property Inspection", "Handover", "Maintenance Visit", "Lease Renewal", "Follow Up", "Email"];
 const STATUS_TABS = ["Pending", "Today", "Overdue", "Completed", "All"];
 
 const ActivityCard = memo(({ item, onPress, onPressEntity, onDelete, onEdit, onReschedule, onComplete, onPlayAudio, isPlaying, onCall, onWhatsApp, findUser, onSwipeWillOpen }: {
@@ -452,6 +463,15 @@ export default function ActivitiesScreen() {
     const [playingId, setPlayingId] = useState<string | null>(null);
     const [sound, setSound] = useState<Audio.Sound | null>(null);
     const lastFetchTime = useRef<number>(0);
+    const { hasRentalCapability } = usePermissions();
+    const canSeeRentalField = hasRentalCapability('view');
+    const [rentalFieldSummary, setRentalFieldSummary] = useState<MobileFieldSummaryPayload | null>(null);
+    const { pendingCount: offlinePendingCount, syncNow } = useOfflineSync();
+
+    useEffect(() => {
+        if (!canSeeRentalField || typeof getFieldCommandSummary !== 'function') return;
+        getFieldCommandSummary().then(setRentalFieldSummary).catch(() => {});
+    }, [canSeeRentalField]);
 
     const {
         items: activities,
@@ -897,6 +917,50 @@ export default function ActivitiesScreen() {
                 chips={activityFilterChips}
                 onClearAll={() => setAdvFilters(EMPTY_ACTIVITY_FILTERS)}
             />
+
+            {(canSeeRentalField || offlinePendingCount > 0) && (
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ maxHeight: 48, backgroundColor: isDark ? 'rgba(15,118,110,0.16)' : '#F0FDFA', borderBottomWidth: 1, borderBottomColor: '#99F6E4' }}
+                    contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 8, gap: 8, alignItems: 'center' }}
+                >
+                    <TouchableOpacity
+                        onPress={() => router.push('/rental/visit-tours' as any)}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: '#0F766E' }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
+                            Visit Tours ({rentalFieldSummary?.todayVisitBatches?.length ?? 0})
+                        </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        onPress={() => router.push('/rental/inspection' as any)}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#0F766E' }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F766E' }}>
+                            Inspections ({rentalFieldSummary?.pendingInspections?.length ?? 0})
+                        </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                        onPress={() => router.push('/rental/handover' as any)}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#0284C7' }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0284C7' }}>
+                            Handovers ({rentalFieldSummary?.pendingHandovers?.length ?? 0})
+                        </Text>
+                    </TouchableOpacity>
+                    {offlinePendingCount > 0 && (
+                        <TouchableOpacity
+                            onPress={() => syncNow().catch(() => {})}
+                            style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#D97706' }}
+                        >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E' }}>
+                                Sync Outbox ({offlinePendingCount})
+                            </Text>
+                        </TouchableOpacity>
+                    )}
+                </ScrollView>
+            )}
 
             {(loading || filtering) && activities.length === 0 ? (
                 <ListSkeleton count={6} variant="compact" />

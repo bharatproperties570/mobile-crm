@@ -23,7 +23,7 @@ import {
     type GlobalSearchResponse,
 } from "@/services/search.service";
 
-type ResultType = "Lead" | "Contact" | "Deal" | "Project" | "Inventory" | "Company" | "Command";
+type ResultType = "Lead" | "Contact" | "Deal" | "Project" | "Inventory" | "Company" | "Tenancy" | "Mandate" | "Command";
 
 interface SearchResult {
     id: string;
@@ -43,6 +43,8 @@ const ENTITY_TABS: Array<{ id: GlobalSearchEntityType; label: string }> = [
     { id: "contact", label: "Contacts" },
     { id: "deal", label: "Deals" },
     { id: "inventory", label: "Inventory" },
+    { id: "tenancy", label: "Tenancies" },
+    { id: "mandate", label: "Mandates" },
     { id: "project", label: "Projects" },
     { id: "company", label: "Companies" },
 ];
@@ -188,6 +190,32 @@ function mapGlobalResults(
         });
     });
 
+    (res.tenancies || []).forEach((item: any) => {
+        const bookingTarget = item.bookingId?._id || item.bookingId;
+        items.push({
+            id: item._id,
+            title: `${item.tenancyNumber || "Tenancy"}${item.propertyId?.projectName ? ` • ${item.propertyId.projectName}` : ""}`,
+            subtitle: [item.status, item.monthlyRent ? `₹${Number(item.monthlyRent).toLocaleString("en-IN")}/mo` : null].filter(Boolean).join(" • ") || "Rental Tenancy",
+            type: "Tenancy",
+            icon: "key",
+            color: "#0F766E",
+            route: bookingTarget ? `/booking-detail?id=${bookingTarget}` : `/rental/tenancies?id=${item._id}`,
+        });
+    });
+
+    (res.mandates || []).forEach((item: any) => {
+        const dealTarget = item.dealId?._id || item.dealId;
+        items.push({
+            id: item._id,
+            title: `${item.propertyId?.projectName || "Mandate"} ${item.propertyId?.unitNo ? `#${item.propertyId.unitNo}` : ""}`.trim(),
+            subtitle: [item.mandateType, item.status, item.expectedRent ? `₹${Number(item.expectedRent).toLocaleString("en-IN")}/mo` : null].filter(Boolean).join(" • ") || "Rental Mandate",
+            type: "Mandate",
+            icon: "document-lock",
+            color: "#059669",
+            route: dealTarget ? `/deal-detail?id=${dealTarget}` : `/rental/mandate-consent?id=${item._id}`,
+        });
+    });
+
     return items;
 }
 
@@ -212,6 +240,8 @@ export default function SearchScreen() {
         inventory: 0,
         project: 0,
         company: 0,
+        tenancy: 0,
+        mandate: 0,
     });
     const [recentSearches, setRecentSearches] = useState<string[]>([]);
     const auth = useAuthOptional();

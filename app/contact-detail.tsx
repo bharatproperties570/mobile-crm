@@ -38,13 +38,14 @@ import { ContactLeadDetailsTab, formatFullAddress } from "@/components/detail/Co
 import QuickAddActionModal from "@/components/detail/QuickAddActionModal";
 import { useAppWidth } from "@/utils/responsive";
 import { usePermissions } from "@/hooks/usePermissions";
+import { ContactRentalTab } from "@/components/rental/ContactRentalTab";
 import { SyncEvents } from "@/utils/sync-events";
 import { DetailTabErrorBanner, LazyDetailTab } from "@/components/detail/DetailPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_contact_detail_";
 
-const TABS = ["Activities", "Details", "Deals", "Inventory", "History", "Documents"];
+const TABS = ["Activities", "Details", "Deals", "Inventory", "History", "Documents", "Rental"];
 
 function lv(
     field: unknown,
@@ -804,6 +805,15 @@ export default function ContactDetailScreen() {
                             })()}
                         </View>
                     </ScrollView>
+                </LazyDetailTab>
+
+                {/* 6. Rental Portfolio & Owner Banking */}
+                <LazyDetailTab active={shouldRenderTab(6)} width={appWidth} style={styles.tabContent}>
+                    <ContactRentalTab
+                        contactId={String(id || "")}
+                        rentalSummary={rentalSummary}
+                        onRefresh={() => fetchData(true)}
+                    />
                 </LazyDetailTab>
             </ScrollView>
 

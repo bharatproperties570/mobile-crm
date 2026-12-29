@@ -38,6 +38,7 @@ import { getUnifiedTimeline } from "@/services/activities.service";
 import { getInventoryByContact } from "@/services/inventory.service";
 import { getMatchingDeals } from "@/services/deals.service";
 import { UnifiedMatchCenter } from "@/components/detail/UnifiedMatchCenter";
+import { LeadRentalMatchPanel } from "@/components/rental/LeadRentalMatchPanel";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useLookup } from "@/context/LookupContext";
@@ -1053,19 +1054,44 @@ export default function LeadDetailScreen() {
                     </ScrollView>
                 </LazyDetailTab>
 
-                {/* 3. Match (Unified Match Center) */}
+                {/* 3. Match (Unified Match Center + Rental Match/Shortlist/Compare/Batch) */}
                 <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.match} onRetry={() => fetchData(true)}>
-                    <UnifiedMatchCenter
-                        mode="lead"
-                        entityId={String(id || "")}
-                        entity={lead}
-                        matches={matchingDeals}
-                        excluded={matchExcluded}
-                        suggestions={matchSuggestions}
-                        loading={matchLoading}
-                        onRefreshMatches={refreshMatches}
-                        onPostDispatch={() => refreshMatches()}
-                    />
+                    {/rent|lease/i.test(String(lv(lead.requirement, getLookupValue))) ? (
+                        <ScrollView contentContainerStyle={{ paddingBottom: 100 }} showsVerticalScrollIndicator={false}>
+                            <LeadRentalMatchPanel
+                                leadId={String(id || "")}
+                                lead={lead}
+                                isDark={isDark}
+                                cardBg={isDark ? theme.card : "#FFFFFF"}
+                                borderColor={theme.border}
+                                textColor={theme.text}
+                                mutedColor={theme.textSecondary}
+                            />
+                            <UnifiedMatchCenter
+                                mode="lead"
+                                entityId={String(id || "")}
+                                entity={lead}
+                                matches={matchingDeals}
+                                excluded={matchExcluded}
+                                suggestions={matchSuggestions}
+                                loading={matchLoading}
+                                onRefreshMatches={refreshMatches}
+                                onPostDispatch={() => refreshMatches()}
+                            />
+                        </ScrollView>
+                    ) : (
+                        <UnifiedMatchCenter
+                            mode="lead"
+                            entityId={String(id || "")}
+                            entity={lead}
+                            matches={matchingDeals}
+                            excluded={matchExcluded}
+                            suggestions={matchSuggestions}
+                            loading={matchLoading}
+                            onRefreshMatches={refreshMatches}
+                            onPostDispatch={() => refreshMatches()}
+                        />
+                    )}
                 </LazyDetailTab>
 
                 {/* 4. Inventory */}

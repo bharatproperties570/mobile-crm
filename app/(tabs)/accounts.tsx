@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
-    View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput,
+    View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ScrollView,
     RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -14,6 +14,7 @@ import { safeApiCallSingle } from "@/services/api.helpers";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { printBookingDocument } from "@/utils/bookingPrint";
+import { AccountsRentalViews, type AccountsRentalMode } from "@/components/rental/AccountsRentalViews";
 
 function LedgerCard({ item, onMenuPress }: { item: any; onMenuPress: () => void }) {
     const { theme } = useTheme();
@@ -62,6 +63,7 @@ export default function AccountsScreen() {
     const slideAnim = useRef(new Animated.Value(350)).current;
 
     const [statsCollectedTotal, setStatsCollectedTotal] = useState<number | null>(null);
+    const [accountTab, setAccountTab] = useState<'sale' | AccountsRentalMode>('sale');
 
     const fetchCollectedStats = useCallback(async () => {
         const res = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));
@@ -235,9 +237,46 @@ export default function AccountsScreen() {
                         </TouchableOpacity>
                     )}
                 </View>
+
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 6, marginTop: 12 }}
+                >
+                    {[
+                        ['sale', 'Sale Ledger'],
+                        ['collections', 'Rent Collections'],
+                        ['statements', 'Owner Statements'],
+                        ['settlements', 'Settlements & 2230'],
+                        ['incentives', 'Incentives'],
+                    ].map(([tabKey, tabLabel]) => {
+                        const active = accountTab === tabKey;
+                        const activeBg = tabKey === 'sale' ? accents.primary : '#0F766E';
+                        return (
+                            <TouchableOpacity
+                                key={tabKey}
+                                onPress={() => setAccountTab(tabKey as any)}
+                                style={{
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 7,
+                                    borderRadius: 10,
+                                    borderWidth: 1,
+                                    borderColor: active ? activeBg : theme.border,
+                                    backgroundColor: active ? activeBg : 'transparent',
+                                }}
+                            >
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#FFFFFF' : theme.textLight }}>
+                                    {tabLabel}
+                                </Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </ScrollView>
             </View>
 
-            {loading && transactions.length === 0 ? (
+            {accountTab !== 'sale' ? (
+                <AccountsRentalViews mode={accountTab} />
+            ) : loading && transactions.length === 0 ? (
                 <View style={styles.center}><ActivityIndicator size="large" color={accents.primary} /></View>
             ) : (
                 <Animated.FlatList

@@ -31,8 +31,9 @@ import {
 import { closeBooking, deleteBooking, getBookingById } from "@/services/bookings.service";
 import { printBookingDocument, type BookingDocumentType } from "@/utils/bookingPrint";
 import PaymentScheduleDrawer from "./(tabs)/bookings/PaymentScheduleDrawer";
+import { BookingTenancyWorkspace } from "@/components/rental/BookingTenancyWorkspace";
 
-const TABS = ["Overview", "Parties", "Payments", "Commission", "Documents"];
+const TABS = ["Overview", "Parties", "Payments", "Commission", "Documents", "Tenancy"];
 
 const STATUS_COLORS: Record<string, string> = {
     Booked: "#2563EB",
@@ -410,12 +411,7 @@ export default function BookingDetailScreen() {
                                     {(booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId || ['Rent', 'Lease', 'Rental'].includes(String(booking?.type || ''))) && (
                                         <TouchableOpacity
                                             style={[styles.linkPill, { borderColor: "#0F766E", backgroundColor: isDark ? "rgba(15,118,110,0.18)" : "#F0FDFA" }]}
-                                            onPress={() => router.push({
-                                                pathname: "/rental/tenancies" as any,
-                                                params: (booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId)
-                                                    ? { id: String(booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId) }
-                                                    : {},
-                                            })}
+                                            onPress={() => onTabPress(TABS.indexOf("Tenancy"))}
                                         >
                                             <Ionicons name="key-outline" size={14} color="#0F766E" />
                                             <Text style={[styles.linkText, { color: "#0F766E" }]}>Open Rental Tenancy Workspace</Text>
@@ -580,6 +576,17 @@ export default function BookingDetailScreen() {
                                     </TouchableOpacity>
                                 ))}
                             </DetailCard>
+                        </ScrollView>
+                    </LazyDetailTab>
+
+                    {/* 5. Embedded 7-Tab Rental Tenancy Workspace */}
+                    <LazyDetailTab active={shouldRenderTab(5)} width={appWidth} style={styles.tabPage}>
+                        <ScrollView contentContainerStyle={styles.innerScroll}>
+                            <BookingTenancyWorkspace
+                                tenancyId={String(booking?.rentalBookingMeta?.tenancyId || booking?.tenancyId || "")}
+                                booking={booking}
+                                onUpdated={() => loadBooking(true)}
+                            />
                         </ScrollView>
                     </LazyDetailTab>
                 </ScrollView>

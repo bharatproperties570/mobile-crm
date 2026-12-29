@@ -61,11 +61,12 @@ import {
     OwnershipListContent,
 } from "@/components/detail/OwnershipSections";
 import { useAppWidth } from "@/utils/responsive";
+import { InventoryRentalTab } from "@/components/rental/InventoryRentalTab";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const CACHE_KEY_PREFIX = "@cache_inventory_detail_";
 
-const TABS = ["Activities", "Details", "Location", "Authority", "Owner", "History", "Documents", "Matches"];
+const TABS = ["Activities", "Details", "Location", "Authority", "Owner", "History", "Documents", "Matches", "Rental"];
 
 function lv(
     field: unknown,
@@ -949,6 +950,15 @@ export default function InventoryDetailScreen() {
                             )}
                         </DetailCard>
                     </ScrollView>
+                </LazyDetailTab>
+
+                {/* 8. Rental Mandate, 72h Heartbeat, Inspection & Leases */}
+                <LazyDetailTab active={shouldRenderTab(8)} width={appWidth} style={styles.tabContent}>
+                    <InventoryRentalTab
+                        inventoryId={String(id || "")}
+                        inventory={inv}
+                        onRefresh={() => fetchData(true)}
+                    />
                 </LazyDetailTab>
             </ScrollView>
 

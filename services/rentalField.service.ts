@@ -862,3 +862,94 @@ export async function decideRentalPoliceVerification(
     });
     return res.data?.data || res.data;
 }
+
+export async function refreshOverdueRentSchedules() {
+    const res = await api.post('/rental/tenancies/refresh-overdue', {});
+    return res.data?.data || res.data;
+}
+
+export async function expireOverdueReservations() {
+    const res = await api.post('/rental/tenancies/expire-overdue', {});
+    return res.data?.data || res.data;
+}
+
+export async function getRentalTenancyTimeline(tenancyId: string) {
+    const res = await api.get(`/rental/tenancies/${encodeURIComponent(tenancyId)}/timeline`);
+    return res.data?.data || [];
+}
+
+export async function getRentalSettings() {
+    const res = await api.get('/rental/settings');
+    return res.data?.data || res.data;
+}
+
+export async function saveRentalSettings(payload: Record<string, any>) {
+    const res = await api.put('/rental/settings', payload);
+    return res.data?.data || res.data;
+}
+
+export async function getOwnerBankProfile(contactId: string) {
+    const res = await api.get(`/rental/owner-bank/${encodeURIComponent(contactId)}`);
+    return res.data?.data || null;
+}
+
+export async function upsertOwnerBankProfile(contactId: string, payload: Record<string, any>) {
+    const res = await api.put(`/rental/owner-bank/${encodeURIComponent(contactId)}`, payload);
+    return res.data?.data || res.data;
+}
+
+export async function verifyOwnerBankProfile(
+    contactId: string,
+    decision: 'Verified' | 'Rejected' = 'Verified',
+    waiveCooling = false
+) {
+    const res = await api.post(`/rental/owner-bank/${encodeURIComponent(contactId)}/verify`, {
+        decision,
+        method: 'CancelledCheque_Manual',
+        waiveCooling,
+    });
+    return res.data?.data || res.data;
+}
+
+export async function waiveOwnerBankCooling(contactId: string, reason = 'Approved by manager') {
+    const res = await api.post(`/rental/owner-bank/${encodeURIComponent(contactId)}/waive-cooling`, { reason });
+    return res.data?.data || res.data;
+}
+
+export async function getExitSettlements(params: Record<string, any> = {}) {
+    const res = await api.get('/rental/exit-settlements', { params });
+    return res.data?.data || [];
+}
+
+export async function proposeExitSettlement(payload: Record<string, any>) {
+    const res = await api.post('/rental/exit-settlements', payload);
+    return res.data?.data || res.data;
+}
+
+export async function sendRentalPortalInvite(
+    contactId: string,
+    portalRole: 'owner' | 'tenant' = 'owner',
+    channel: 'sms' | 'email' | 'whatsapp' = 'sms'
+) {
+    const res = await api.post('/rental/portal-invites', {
+        contactId,
+        portalRole,
+        actionType: 'portal_login',
+        channel,
+    });
+    return res.data?.data || res.data;
+}
+
+export async function updateTenantRentalPreferences(leadId: string, preferences: Record<string, any>) {
+    const res = await api.put(`/rental/tenant-leads/${encodeURIComponent(leadId)}/preferences`, preferences);
+    return res.data?.data || res.data;
+}
+
+export async function scheduleMandateInspection(mandateId: string) {
+    const res = await api.post('/rental/inspections', {
+        mandateId,
+        scheduledDate: new Date().toISOString(),
+    });
+    return res.data?.data || res.data;
+}
+

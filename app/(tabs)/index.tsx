@@ -545,7 +545,7 @@ export default function MissionControlScreen() {
     const [aiIntelligence, setAiIntelligence] = useState<AIIntelligenceStats | null>(null);
     const [marketPulse, setMarketPulse] = useState<MarketPulseData | null>(null);
     const [leaderboard, setLeaderboard] = useState<TeamLeaderboardEntry[]>([]);
-    const [rentalCommandMode, setRentalCommandMode] = useState(false);
+    const rentalCommandMode = currentDept === 'Rental';
     const [rentalDashboard, setRentalDashboard] = useState<RentalOperationsDashboardPayload | null>(null);
     const [rentalPerf, setRentalPerf] = useState<{ monthlyCollectionRatePercent?: number } | null>(null);
     const [rentalPeriodKey] = useState(() => new Date().toISOString().slice(0, 7));
@@ -736,7 +736,7 @@ export default function MissionControlScreen() {
     }, [fetchData]);
 
     useEffect(() => {
-        if (!isAuthenticated || !rentalCommandMode || typeof getRentalCommandTelemetry !== 'function') return;
+        if (!isAuthenticated || (currentDept !== 'Rental' && currentDept !== 'All') || typeof getRentalCommandTelemetry !== 'function') return;
         let cancelled = false;
         getRentalCommandTelemetry(rentalPeriodKey)
             .then(({ dashboard, performance }) => {
@@ -748,7 +748,7 @@ export default function MissionControlScreen() {
         return () => {
             cancelled = true;
         };
-    }, [isAuthenticated, rentalCommandMode, rentalPeriodKey]);
+    }, [isAuthenticated, currentDept, rentalPeriodKey]);
 
     const dashPalette = useMemo(
         () => ({
@@ -1613,19 +1613,12 @@ export default function MissionControlScreen() {
                                     showsHorizontalScrollIndicator={false}
                                     contentContainerStyle={styles.deptSwitchRow}
                                 >
-                                    {(["Sales", "Rental", "Inventory", "Post-Sales"] as const).map((mode) => {
-                                        const active = mode === "Rental" ? rentalCommandMode : (!rentalCommandMode && currentDept === mode);
+                                    {(["All", "Sales", "Rental", "Inventory", "Post-Sales"] as const).map((mode) => {
+                                        const active = currentDept === mode;
                                         return (
                                             <TouchableOpacity
                                                 key={mode}
-                                                onPress={() => {
-                                                    if (mode === "Rental") {
-                                                        setRentalCommandMode(true);
-                                                    } else {
-                                                        setRentalCommandMode(false);
-                                                        setDepartment(mode);
-                                                    }
-                                                }}
+                                                onPress={() => setDepartment(mode)}
                                                 style={[
                                                     styles.deptSwitchPill,
                                                     active && {
@@ -1854,14 +1847,28 @@ export default function MissionControlScreen() {
                         )}
                         {loading ? (
                             <ActivityIndicator size="large" color={accentBlue} style={{ marginTop: 48 }} />
-                        ) : rentalCommandMode ? (
+                        ) : currentDept === 'Rental' ? (
                             <>
                                 <RentalCommandDashboard
                                     rentalDashboard={rentalDashboard}
                                     rentalPerf={rentalPerf}
                                     periodKey={rentalPeriodKey}
                                     palette={dashPalette}
-                                    onOpenRentalHub={() => router.push("/(tabs)/rental-field" as any)}
+                                    onOpenRentalHub={() => router.push("/(tabs)/activities" as any)}
+                                    onOpenDeals={() => router.push("/(tabs)/deals")}
+                                    onOpenBookings={() => router.push("/(tabs)/bookings")}
+                                />
+                                {renderRentalFieldSection()}
+                            </>
+                        ) : currentDept === 'All' ? (
+                            <>
+                                {(canView('leads') || canView('deals') || canView('activities')) && renderSalesDashboard()}
+                                <RentalCommandDashboard
+                                    rentalDashboard={rentalDashboard}
+                                    rentalPerf={rentalPerf}
+                                    periodKey={rentalPeriodKey}
+                                    palette={dashPalette}
+                                    onOpenRentalHub={() => router.push("/(tabs)/activities" as any)}
                                     onOpenDeals={() => router.push("/(tabs)/deals")}
                                     onOpenBookings={() => router.push("/(tabs)/bookings")}
                                 />

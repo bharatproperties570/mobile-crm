@@ -39,7 +39,7 @@ import { useProjects } from "@/context/ProjectContext";
 import GooglePlacesAutocomplete from "@/components/GooglePlacesAutocompleteFixed";
 
 const GOOGLE_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY;
-const TYPES = ["Call", "Meeting", "Site Visit", "Task", "Email"];
+const TYPES = ["Call", "Meeting", "Site Visit", "Task", "Email", "Property Inspection", "Handover", "Maintenance Visit", "Lease Renewal"];
 const PRIORITIES = ["Low", "Normal", "High"];
 const STATUSES = ["Pending", "In Progress", "Completed", "Deferred"];
 const CALL_OUTCOMES = ["Connected", "No Answer", "Busy", "Wrong Number", "Switch Off"];
@@ -103,7 +103,7 @@ const DEFAULT_ACTIVITY_MASTER_FIELDS = {
 interface RelatedItem {
     id: string;
     name: string;
-    type: "Lead" | "Deal" | "Contact" | "Company" | "Inventory";
+    type: "Lead" | "Deal" | "Contact" | "Company" | "Inventory" | "Tenancy" | "Mandate";
     mobile?: string;
 }
 
@@ -808,13 +808,13 @@ export default function AddActivityScreen() {
                     />
 
                     {/* Unified Purpose Field - Moved here to match Web CRM */}
-                    {["Call", "Meeting", "Site Visit", "Email", "Task"].includes(formData.type) && (
+                    {["Call", "Meeting", "Site Visit", "Email", "Task", "Property Inspection", "Handover", "Maintenance Visit", "Lease Renewal"].includes(formData.type) && (
                         <View style={{ marginBottom: 16 }}>
                             <Text style={styles.label}>
                                 {formData.type === 'Call' ? 'Call Purpose' : 
                                  formData.type === 'Meeting' ? 'Agenda' : 
                                  formData.type === 'Site Visit' ? 'Visit Type' :
-                                 formData.type === 'Email' ? 'Email Purpose' : 'Task Purpose'}
+                                 formData.type === 'Email' ? 'Email Purpose' : `${formData.type} Purpose`}
                             </Text>
                             <TouchableOpacity
                                 style={styles.input}

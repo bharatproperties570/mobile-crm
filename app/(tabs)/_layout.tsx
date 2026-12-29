@@ -19,11 +19,11 @@ export const TABS_CONFIG = [
     { name: 'companies', label: 'Company', icon: 'business-outline', iconActive: 'business' },
     { name: 'inventory', label: 'Inventory', icon: 'grid-outline', iconActive: 'grid' },
     { name: 'bookings', label: 'Bookings', icon: 'document-text-outline', iconActive: 'document-text' },
+    { name: 'accounts', label: 'Accounts', icon: 'wallet-outline', iconActive: 'wallet' },
     { name: 'communication', label: 'Inbox', icon: 'chatbox-ellipses-outline', iconActive: 'chatbox-ellipses' },
     { name: 'projects', label: 'Projects', icon: 'layers-outline', iconActive: 'layers' },
     { name: 'marketing', label: 'Marketing', icon: 'megaphone-outline', iconActive: 'megaphone' },
     { name: 'intake', label: 'Intake', icon: 'scan-outline', iconActive: 'scan' },
-    { name: 'rental-field', label: 'Rental Ops', icon: 'key-outline', iconActive: 'key' },
 ];
 
 const AnimatedTabItem = ({ route, isFocused, activeColor, mutedColor, badgeBgColor, badgeBorderColor, navigation, config }: any) => {
@@ -208,7 +208,7 @@ export default function TabsLayout() {
                     }}
                 />
                 <Tabs.Screen
-                    name="accounts"
+                    name="rental-field"
                     options={{
                         href: null,
                     }}
