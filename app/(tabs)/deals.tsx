@@ -10,7 +10,8 @@ import { useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Swipeable, GestureHandlerRootView } from 'react-native-gesture-handler';
 import DealsMapView from '@/components/DealsMapView';
-import HeroSearchActionControls from '@/components/common/HeroSearchActionControls';
+import HeroSearchBar from '@/components/common/HeroSearchBar';
+import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import { getDeals, type Deal, updateDeal } from "@/services/deals.service";
 import { getMatchingLeads } from "@/services/leads.service";
 import { safeApiCall, safeApiCallSingle, extractList } from "@/services/api.helpers";
@@ -887,41 +888,26 @@ export default function DealsScreen() {
                     </View>
                 </View>
 
-                <View style={styles.commandBar}>
-                    <Ionicons name="search" size={17} color="#94A3B8" />
-                    <TextInput
-                        style={styles.commandInput}
-                        placeholder="Search unit, project, block or location..."
-                        placeholderTextColor="#94A3B8"
-                        value={search}
-                        onChangeText={handleSearch}
-                        returnKeyType="search"
-                        accessibilityLabel="Search deals"
-                    />
-                    {(searching || filtering || revalidating || (loading && deals.length > 0)) && (
-                        <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
-                    )}
-                    {search.length > 0 && (
-                        <TouchableOpacity
-                            onPress={() => handleSearch("")}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            accessibilityRole="button"
-                            accessibilityLabel="Clear deal search"
-                        >
-                            <Ionicons name="close-circle" size={17} color="#94A3B8" />
-                        </TouchableOpacity>
-                    )}
-                    <HeroSearchActionControls
-                        onPressSort={() => setShowSortModal(true)}
-                        onPressFilter={() => setShowFilterModal(true)}
-                        sortActive={sortBy !== 'newest'}
-                        filterCount={filtersCount}
-                        accentColor={accents.primary}
-                        badgeTextColor={accents.heroBg}
-                        sortAccessibilityLabel="Sort deals"
-                        filterAccessibilityLabel="Filter deals"
-                    />
-                </View>
+                <HeroSearchBar
+                    containerStyle={styles.commandBar}
+                    inputStyle={styles.commandInput}
+                    placeholder="Search unit, project, block or location..."
+                    value={search}
+                    onChangeText={handleSearch}
+                    onClear={() => handleSearch("")}
+                    returnKeyType="search"
+                    searchAccessibilityLabel="Search deals"
+                    clearAccessibilityLabel="Clear deal search"
+                    searching={Boolean(searching || filtering || revalidating || (loading && deals.length > 0))}
+                    onPressSort={() => setShowSortModal(true)}
+                    onPressFilter={() => setShowFilterModal(true)}
+                    sortActive={sortBy !== 'newest'}
+                    filterCount={filtersCount}
+                    accentColor={accents.primary}
+                    badgeTextColor={accents.heroBg}
+                    sortAccessibilityLabel="Sort deals"
+                    filterAccessibilityLabel="Filter deals"
+                />
 
                 {pipelineStats.length > 0 && (
                     <DealPipelineHorizontal
@@ -1351,74 +1337,69 @@ export default function DealsScreen() {
     return (
         <GestureHandlerRootView style={[styles.container, { backgroundColor: isDarkLayout ? theme.background : '#F8FAFC' }]}>
             <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
-            {(loading || filtering) && deals.length === 0 ? (
-                <View style={{ flex: 1 }}>
-                    {renderHeader()}
-                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
-                    <ListSkeleton count={6} variant="card" />
-                </View>
-            ) : viewMode === 'map' ? (
-                <View style={{ flex: 1 }}>
-                    {renderHeader()}
-                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
-                    <DealsMapView
-                        deals={filteredDeals}
-                        theme={theme}
-                        isDark={isDark}
-                        accentColor={accents.primary}
-                        resolveLabel={(val) => resolveName(val, getLookupValue, findUser)}
-                        onSwitchToList={() => setViewMode('list')}
-                        onOpenDeal={(deal, entry) => {
-                            router.push({
-                                pathname: "/deal-detail",
-                                params: {
-                                    id: deal._id,
-                                    ghost_unitNo: entry.unitNo,
-                                    ghost_projectName: entry.projectName,
-                                    ghost_stage: entry.stage,
-                                    ghost_amount: (deal.price || deal.amount || 0).toString(),
-                                    ghost_associate: resolveName(deal.associatedContact, getLookupValue, findUser),
-                                },
-                            });
-                        }}
-                    />
-                </View>
-            ) : (
-                <View style={{ flex: 1 }}>
-                    {renderHeader()}
-                    <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
-                    <FlashList
-                        data={filteredDeals}
-                        extraData={dealScores}
-                        keyExtractor={(item: any) => item._id}
-                        onScrollBeginDrag={() => {
-                            if (activeRowRef.current) {
-                                activeRowRef.current.close();
-                                activeRowRef.current = null;
+            <View style={{ flex: 1 }}>
+                {renderHeader()}
+                <ActiveFilterChipsBar chips={dealFilterChips} onClearAll={() => setFilters(EMPTY_DEAL_FILTERS)} />
+                <SkeletonHandoff
+                    loading={(loading || filtering) && deals.length === 0}
+                    skeleton={<ListSkeleton count={6} variant="card" />}
+                >
+                    {viewMode === 'map' ? (
+                        <DealsMapView
+                            deals={filteredDeals}
+                            theme={theme}
+                            isDark={isDark}
+                            accentColor={accents.primary}
+                            resolveLabel={(val) => resolveName(val, getLookupValue, findUser)}
+                            onSwitchToList={() => setViewMode('list')}
+                            onOpenDeal={(deal, entry) => {
+                                router.push({
+                                    pathname: "/deal-detail",
+                                    params: {
+                                        id: deal._id,
+                                        ghost_unitNo: entry.unitNo,
+                                        ghost_projectName: entry.projectName,
+                                        ghost_stage: entry.stage,
+                                        ghost_amount: (deal.price || deal.amount || 0).toString(),
+                                        ghost_associate: resolveName(deal.associatedContact, getLookupValue, findUser),
+                                    },
+                                });
+                            }}
+                        />
+                    ) : (
+                        <FlashList
+                            data={filteredDeals}
+                            extraData={dealScores}
+                            keyExtractor={(item: any) => item._id}
+                            onScrollBeginDrag={() => {
+                                if (activeRowRef.current) {
+                                    activeRowRef.current.close();
+                                    activeRowRef.current = null;
+                                }
+                            }}
+                            renderItem={renderDealItem}
+                            contentContainerStyle={styles.list}
+                            onEndReached={loadMore}
+                            onEndReachedThreshold={0.5}
+                            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
+                            ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
+                            ListEmptyComponent={
+                                loading ? (
+                                    <View style={styles.empty}>
+                                        <ActivityIndicator size="large" color={accents.primary} />
+                                        <Text style={[styles.emptyText, { color: theme.textLight }]}>Loading deals...</Text>
+                                    </View>
+                                ) : (
+                                    <View style={styles.empty}>
+                                        <Ionicons name="briefcase-outline" size={64} color="#CBD5E1" />
+                                        <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No matches found" : "Your pipeline is empty"}</Text>
+                                    </View>
+                                )
                             }
-                        }}
-                        renderItem={renderDealItem}
-                        contentContainerStyle={styles.list}
-                        onEndReached={loadMore}
-                        onEndReachedThreshold={0.5}
-                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={accents.primary} />}
-                        ListFooterComponent={loadingMore ? <ActivityIndicator color={accents.primary} style={{ marginVertical: 20 }} /> : null}
-                        ListEmptyComponent={
-                            loading ? (
-                                <View style={styles.empty}>
-                                    <ActivityIndicator size="large" color={accents.primary} />
-                                    <Text style={[styles.emptyText, { color: theme.textLight }]}>Loading deals...</Text>
-                                </View>
-                            ) : (
-                                <View style={styles.empty}>
-                                    <Ionicons name="briefcase-outline" size={64} color="#CBD5E1" />
-                                    <Text style={[styles.emptyText, { color: theme.textLight }]}>{search ? "No matches found" : "Your pipeline is empty"}</Text>
-                                </View>
-                            )
-                        }
-                    />
-                </View>
-            )}
+                        />
+                    )}
+                </SkeletonHandoff>
+            </View>
 
             {/* Contact Picker Modal */}
             <Modal transparent visible={contactPickerVisible} animationType="fade" onRequestClose={() => setContactPickerVisible(false)}>
@@ -1475,8 +1456,9 @@ export default function DealsScreen() {
             </Modal>
 
             {/* Sort Modal */}
-            <Modal transparent visible={showSortModal} animationType="slide" onRequestClose={() => setShowSortModal(false)}>
+            <Modal transparent visible={showSortModal} animationType="fade" onRequestClose={() => setShowSortModal(false)}>
                 <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setShowSortModal(false)}>
+                    <OriginAwareSheet visible={showSortModal} origin="top-right">
                     <View
                         style={[
                             actionSheetStyles.sheetContainer,
@@ -1527,6 +1509,7 @@ export default function DealsScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
 

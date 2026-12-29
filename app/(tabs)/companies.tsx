@@ -33,7 +33,8 @@ import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
-import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeroSearchBar from "@/components/common/HeroSearchBar";
+import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 
 const RELATIONSHIP_COLORS_LIGHT: Record<string, string> = {
     'Developer': '#3B82F6',
@@ -611,34 +612,22 @@ export default function CompaniesScreen() {
                         </View>
                     </View>
 
-                    <View style={styles.searchBar}>
-                        <Ionicons name="search" size={17} color="#94A3B8" />
-                        <TextInput
-                            style={styles.searchInput}
-                            placeholder="Search Partners, Industries, Types..."
-                            placeholderTextColor="#94A3B8"
-                            value={search}
-                            onChangeText={setSearch}
-                        />
-                        {(searching || filtering || revalidating || (loading && companies.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
-                        )}
-                        {search.length > 0 && (
-                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
-                            </TouchableOpacity>
-                        )}
-                        <HeroSearchActionControls
-                            onPressSort={() => setSortVisible(true)}
-                            onPressFilter={() => setShowFilterModal(true)}
-                            sortActive={sortConfig.label !== 'Newest First'}
-                            filterCount={activeFilterCount}
-                            accentColor={accents.primary}
-                            badgeTextColor={accents.heroBg}
-                            sortAccessibilityLabel="Sort companies"
-                            filterAccessibilityLabel="Filter companies"
-                        />
-                    </View>
+                    <HeroSearchBar
+                        containerStyle={styles.searchBar}
+                        inputStyle={styles.searchInput}
+                        placeholder="Search Partners, Industries, Types..."
+                        value={search}
+                        onChangeText={setSearch}
+                        searching={Boolean(searching || filtering || revalidating || (loading && companies.length > 0))}
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setShowFilterModal(true)}
+                        sortActive={sortConfig.label !== 'Newest First'}
+                        filterCount={activeFilterCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort companies"
+                        filterAccessibilityLabel="Filter companies"
+                    />
                 </SafeAreaView>
 
                 {/* Clean Underline Segment Tabs matching DetailHeroHeader */}
@@ -692,9 +681,10 @@ export default function CompaniesScreen() {
 
             <ActiveFilterChipsBar chips={companyFilterChips} onClearAll={() => setFilters(EMPTY_COMPANY_FILTERS)} />
 
-            {(loading || filtering) && companies.length === 0 ? (
-                <ListSkeleton count={6} variant="card" />
-            ) : (
+            <SkeletonHandoff
+                loading={(loading || filtering) && companies.length === 0}
+                skeleton={<ListSkeleton count={6} variant="card" />}
+            >
                     <FlashList
                         data={filtered}
                         extraData={groups}
@@ -727,11 +717,12 @@ export default function CompaniesScreen() {
                             </View>
                         }
                     />
-            )}
+            </SkeletonHandoff>
 
             {/* Sort Modal */}
             <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
                 <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <OriginAwareSheet visible={sortVisible} origin="top-right">
                     <View
                         style={[
                             actionSheetStyles.sheetContainer,
@@ -781,6 +772,7 @@ export default function CompaniesScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
 

@@ -116,3 +116,53 @@ jest.mock('@shopify/flash-list', () => {
     AnimatedFlashList: FlatList,
   };
 });
+
+jest.mock('expo-haptics', () => ({
+  impactAsync: jest.fn(async () => {}),
+  notificationAsync: jest.fn(async () => {}),
+  selectionAsync: jest.fn(async () => {}),
+  ImpactFeedbackStyle: { Light: 'light', Medium: 'medium', Heavy: 'heavy' },
+  NotificationFeedbackType: { Success: 'success', Error: 'error', Warning: 'warning' },
+}));
+
+jest.mock('react-native-reanimated', () => {
+  const { View, Text } = require('react-native');
+  const AnimatedView = (props) => require('react').createElement(View, props, props.children);
+  const AnimatedText = (props) => require('react').createElement(Text, props, props.children);
+  return {
+    __esModule: true,
+    default: {
+      View: AnimatedView,
+      Text: AnimatedText,
+      createAnimatedComponent: (Comp) => Comp,
+    },
+    View: AnimatedView,
+    Text: AnimatedText,
+    useSharedValue: (init) => ({ value: init }),
+    useAnimatedStyle: (fn) => {
+      try {
+        return fn();
+      } catch {
+        return {};
+      }
+    },
+    useReducedMotion: () => false,
+    withTiming: (toValue, _config, cb) => {
+      if (typeof cb === 'function') cb(true);
+      return toValue;
+    },
+    withSpring: (toValue, _config, cb) => {
+      if (typeof cb === 'function') cb(true);
+      return toValue;
+    },
+    withSequence: (...vals) => vals[vals.length - 1],
+    withDelay: (_delay, val) => val,
+    cancelAnimation: jest.fn(),
+    Easing: {
+      out: (fn) => fn,
+      inOut: (fn) => fn,
+      cubic: (t) => t,
+      linear: (t) => t,
+    },
+  };
+});

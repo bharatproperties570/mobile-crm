@@ -18,6 +18,13 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import {
+    GlidingTabIndicator,
+    OriginAwareSheet,
+    ProgressSubmitButton,
+    TabLayoutRect,
+} from "@/components/common/MotionPrimitives";
+import { triggerHaptic } from "@/utils/haptics";
 
 export interface FormThemeTokens {
     isDark: boolean;
@@ -512,25 +519,38 @@ export function FormStepBar({
     onStepPress?: (index: number) => void;
 }) {
     const ft = useFormTheme();
+    const [stepLayouts, setStepLayouts] = useState<Record<number, TabLayoutRect>>({});
     return (
         <View
             style={[
                 styles.stepperContainer,
-                { backgroundColor: ft.cardBg, borderBottomColor: ft.cardBorder },
+                { backgroundColor: ft.cardBg, borderBottomColor: ft.cardBorder, position: "relative" },
             ]}
         >
             {steps.map((s, i) => {
                 const active = currentStep === i;
                 const completed = currentStep > i;
+                const hasMeasured = Boolean(stepLayouts[currentStep]);
                 return (
                     <TouchableOpacity
                         key={s}
                         disabled={!onStepPress}
-                        onPress={() => onStepPress?.(i)}
+                        onPress={() => {
+                            triggerHaptic("selection");
+                            onStepPress?.(i);
+                        }}
+                        onLayout={(e) => {
+                            const rect = { x: e.nativeEvent.layout.x, width: e.nativeEvent.layout.width };
+                            setStepLayouts((prev) => {
+                                const cur = prev[i];
+                                if (cur && cur.x === rect.x && cur.width === rect.width) return prev;
+                                return { ...prev, [i]: rect };
+                            });
+                        }}
                         activeOpacity={0.75}
                         style={[
                             styles.stepTabItem,
-                            active && { borderBottomColor: ft.accentBlue },
+                            active && !hasMeasured && { borderBottomColor: ft.accentBlue },
                         ]}
                     >
                         <View
@@ -568,6 +588,7 @@ export function FormStepBar({
                     </TouchableOpacity>
                 );
             })}
+            <GlidingTabIndicator activeLayout={stepLayouts[currentStep]} color={ft.accentBlue} height={2.5} />
         </View>
     );
 }
@@ -576,6 +597,8 @@ export function FormStickyFooter({
     primaryLabel,
     onPrimaryPress,
     primaryLoading,
+    primarySucceeded,
+    primarySuccessLabel,
     primaryDisabled,
     primaryIcon = "checkmark-circle",
     secondaryLabel,
@@ -584,6 +607,8 @@ export function FormStickyFooter({
     primaryLabel: string;
     onPrimaryPress: () => void;
     primaryLoading?: boolean;
+    primarySucceeded?: boolean;
+    primarySuccessLabel?: string;
     primaryDisabled?: boolean;
     primaryIcon?: keyof typeof Ionicons.glyphMap;
     secondaryLabel?: string;
@@ -603,31 +628,27 @@ export function FormStickyFooter({
                         styles.prevBtn,
                         { backgroundColor: ft.subBoxBg, borderColor: ft.cardBorder },
                     ]}
-                    onPress={onSecondaryPress}
+                    onPress={() => {
+                        triggerHaptic("selection");
+                        onSecondaryPress();
+                    }}
                     activeOpacity={0.75}
                 >
                     <Text style={[styles.prevBtnText, { color: ft.secondaryText }]}>{secondaryLabel}</Text>
                 </TouchableOpacity>
             )}
-            <TouchableOpacity
-                style={[
-                    styles.saveBtn,
-                    { backgroundColor: ft.accentBlueSolid },
-                    (primaryDisabled || primaryLoading) && { opacity: 0.6 },
-                ]}
+            <ProgressSubmitButton
+                label={primaryLabel}
+                successLabel={primarySuccessLabel || "Saved"}
                 onPress={onPrimaryPress}
-                disabled={primaryDisabled || primaryLoading}
-                activeOpacity={0.82}
-            >
-                {primaryLoading ? (
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                ) : (
-                    <>
-                        <Text style={styles.saveBtnText}>{primaryLabel}</Text>
-                        <Ionicons name={primaryIcon} size={18} color="#FFFFFF" style={{ marginLeft: 8 }} />
-                    </>
-                )}
-            </TouchableOpacity>
+                loading={Boolean(primaryLoading)}
+                succeeded={Boolean(primarySucceeded)}
+                disabled={Boolean(primaryDisabled)}
+                icon={primaryIcon}
+                backgroundColor={ft.accentBlueSolid}
+                style={styles.saveBtn}
+                textStyle={styles.saveBtnText}
+            />
         </View>
     );
 }
@@ -671,6 +692,7 @@ export function FormSelectorModal({
     return (
         <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
             <Pressable style={actionSheetStyles.modalOverlay} onPress={onClose}>
+                <OriginAwareSheet visible={visible} origin="bottom">
                 <Pressable
                     onPress={(e) => e.stopPropagation()}
                     style={[
@@ -758,6 +780,7 @@ export function FormSelectorModal({
                         }}
                     />
                 </Pressable>
+                </OriginAwareSheet>
             </Pressable>
         </Modal>
     );

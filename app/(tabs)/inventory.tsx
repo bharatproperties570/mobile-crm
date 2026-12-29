@@ -16,7 +16,8 @@ import { useUsers } from "@/context/UserContext";
 import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
 import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
-import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeroSearchBar from "@/components/common/HeroSearchBar";
+import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useTheme } from "@/context/ThemeContext";
 import { seedDetailEntity } from "@/utils/detailCache";
@@ -868,34 +869,22 @@ export default function InventoryScreen() {
                     </View>
 
                     {/* Navy Glass Search Bar */}
-                    <View style={styles.commandBar}>
-                        <Ionicons name="search" size={17} color="#94A3B8" />
-                        <TextInput
-                            style={styles.commandInput}
-                            placeholder="Search project or unit..."
-                            placeholderTextColor="#94A3B8"
-                            value={search}
-                            onChangeText={setSearch}
-                        />
-                        {(searching || filtering || revalidating || (loading && inventory.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 4 }} />
-                        )}
-                        {search.length > 0 && (
-                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
-                            </TouchableOpacity>
-                        )}
-                        <HeroSearchActionControls
-                            onPressSort={() => setSortVisible(true)}
-                            onPressFilter={() => setShowFilterModal(true)}
-                            sortActive={sortConfig.label !== DEFAULT_INVENTORY_SORT.label}
-                            filterCount={filtersCount}
-                            accentColor={accents.primary}
-                            badgeTextColor={accents.heroBg}
-                            sortAccessibilityLabel="Sort inventory"
-                            filterAccessibilityLabel="Filter inventory"
-                        />
-                    </View>
+                    <HeroSearchBar
+                        containerStyle={styles.commandBar}
+                        inputStyle={styles.commandInput}
+                        placeholder="Search project or unit..."
+                        value={search}
+                        onChangeText={setSearch}
+                        searching={Boolean(searching || filtering || revalidating || (loading && inventory.length > 0))}
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setShowFilterModal(true)}
+                        sortActive={sortConfig.label !== DEFAULT_INVENTORY_SORT.label}
+                        filterCount={filtersCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort inventory"
+                        filterAccessibilityLabel="Filter inventory"
+                    />
 
                     {/* Active / Inactive Arrow Flow Metrics inside Navy Hero */}
                     <View style={styles.metricsFlowContainer}>
@@ -982,9 +971,11 @@ export default function InventoryScreen() {
                 </View>
             )}
 
-            {(loading || filtering) && inventory.length === 0 ? (
-                <ListSkeleton count={6} variant={viewMode === 'grid' ? 'grid' : 'card'} />
-            ) : viewMode === 'map' ? (
+            <SkeletonHandoff
+                loading={(loading || filtering) && inventory.length === 0}
+                skeleton={<ListSkeleton count={6} variant={viewMode === 'grid' ? 'grid' : 'card'} />}
+            >
+            {viewMode === 'map' ? (
                 <InventoryMapView
                     items={filtered}
                     projects={projects}
@@ -1022,10 +1013,12 @@ export default function InventoryScreen() {
                     }
                 />
             )}
+            </SkeletonHandoff>
 
             {/* Sort Modal */}
             <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
                 <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <OriginAwareSheet visible={sortVisible} origin="top-right">
                     <View
                         style={[
                             actionSheetStyles.sheetContainer,
@@ -1071,6 +1064,7 @@ export default function InventoryScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
 

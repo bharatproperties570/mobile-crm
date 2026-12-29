@@ -29,7 +29,8 @@ import { ActionGridTile, ActionSheetHeader, actionSheetStyles } from "@/componen
 import { shareContent } from "@/utils/share";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
-import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeroSearchBar from "@/components/common/HeroSearchBar";
+import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
@@ -481,34 +482,22 @@ export default function ProjectsScreen() {
                         </View>
                     </View>
 
-                    <View style={styles.heroSearchBox}>
-                        <Ionicons name="search" size={17} color="#94A3B8" />
-                        <TextInput
-                            style={styles.heroSearchInput}
-                            placeholder="Search Infrastructure or City..."
-                            placeholderTextColor="#94A3B8"
-                            value={search}
-                            onChangeText={setSearch}
-                        />
-                        {(searching || filtering || revalidating || (loading && projects.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
-                        )}
-                        {search.length > 0 && (
-                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
-                            </TouchableOpacity>
-                        )}
-                        <HeroSearchActionControls
-                            onPressSort={() => setSortVisible(true)}
-                            onPressFilter={() => setShowFilterModal(true)}
-                            sortActive={sortConfig.label !== 'Newest First'}
-                            filterCount={activeFilterCount}
-                            accentColor={accents.primary}
-                            badgeTextColor={accents.heroBg}
-                            sortAccessibilityLabel="Sort projects"
-                            filterAccessibilityLabel="Filter projects"
-                        />
-                    </View>
+                    <HeroSearchBar
+                        containerStyle={styles.heroSearchBox}
+                        inputStyle={styles.heroSearchInput}
+                        placeholder="Search Infrastructure or City..."
+                        value={search}
+                        onChangeText={setSearch}
+                        searching={Boolean(searching || filtering || revalidating || (loading && projects.length > 0))}
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setShowFilterModal(true)}
+                        sortActive={sortConfig.label !== 'Newest First'}
+                        filterCount={activeFilterCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort projects"
+                        filterAccessibilityLabel="Filter projects"
+                    />
                 </SafeAreaView>
 
                 {/* Clean Underline Segment Tabs matching DetailHeroHeader */}
@@ -562,9 +551,10 @@ export default function ProjectsScreen() {
 
             <ActiveFilterChipsBar chips={projectFilterChips} onClearAll={() => setFilters(EMPTY_PROJECT_FILTERS)} />
 
-            {(loading || filtering) && projects.length === 0 ? (
-                <ListSkeleton count={5} variant="card" />
-            ) : (
+            <SkeletonHandoff
+                loading={(loading || filtering) && projects.length === 0}
+                skeleton={<ListSkeleton count={5} variant="card" />}
+            >
                 <SectionList
                     sections={sections}
                     keyExtractor={(item) => item._id}
@@ -600,11 +590,12 @@ export default function ProjectsScreen() {
                         </View>
                     }
                 />
-            )}
+            </SkeletonHandoff>
 
             {/* Sort Modal */}
             <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
                 <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <OriginAwareSheet visible={sortVisible} origin="top-right">
                     <View
                         style={[
                             actionSheetStyles.sheetContainer,
@@ -657,6 +648,7 @@ export default function ProjectsScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
 

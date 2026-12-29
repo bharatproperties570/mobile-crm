@@ -29,6 +29,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { getRentalSettings, saveRentalSettings } from "@/services/rentalField.service";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { useFormTheme } from "@/components/form/FormPrimitives";
+import { TactileSwitch } from "@/components/common/MotionPrimitives";
 
 const SettingsItem = memo(({ icon, label, sublabel, onPress, rightElement, color = "#64748B" }: any) => {
     const { theme } = useTheme();
@@ -387,7 +388,7 @@ export default function SettingsScreen() {
                         }
                         color={theme.primary || '#2563EB'}
                         rightElement={
-                            <Switch
+                            <TactileSwitch
                                 value={notifications}
                                 disabled={updatingPush}
                                 onValueChange={handleToggleNotifications}
@@ -452,7 +453,7 @@ export default function SettingsScreen() {
                         }
                         color="#0EA5E9"
                         rightElement={
-                            <Switch
+                            <TactileSwitch
                                 value={overlayStatus.enabled}
                                 onValueChange={handleToggleCallerOverlay}
                                 trackColor={{ true: '#0EA5E9', false: theme.borderStrong }}
@@ -477,7 +478,7 @@ export default function SettingsScreen() {
                         }
                         color="#EC4899"
                         onPress={() => handleToggleBiometrics(!biometrics)}
-                        rightElement={<Switch value={biometrics} onValueChange={handleToggleBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
+                        rightElement={<TactileSwitch value={biometrics} onValueChange={handleToggleBiometrics} trackColor={{ true: '#EC4899', false: theme.borderStrong }} />}
                     />
                     <SettingsItem
                         icon="shield-checkmark-outline"

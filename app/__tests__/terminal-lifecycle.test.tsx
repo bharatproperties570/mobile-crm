@@ -1,5 +1,5 @@
 import React from "react";
-import { render, fireEvent } from "@testing-library/react-native";
+import { act, render, fireEvent } from "@testing-library/react-native";
 import {
     isEntityLost,
     isManagerOrAdminUser,
@@ -59,32 +59,54 @@ describe("Mobile TerminalLifecycleControls", () => {
         expect(getByText("Client picked competitor unit")).toBeTruthy();
     });
 
-    it("submits TerminalClosureModal with selected reason, competitor, price, and cascadeDeals", () => {
-        const onSubmit = jest.fn();
-        const { getByText, getByPlaceholderText } = render(
-            <TerminalClosureModal
-                visible={true}
-                entityType="Lead"
-                entityLabel="Rahul Sharma"
-                submitting={false}
-                onClose={jest.fn()}
-                onSubmit={onSubmit}
-            />
-        );
+    it("submits TerminalClosureModal with selected reason, competitor, price, and cascadeDeals only after full hold", () => {
+        jest.useFakeTimers();
+        try {
+            const onSubmit = jest.fn();
+            const { getByText, getByPlaceholderText, getByTestId } = render(
+                <TerminalClosureModal
+                    visible={true}
+                    entityType="Lead"
+                    entityLabel="Rahul Sharma"
+                    submitting={false}
+                    onClose={jest.fn()}
+                    onSubmit={onSubmit}
+                />
+            );
 
-        fireEvent.press(getByText("Bought Elsewhere"));
-        fireEvent.changeText(getByPlaceholderText("e.g., Bought via another broker / project"), "ABC Realty");
-        fireEvent.changeText(getByPlaceholderText("e.g., 12500000"), "9500000");
-        fireEvent.press(getByText("Confirm Lost"));
+            fireEvent.press(getByText("Bought Elsewhere"));
+            fireEvent.changeText(getByPlaceholderText("e.g., Bought via another broker / project"), "ABC Realty");
+            fireEvent.changeText(getByPlaceholderText("e.g., 12500000"), "9500000");
 
-        expect(onSubmit).toHaveBeenCalledWith(
-            expect.objectContaining({
-                lossReasons: ["Bought Elsewhere"],
-                competitorName: "ABC Realty",
-                lostPrice: 9500000,
-                cascadeDeals: false,
-            })
-        );
+            const holdBtn = getByTestId("hold-confirm-lost-btn");
+            // Accidental short tap must cancel without firing onSubmit
+            fireEvent(holdBtn, "pressIn");
+            act(() => {
+                jest.advanceTimersByTime(250);
+            });
+            fireEvent(holdBtn, "pressOut");
+            act(() => {
+                jest.advanceTimersByTime(800);
+            });
+            expect(onSubmit).not.toHaveBeenCalled();
+
+            // Full hold confirms terminal closure
+            fireEvent(holdBtn, "pressIn");
+            act(() => {
+                jest.advanceTimersByTime(900);
+            });
+
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    lossReasons: ["Bought Elsewhere"],
+                    competitorName: "ABC Realty",
+                    lostPrice: 9500000,
+                    cascadeDeals: false,
+                })
+            );
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it("submits RevivalPromptModal with custom revival reason", () => {

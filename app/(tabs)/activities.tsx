@@ -20,7 +20,9 @@ import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPr
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
 import ListSkeleton from "@/components/common/ListSkeleton";
-import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeroSearchBar from "@/components/common/HeroSearchBar";
+import { GlidingTabIndicator, OriginAwareSheet, SkeletonHandoff, TabLayoutRect } from "@/components/common/MotionPrimitives";
+import { triggerHaptic } from "@/utils/haptics";
 import ActivityFilterModal from "@/components/filter/ActivityFilterModal";
 import { ActiveFilterChipsBar } from "@/components/filter/EnterpriseFilterPrimitives";
 import {
@@ -441,6 +443,7 @@ export default function ActivitiesScreen() {
     const { trackCall } = useCallTracking();
     const [typeFilter, setTypeFilter] = useState("All");
     const [statusFilter, setStatusFilter] = useState("Pending");
+    const [statusTabLayouts, setStatusTabLayouts] = useState<Record<string, TabLayoutRect>>({});
     const [fieldTodayOnly, setFieldTodayOnly] = useState(() => String(paramField || '').toLowerCase() === 'today');
     useEffect(() => {
         if (String(paramField || '').toLowerCase() === 'today') {
@@ -851,34 +854,24 @@ export default function ActivitiesScreen() {
                     </View>
 
                     {/* Frosted Search Bar */}
-                    <View style={styles.heroSearchBar}>
-                        <Ionicons name="search" size={15} color="#94A3B8" />
-                        <TextInput
-                            style={styles.searchInput}
-                            placeholder="Search Client or Subject..."
-                            placeholderTextColor="#94A3B8"
-                            value={search}
-                            onChangeText={setSearch}
-                        />
-                        {(searching || filtering || revalidating || (loading && activities.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 6 }} />
-                        )}
-                        {search.length > 0 && (
-                            <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel="Clear search">
-                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
-                            </TouchableOpacity>
-                        )}
-                        <HeroSearchActionControls
-                            onPressSort={() => setSortVisible(true)}
-                            onPressFilter={() => setFilterModalVisible(true)}
-                            sortActive={sortConfig.label !== DEFAULT_ACTIVITY_SORT.label}
-                            filterCount={filtersCount}
-                            accentColor={accents.primary}
-                            badgeTextColor={accents.heroBg}
-                            sortAccessibilityLabel="Sort activities"
-                            filterAccessibilityLabel="Filter activities"
-                        />
-                    </View>
+                    <HeroSearchBar
+                        containerStyle={styles.heroSearchBar}
+                        inputStyle={styles.searchInput}
+                        iconSize={15}
+                        placeholder="Search Client or Subject..."
+                        value={search}
+                        onChangeText={setSearch}
+                        onClear={() => setSearch('')}
+                        searching={Boolean(searching || filtering || revalidating || (loading && activities.length > 0))}
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setFilterModalVisible(true)}
+                        sortActive={sortConfig.label !== DEFAULT_ACTIVITY_SORT.label}
+                        filterCount={filtersCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort activities"
+                        filterAccessibilityLabel="Filter activities"
+                    />
                 </SafeAreaView>
             </View>
 
@@ -899,7 +892,10 @@ export default function ActivitiesScreen() {
                                         ? { backgroundColor: chipColor, borderColor: chipColor }
                                         : { backgroundColor: subBoxBg, borderColor: cardBorder },
                                 ]}
-                                onPress={() => setTypeFilter(t)}
+                                onPress={() => {
+                                    triggerHaptic("selection");
+                                    setTypeFilter(t);
+                                }}
                             >
                                 <Ionicons
                                     name={(meta ? meta.icon : 'apps-outline') as any}
@@ -915,16 +911,29 @@ export default function ActivitiesScreen() {
                 <View style={styles.statusDock}>
                     {STATUS_TABS.map((s) => {
                         const active = statusFilter === s;
+                        const hasMeasured = Boolean(statusTabLayouts[statusFilter]);
                         return (
                             <TouchableOpacity
                                 key={s}
-                                style={[styles.dockItem, active && { borderBottomColor: accentBlue }]}
-                                onPress={() => setStatusFilter(s)}
+                                style={[styles.dockItem, active && !hasMeasured && { borderBottomColor: accentBlue }]}
+                                onPress={() => {
+                                    triggerHaptic("selection");
+                                    setStatusFilter(s);
+                                }}
+                                onLayout={(e) => {
+                                    const rect = { x: e.nativeEvent.layout.x, width: e.nativeEvent.layout.width };
+                                    setStatusTabLayouts((prev) => {
+                                        const cur = prev[s];
+                                        if (cur && cur.x === rect.x && cur.width === rect.width) return prev;
+                                        return { ...prev, [s]: rect };
+                                    });
+                                }}
                             >
                                 <Text style={[styles.dockText, { color: active ? accentBlue : mutedText }]}>{s}</Text>
                             </TouchableOpacity>
                         );
                     })}
+                    <GlidingTabIndicator activeLayout={statusTabLayouts[statusFilter]} color={accentBlue} height={2.5} />
                 </View>
             </View>
 
@@ -992,9 +1001,10 @@ export default function ActivitiesScreen() {
                 </ScrollView>
             )}
 
-            {(loading || filtering) && activities.length === 0 ? (
-                <ListSkeleton count={6} variant="compact" />
-            ) : (
+            <SkeletonHandoff
+                loading={(loading || filtering) && activities.length === 0}
+                skeleton={<ListSkeleton count={6} variant="compact" />}
+            >
                     <FlashList
                     data={filteredActivities}
                     extraData={playingId}
@@ -1037,11 +1047,12 @@ export default function ActivitiesScreen() {
                         </View>
                     }
                 />
-            )}
+            </SkeletonHandoff>
 
             {/* Sort Modal */}
             <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
                 <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <OriginAwareSheet visible={sortVisible} origin="top-right">
                     <View
                         style={[
                             actionSheetStyles.sheetContainer,
@@ -1086,6 +1097,7 @@ export default function ActivitiesScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
 
@@ -1203,7 +1215,7 @@ const styles = StyleSheet.create({
     },
     chipText: { fontSize: 12, fontWeight: "700" },
 
-    statusDock: { flexDirection: 'row', paddingHorizontal: 16, gap: 20 },
+    statusDock: { flexDirection: 'row', paddingHorizontal: 16, gap: 20, position: 'relative' },
     dockItem: { paddingVertical: 9, borderBottomWidth: 2.5, borderBottomColor: 'transparent' },
     dockText: { fontSize: 13, fontWeight: "800" },
 

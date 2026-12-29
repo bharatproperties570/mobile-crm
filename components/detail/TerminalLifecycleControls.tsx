@@ -8,10 +8,10 @@ import {
     TextInput,
     ScrollView,
     ActivityIndicator,
-    Switch,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
+import { HoldToConfirmButton, TactileSwitch } from "@/components/common/MotionPrimitives";
 
 export interface ClosingDetailsSnapshot {
     isClosed?: boolean;
@@ -362,7 +362,7 @@ export function TerminalClosureModal({
                                         Marks active deals Closed Lost & unlocks units
                                     </Text>
                                 </View>
-                                <Switch
+                                <TactileSwitch
                                     value={cascadeDeals}
                                     onValueChange={setCascadeDeals}
                                     trackColor={{ false: "#CBD5E1", true: "#EF4444" }}
@@ -380,20 +380,18 @@ export function TerminalClosureModal({
                         >
                             <Text style={{ fontWeight: "700", color: theme.text }}>Cancel</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity
-                            onPress={handleConfirm}
-                            disabled={!canSubmit || submitting}
-                            style={[
-                                styles.confirmLostBtn,
-                                { opacity: !canSubmit || submitting ? 0.55 : 1 },
-                            ]}
-                        >
-                            {submitting ? (
-                                <ActivityIndicator size="small" color="#FFFFFF" />
-                            ) : (
-                                <Text style={{ fontWeight: "800", color: "#FFFFFF" }}>Confirm Lost</Text>
-                            )}
-                        </TouchableOpacity>
+                        <HoldToConfirmButton
+                            label="Hold to Confirm Lost"
+                            holdingLabel="Confirming Lost..."
+                            onConfirm={handleConfirm}
+                            holdDurationMs={850}
+                            disabled={!canSubmit}
+                            loading={submitting}
+                            color="#EF4444"
+                            fillColor="#B91C1C"
+                            testID="hold-confirm-lost-btn"
+                            style={styles.confirmLostBtn}
+                        />
                     </View>
                 </View>
             </View>

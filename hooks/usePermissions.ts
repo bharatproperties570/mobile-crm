@@ -11,7 +11,7 @@ import {
 } from '../utils/permissions';
 
 export function usePermissions() {
-  const user = useAuthOptional()?.user ?? null;
+  const user = (typeof useAuthOptional === 'function' ? useAuthOptional()?.user : null) ?? null;
 
   const isAdmin = useMemo(() => isAdminUser(user), [user]);
 

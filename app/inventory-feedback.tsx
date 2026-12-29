@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, TouchableOpacity,
-    TextInput, ActivityIndicator, Alert, Switch, Platform, KeyboardAvoidingView, Linking
+    TextInput, ActivityIndicator, Alert, Platform, KeyboardAvoidingView, Linking
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { ProgressSubmitButton, SquashPressable, TactileSwitch } from '@/components/common/MotionPrimitives';
 import { useTheme } from "@/context/ThemeContext";
 import { useAuth } from "@/context/AuthContext";
 import { useLookup } from "@/context/LookupContext";
@@ -82,6 +83,7 @@ export default function InventoryFeedbackScreen() {
 
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    const [saveSuccess, setSaveSuccess] = useState(false);
     const [inventory, setInventory] = useState<any>(null);
     const [masterFields, setMasterFields] = useState<any>(null);
     const [crmWaTemplates, setCrmWaTemplates] = useState<any[]>([]);
@@ -699,6 +701,7 @@ export default function InventoryFeedbackScreen() {
                     emitSyncEvent(SyncEvents.LEAD_UPDATED, { id: lid, entityId: lid });
                 }
 
+                setSaveSuccess(true);
                 Alert.alert("Success", "Feedback and automated activities recorded", [
                     { text: "OK", onPress: () => router.canGoBack() ? router.back() : router.replace("/(tabs)/inventory") }
                 ]);
@@ -765,18 +768,30 @@ export default function InventoryFeedbackScreen() {
                             <Ionicons name="call" size={16} color="#10B981" />
                             <Text style={styles.heroQuickText}>Call Owner</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, whatsapp: !p.whatsapp}))} style={[styles.heroQuickBtn, activeTriggers.whatsapp && { backgroundColor: '#25D366', borderColor: '#25D366' }]}>
+                        <SquashPressable
+                            onPress={() => setActiveTriggers(p => ({...p, whatsapp: !p.whatsapp}))}
+                            containerStyle={styles.heroQuickItemWrap}
+                            style={[styles.heroQuickBtn, activeTriggers.whatsapp && { backgroundColor: '#25D366', borderColor: '#25D366' }]}
+                        >
                             <Ionicons name="logo-whatsapp" size={16} color={activeTriggers.whatsapp ? "#fff" : "#34D399"} />
                             <Text style={[styles.heroQuickText, activeTriggers.whatsapp && { color: "#fff" }]}>WhatsApp</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, sms: !p.sms}))} style={[styles.heroQuickBtn, activeTriggers.sms && { backgroundColor: '#3B82F6', borderColor: '#3B82F6' }]}>
+                        </SquashPressable>
+                        <SquashPressable
+                            onPress={() => setActiveTriggers(p => ({...p, sms: !p.sms}))}
+                            containerStyle={styles.heroQuickItemWrap}
+                            style={[styles.heroQuickBtn, activeTriggers.sms && { backgroundColor: '#3B82F6', borderColor: '#3B82F6' }]}
+                        >
                             <Ionicons name="chatbubble" size={16} color={activeTriggers.sms ? "#fff" : "#60A5FA"} />
                             <Text style={[styles.heroQuickText, activeTriggers.sms && { color: "#fff" }]}>SMS</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setActiveTriggers(p => ({...p, email: !p.email}))} style={[styles.heroQuickBtn, activeTriggers.email && { backgroundColor: '#F97316', borderColor: '#F97316' }]}>
+                        </SquashPressable>
+                        <SquashPressable
+                            onPress={() => setActiveTriggers(p => ({...p, email: !p.email}))}
+                            containerStyle={styles.heroQuickItemWrap}
+                            style={[styles.heroQuickBtn, activeTriggers.email && { backgroundColor: '#F97316', borderColor: '#F97316' }]}
+                        >
                             <Ionicons name="mail" size={16} color={activeTriggers.email ? "#fff" : "#FDBA74"} />
                             <Text style={[styles.heroQuickText, activeTriggers.email && { color: "#fff" }]}>Email</Text>
-                        </TouchableOpacity>
+                        </SquashPressable>
                     </View>
                 }
             />
@@ -920,7 +935,7 @@ export default function InventoryFeedbackScreen() {
                         >
                             <Text style={[styles.switchLabel, { color: theme.text }]}>Schedule Follow-up?</Text>
                         </TouchableOpacity>
-                        <Switch
+                        <TactileSwitch
                             testID="schedule-followup-switch"
                             accessibilityLabel="Schedule Follow-up"
                             value={scheduleFollowUp}
@@ -962,9 +977,17 @@ export default function InventoryFeedbackScreen() {
             </KeyboardAvoidingView>
 
             <View style={[styles.footer, { backgroundColor: theme.background, borderTopColor: theme.border, paddingBottom: Math.max(insets.bottom, 16) }]}>
-                <TouchableOpacity style={[styles.saveBtn, { backgroundColor: "#0B1E3D" }]} onPress={handleSave} disabled={saving}>
-                    {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveBtnText}>Save Update</Text>}
-                </TouchableOpacity>
+                <ProgressSubmitButton
+                    label="Save Update"
+                    loadingLabel="Saving Feedback..."
+                    successLabel="Saved"
+                    onPress={handleSave}
+                    loading={saving}
+                    succeeded={saveSuccess}
+                    backgroundColor="#0B1E3D"
+                    style={styles.saveBtn}
+                    textStyle={styles.saveBtnText}
+                />
             </View>
         </View>
     );
@@ -978,6 +1001,7 @@ const styles = StyleSheet.create({
     backBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
     quickBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center' },
     heroQuickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+    heroQuickItemWrap: { flexBasis: '47%', flexGrow: 1 },
     heroQuickBtn: { flexBasis: '47%', flexGrow: 1, minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
     heroQuickText: { fontSize: 12, fontWeight: '700', color: '#E2E8F0' },
     scroll: { padding: 16, paddingBottom: 40 },

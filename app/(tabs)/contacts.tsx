@@ -34,7 +34,8 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { safeApiCall, extractList } from "@/services/api.helpers";
 import { useCallTracking } from "@/context/CallTrackingContext";
-import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeroSearchBar from "@/components/common/HeroSearchBar";
+import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
 import { getOrCreateCallActivity } from "@/services/activities.service";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
@@ -600,34 +601,22 @@ export default function ContactsScreen() {
                     </View>
 
                     {/* Navy Glass Search Bar */}
-                    <View style={styles.heroSearchBox}>
-                        <Ionicons name="search" size={17} color="#94A3B8" />
-                        <TextInput
-                            style={styles.heroSearchInput}
-                            placeholder="Search name, phone, company..."
-                            placeholderTextColor="#94A3B8"
-                            value={search}
-                            onChangeText={setSearch}
-                        />
-                        {(searching || filtering || revalidating || (loading && contacts.length > 0)) && (
-                            <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />
-                        )}
-                        {search.length > 0 && (
-                            <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                <Ionicons name="close-circle" size={17} color="#94A3B8" />
-                            </TouchableOpacity>
-                        )}
-                        <HeroSearchActionControls
-                            onPressSort={() => setSortVisible(true)}
-                            onPressFilter={() => setShowFilterModal(true)}
-                            sortActive={sortConfig.label !== 'Newest First'}
-                            filterCount={activeFilterCount}
-                            accentColor={accents.primary}
-                            badgeTextColor={accents.heroBg}
-                            sortAccessibilityLabel="Sort contacts"
-                            filterAccessibilityLabel="Filter contacts"
-                        />
-                    </View>
+                    <HeroSearchBar
+                        containerStyle={styles.heroSearchBox}
+                        inputStyle={styles.heroSearchInput}
+                        placeholder="Search name, phone, company..."
+                        value={search}
+                        onChangeText={setSearch}
+                        searching={Boolean(searching || filtering || revalidating || (loading && contacts.length > 0))}
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setShowFilterModal(true)}
+                        sortActive={sortConfig.label !== 'Newest First'}
+                        filterCount={activeFilterCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort contacts"
+                        filterAccessibilityLabel="Filter contacts"
+                    />
                 </SafeAreaView>
 
                 {/* Clean Underline Segment Tabs Bar matching DetailHeroHeader */}
@@ -681,9 +670,11 @@ export default function ContactsScreen() {
             {/* Body List */}
             <View style={{ flex: 1 }}>
                 <ActiveFilterChipsBar chips={contactFilterChips} onClearAll={() => setFilters(EMPTY_CONTACT_FILTERS)} />
-                {(loading || filtering) && contacts.length === 0 ? (
-                    <ListSkeleton count={6} variant="contact" />
-                ) : isAlphaSort ? (
+                <SkeletonHandoff
+                    loading={(loading || filtering) && contacts.length === 0}
+                    skeleton={<ListSkeleton count={6} variant="contact" />}
+                >
+                {isAlphaSort ? (
                     <SectionList
                         ref={sectionListRef}
                         sections={sections}
@@ -818,6 +809,7 @@ export default function ContactsScreen() {
                         }
                     />
                 )}
+                </SkeletonHandoff>
                 {isAlphaSort ? renderAlphabetIndex() : null}
             </View>
 
@@ -1141,6 +1133,7 @@ export default function ContactsScreen() {
             {/* Sort Modal */}
             <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
                 <Pressable style={[styles.modalOverlay, { backgroundColor: "rgba(11, 30, 61, 0.55)" }]} onPress={() => setSortVisible(false)}>
+                    <OriginAwareSheet visible={sortVisible} origin="top-right">
                     <View
                         style={[
                             styles.sheetContainer,
@@ -1220,6 +1213,7 @@ export default function ContactsScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
         </View>

@@ -21,7 +21,9 @@ import { useProjects } from "@/context/ProjectContext";
 import { useCallTracking } from "@/context/CallTrackingContext";
 import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import ListSkeleton from "@/components/common/ListSkeleton";
-import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
+import HeroSearchBar from "@/components/common/HeroSearchBar";
+import { OriginAwareSheet, SkeletonHandoff } from "@/components/common/MotionPrimitives";
+import { triggerHaptic } from "@/utils/haptics";
 import { extractList, extractTotal, safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
 import { seedDetailEntity } from "@/utils/detailCache";
 import api from "@/services/api";
@@ -1071,7 +1073,7 @@ export default function LeadsScreen() {
                             accessibilityRole="button"
                             accessibilityState={{ selected: isActive }}
                             onPress={() => {
-                                Vibration.vibrate(10);
+                                triggerHaptic("selection");
                                 setActiveTab((prev) => (prev === tab.id ? "all" : tab.id));
                             }}
                             style={[
@@ -1180,34 +1182,22 @@ export default function LeadsScreen() {
                     </View>
                 </View>
 
-                <View style={styles.searchBar}>
-                    <Ionicons name="search" size={17} color="#94A3B8" />
-                    <TextInput
-                        style={styles.searchInput}
-                        placeholder="Search leads..."
-                        placeholderTextColor="#94A3B8"
-                        value={search}
-                        onChangeText={setSearch}
-                    />
-                    {(searching || filtering || revalidating || (loading && leads.length > 0)) && (
-                        <ActivityIndicator size="small" color={accents.primaryTint} style={{ marginRight: 4 }} />
-                    )}
-                    {search.length > 0 && (
-                        <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                            <Ionicons name="close-circle" size={17} color="#94A3B8" />
-                        </TouchableOpacity>
-                    )}
-                    <HeroSearchActionControls
-                        onPressSort={() => setSortVisible(true)}
-                        onPressFilter={() => setFilterVisible(true)}
-                        sortActive={sortConfig.label !== 'Newest First'}
-                        filterCount={activeFilterCount}
-                        accentColor={accents.primary}
-                        badgeTextColor={accents.heroBg}
-                        sortAccessibilityLabel="Sort leads"
-                        filterAccessibilityLabel="Filter leads"
-                    />
-                </View>
+                <HeroSearchBar
+                    containerStyle={styles.searchBar}
+                    inputStyle={styles.searchInput}
+                    placeholder="Search leads..."
+                    value={search}
+                    onChangeText={setSearch}
+                    searching={Boolean(searching || filtering || revalidating || (loading && leads.length > 0))}
+                    onPressSort={() => setSortVisible(true)}
+                    onPressFilter={() => setFilterVisible(true)}
+                    sortActive={sortConfig.label !== 'Newest First'}
+                    filterCount={activeFilterCount}
+                    accentColor={accents.primary}
+                    badgeTextColor={accents.heroBg}
+                    sortAccessibilityLabel="Sort leads"
+                    filterAccessibilityLabel="Filter leads"
+                />
 
                 {renderTabs()}
             </SafeAreaView>
@@ -1255,9 +1245,10 @@ export default function LeadsScreen() {
             <StatusBar barStyle="light-content" backgroundColor={accents.heroBg} />
             {renderHeader()}
             <ActiveFilterChipsBar chips={leadFilterChips} onClearAll={() => setAdvFilters(EMPTY_LEAD_FILTERS)} />
-            {(loading || filtering) && leads.length === 0 ? (
-                <ListSkeleton count={6} variant="card" />
-            ) : (
+            <SkeletonHandoff
+                loading={(loading || filtering) && leads.length === 0}
+                skeleton={<ListSkeleton count={6} variant="card" />}
+            >
             <FlashList
                 data={leads}
                 extraData={liveScores}
@@ -1285,7 +1276,7 @@ export default function LeadsScreen() {
                     )
                 }
             />
-            )}
+            </SkeletonHandoff>
             <ActionSheet visible={sheetVisible} onClose={() => setSheetVisible(false)} lead={selectedLead} onUpdate={() => reloadLeads(1)} users={users} onMatch={handleRunMatch} />
             <LeadFilterModal
                 visible={filterVisible}
@@ -1328,6 +1319,7 @@ export default function LeadsScreen() {
             </Modal>
             <Modal visible={sortVisible} transparent animationType="fade" onRequestClose={() => setSortVisible(false)}>
                 <Pressable style={actionSheetStyles.modalOverlay} onPress={() => setSortVisible(false)}>
+                    <OriginAwareSheet visible={sortVisible} origin="top-right">
                     <View
                         style={[
                             actionSheetStyles.sheetContainer,
@@ -1376,6 +1368,7 @@ export default function LeadsScreen() {
                             })}
                         </View>
                     </View>
+                    </OriginAwareSheet>
                 </Pressable>
             </Modal>
 

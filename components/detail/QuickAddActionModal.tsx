@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, Modal, Pressable } from "reac
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { ActionSheetHeader, ActionGridTile, actionSheetStyles } from "@/components/ActionSheetPrimitives";
+import { OriginAwareSheet } from "@/components/common/MotionPrimitives";
 
 export interface QuickActionOption {
     key: string;
@@ -37,6 +38,7 @@ export default function QuickAddActionModal({
             onRequestClose={onClose}
         >
             <Pressable style={actionSheetStyles.modalOverlay} onPress={onClose}>
+                <OriginAwareSheet visible={visible} origin="bottom-right">
                 <Pressable
                     onPress={(e) => e.stopPropagation()}
                     style={[
@@ -74,6 +76,7 @@ export default function QuickAddActionModal({
                         </View>
                     </View>
                 </Pressable>
+                </OriginAwareSheet>
             </Pressable>
         </Modal>
     );

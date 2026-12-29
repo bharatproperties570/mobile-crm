@@ -1,6 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { TactilePressable } from '@/components/common/MotionPrimitives';
 
 export interface HeroSearchActionControlsProps {
     onPressSort: () => void;
@@ -31,7 +32,7 @@ export default function HeroSearchActionControls({
         <View style={styles.wrap}>
             <View style={styles.divider} />
             <View style={styles.btnGroup}>
-                <TouchableOpacity
+                <TactilePressable
                     onPress={onPressSort}
                     style={[
                         styles.actionBtn,
@@ -40,6 +41,7 @@ export default function HeroSearchActionControls({
                     hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                     accessibilityRole="button"
                     accessibilityLabel={sortAccessibilityLabel}
+                    scaleTo={0.92}
                 >
                     <Ionicons
                         name="swap-vertical"
@@ -47,9 +49,9 @@ export default function HeroSearchActionControls({
                         color={sortActive ? '#FFFFFF' : '#CBD5E1'}
                     />
                     {sortActive && <View style={styles.sortDot} />}
-                </TouchableOpacity>
+                </TactilePressable>
 
-                <TouchableOpacity
+                <TactilePressable
                     onPress={onPressFilter}
                     style={[
                         styles.actionBtn,
@@ -58,6 +60,7 @@ export default function HeroSearchActionControls({
                     hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
                     accessibilityRole="button"
                     accessibilityLabel={filterAccessibilityLabel}
+                    scaleTo={0.92}
                 >
                     <Ionicons
                         name="funnel-outline"
@@ -71,7 +74,7 @@ export default function HeroSearchActionControls({
                             </Text>
                         </View>
                     )}
-                </TouchableOpacity>
+                </TactilePressable>
             </View>
         </View>
     );

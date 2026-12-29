@@ -10,6 +10,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import { resolveThemeAccents } from '@/utils/themeAccents';
 import { APP_MAX_WIDTH } from '@/utils/responsive';
+import { TactilePressable } from '@/components/common/MotionPrimitives';
 
 export function useSheetTheme() {
     const { theme, isDarkMode } = useTheme();
@@ -99,7 +100,7 @@ export function ActionSheetHeader({
                     </Text>
                 )}
             </View>
-            <TouchableOpacity
+            <TactilePressable
                 onPress={onClose}
                 style={[
                     actionSheetStyles.closeBtn,
@@ -107,9 +108,10 @@ export function ActionSheetHeader({
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel={accessibilityLabel}
+                scaleTo={0.92}
             >
                 <Ionicons name="close" size={20} color={resolvedAccent} />
-            </TouchableOpacity>
+            </TactilePressable>
         </View>
     );
 }
@@ -136,7 +138,8 @@ export function ActionGridTile({
     const { isDark, primaryText, subBoxBg, subBoxBorder } = useSheetTheme();
 
     return (
-        <TouchableOpacity
+        <TactilePressable
+            containerStyle={actionSheetStyles.tileWrap}
             style={[
                 actionSheetStyles.tile,
                 {
@@ -148,7 +151,7 @@ export function ActionGridTile({
             ]}
             onPress={onPress}
             disabled={disabled}
-            activeOpacity={0.78}
+            scaleTo={0.94}
         >
             <View
                 style={[
@@ -171,7 +174,7 @@ export function ActionGridTile({
             >
                 {label}
             </Text>
-        </TouchableOpacity>
+        </TactilePressable>
     );
 }
 
@@ -236,8 +239,11 @@ export const actionSheetStyles = StyleSheet.create({
         justifyContent: 'flex-start',
         gap: 10,
     },
-    tile: {
+    tileWrap: {
         width: '22.5%',
+    },
+    tile: {
+        width: '100%',
         alignItems: 'center',
         paddingVertical: 12,
         paddingHorizontal: 4,

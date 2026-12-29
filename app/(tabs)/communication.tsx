@@ -26,7 +26,7 @@ import { safeApiCall, safeApiCallSingle } from '@/services/api.helpers';
 import * as Linking from 'expo-linking';
 import CallSyncService from '@/services/CallSyncService';
 import { ActionSheetHeader, ActionGridTile, actionSheetStyles } from '@/components/ActionSheetPrimitives';
-import HeroSearchActionControls from '@/components/common/HeroSearchActionControls';
+import HeroSearchBar from '@/components/common/HeroSearchBar';
 import CommunicationFilterModal from '@/components/filter/CommunicationFilterModal';
 import { ActiveFilterChipsBar } from '@/components/filter/EnterpriseFilterPrimitives';
 import {
@@ -587,32 +587,24 @@ export default function CommunicationHub() {
                     </View>
 
                     {/* Frosted Search Bar */}
-                    <View style={styles.heroSearchBar}>
-                        <Ionicons name="search" size={15} color="#94A3B8" />
-                        <TextInput
-                            value={searchQ}
-                            onChangeText={setSearchQ}
-                            placeholder="Search conversations, name, message..."
-                            placeholderTextColor="#94A3B8"
-                            style={styles.searchInput}
-                        />
-                        {searching && <ActivityIndicator size="small" color={accents.primary} style={{ marginRight: 4 }} />}
-                        {searchQ.length > 0 && (
-                            <TouchableOpacity onPress={() => setSearchQ('')} accessibilityLabel="Clear search">
-                                <Ionicons name="close-circle" size={16} color="#94A3B8" />
-                            </TouchableOpacity>
-                        )}
-                        <HeroSearchActionControls
-                            onPressSort={() => setSortVisible(true)}
-                            onPressFilter={() => setFilterVisible(true)}
-                            sortActive={sortOrder !== 'desc'}
-                            filterCount={activeCommFilterCount}
-                            accentColor={accents.primary}
-                            badgeTextColor={accents.heroBg}
-                            sortAccessibilityLabel="Sort inbox"
-                            filterAccessibilityLabel="Filter inbox"
-                        />
-                    </View>
+                    <HeroSearchBar
+                        containerStyle={styles.heroSearchBar}
+                        inputStyle={styles.searchInput}
+                        iconSize={15}
+                        placeholder="Search conversations, name, message..."
+                        value={searchQ}
+                        onChangeText={setSearchQ}
+                        onClear={() => setSearchQ('')}
+                        searching={Boolean(searching)}
+                        onPressSort={() => setSortVisible(true)}
+                        onPressFilter={() => setFilterVisible(true)}
+                        sortActive={sortOrder !== 'desc'}
+                        filterCount={activeCommFilterCount}
+                        accentColor={accents.primary}
+                        badgeTextColor={accents.heroBg}
+                        sortAccessibilityLabel="Sort inbox"
+                        filterAccessibilityLabel="Filter inbox"
+                    />
                 </SafeAreaView>
             </View>
 

@@ -47,6 +47,11 @@ jest.mock('@/context/AuthContext', () => ({
     logout: mockLogout,
     refreshSessionUser: mockRefreshSessionUser,
   }),
+  useAuthOptional: () => ({
+    user: { _id: 'u1', fullName: 'Test Agent', role: { name: 'Caller' } },
+    logout: mockLogout,
+    refreshSessionUser: mockRefreshSessionUser,
+  }),
 }));
 
 const mockSetPushEnabled = jest.fn().mockResolvedValue({ ok: true, enabled: false });

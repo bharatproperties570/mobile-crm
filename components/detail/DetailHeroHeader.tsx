@@ -1,10 +1,12 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { LiveBlinkingPill } from "@/components/common/LivePulseDot";
+import { GlidingTabIndicator, TabLayoutRect, TactilePressable } from "@/components/common/MotionPrimitives";
+import { triggerHaptic } from "@/utils/haptics";
 
 export interface HeroActionItem {
     key: string;
@@ -103,6 +105,7 @@ export default function DetailHeroHeader({
     const effectiveTabScrollRef = tabScrollViewRef || internalTabScrollRef;
     const tabBarWidthRef = useRef(0);
     const tabLayoutsRef = useRef<Record<number, { x: number; width: number }>>({});
+    const [tabLayouts, setTabLayouts] = useState<Record<number, TabLayoutRect>>({});
 
     useEffect(() => {
         const layout = tabLayoutsRef.current[activeTab];
@@ -148,26 +151,26 @@ export default function DetailHeroHeader({
 
                     <View style={styles.navRight}>
                         {onEdit && (
-                            <TouchableOpacity
+                            <TactilePressable
                                 onPress={onEdit}
                                 style={styles.navIconBtn}
-                                activeOpacity={0.7}
                                 accessibilityRole="button"
                                 accessibilityLabel="Edit record"
+                                scaleTo={0.92}
                             >
                                 <Ionicons name="create-outline" size={19} color="#E2E8F0" />
-                            </TouchableOpacity>
+                            </TactilePressable>
                         )}
                         {onDelete && (
-                            <TouchableOpacity
+                            <TactilePressable
                                 onPress={onDelete}
                                 style={styles.navIconBtn}
-                                activeOpacity={0.7}
                                 accessibilityRole="button"
                                 accessibilityLabel="Delete record"
+                                scaleTo={0.92}
                             >
                                 <Ionicons name="trash-outline" size={18} color="#FCA5A5" />
-                            </TouchableOpacity>
+                            </TactilePressable>
                         )}
                     </View>
                 </View>
@@ -264,17 +267,17 @@ export default function DetailHeroHeader({
                 {/* Labeled Action Row */}
                 <View style={styles.actionRow}>
                     {actions.map((action) => (
-                        <TouchableOpacity
+                        <TactilePressable
                             key={action.key}
                             style={styles.actionItem}
                             onPress={action.onPress}
-                            activeOpacity={0.7}
+                            scaleTo={0.92}
                         >
                             <Ionicons name={action.icon} size={20} color={action.color} />
                             <Text style={[styles.actionLabel, { color: action.color }]} numberOfLines={1}>
                                 {action.label}
                             </Text>
-                        </TouchableOpacity>
+                        </TactilePressable>
                     ))}
                 </View>
 
@@ -315,19 +318,29 @@ export default function DetailHeroHeader({
                 >
                     {tabs.map((tab, i) => {
                         const isActive = activeTab === i;
+                        const hasMeasuredIndicator = Boolean(tabLayouts[activeTab]);
                         return (
                             <TouchableOpacity
                                 key={tab}
-                                onPress={() => onTabPress(i)}
+                                onPress={() => {
+                                    triggerHaptic("selection");
+                                    onTabPress(i);
+                                }}
                                 onLayout={(e) => {
-                                    tabLayoutsRef.current[i] = {
+                                    const rect = {
                                         x: e.nativeEvent.layout.x,
                                         width: e.nativeEvent.layout.width,
                                     };
+                                    tabLayoutsRef.current[i] = rect;
+                                    setTabLayouts((prev) => {
+                                        const cur = prev[i];
+                                        if (cur && cur.x === rect.x && cur.width === rect.width) return prev;
+                                        return { ...prev, [i]: rect };
+                                    });
                                 }}
                                 style={[
                                     styles.tabItem,
-                                    isActive && { borderBottomColor: activeTabColor },
+                                    isActive && !hasMeasuredIndicator && { borderBottomColor: activeTabColor },
                                 ]}
                                 activeOpacity={0.75}
                                 accessibilityRole="tab"
@@ -345,6 +358,7 @@ export default function DetailHeroHeader({
                             </TouchableOpacity>
                         );
                     })}
+                    <GlidingTabIndicator activeLayout={tabLayouts[activeTab]} color={activeTabColor} height={2.5} />
                 </ScrollView>
             </View>
         </View>
@@ -533,6 +547,7 @@ const styles = StyleSheet.create({
     tabsScroll: {
         paddingHorizontal: 14,
         gap: 20,
+        position: "relative",
     },
     tabItem: {
         paddingVertical: 13,
