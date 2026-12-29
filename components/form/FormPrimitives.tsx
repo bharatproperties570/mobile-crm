@@ -895,8 +895,9 @@ const styles = StyleSheet.create({
     },
     prevBtnText: { fontSize: 14.5, fontWeight: "700" },
     saveBtn: {
-        flex: 1,
+        width: "100%",
         height: 50,
+        minHeight: 50,
         borderRadius: 14,
         justifyContent: "center",
         alignItems: "center",

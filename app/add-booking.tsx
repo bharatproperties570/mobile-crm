@@ -17,14 +17,29 @@ import { useProjects } from "../context/ProjectContext";
 import { useUsers } from "../context/UserContext";
 import { useTheme } from "../context/ThemeContext";
 import FormHeroHeader from "../components/form/FormHeroHeader";
-import { FormCard, FormSectionHeader, FormStepBar, FormStickyFooter, useFormTheme } from "../components/form/FormPrimitives";
+import { FormCard, FormSectionHeader, FormSelectTrigger, FormSelectorModal, FormStepBar, FormStickyFooter, useFormTheme } from "../components/form/FormPrimitives";
 
-const FORM_STEPS = ["Client", "Property", "Financials", "Brokerage", "Team", "Confirm"];
+const FORM_STEPS = ["Client", "Deal", "Financials", "Brokerage", "Team", "Confirm"];
 
 function extractSafeString(v: any): string {
     if (!v) return "";
     if (typeof v === "object") return String(v.lookup_value || v.name || v.label || v.value || "");
     return String(v);
+}
+
+function getDealBlock(d: any): string {
+    return extractSafeString(d?.block || d?.inventoryId?.block).trim();
+}
+
+function getDealUnitNo(d: any): string {
+    return extractSafeString(d?.unitNo || d?.unitNumber || d?.inventoryId?.unitNo || d?.inventoryId?.unitNumber).trim();
+}
+
+function isDealClosedOut(d: any): boolean {
+    const rawStage = typeof d?.stage === "object" ? d?.stage?.lookup_value : d?.stage;
+    const rawStatus = typeof d?.status === "object" ? d?.status?.lookup_value : d?.status;
+    const norm = String(rawStage || rawStatus || "").trim().toLowerCase();
+    return norm === "closed lost" || norm === "closed (lost)" || norm === "lost" || norm === "cancelled" || norm === "sold out";
 }
 
 function formatOwnerAddress(owner: any): string {
@@ -55,16 +70,20 @@ export default function AddBookingScreen() {
     const leadId = params.leadId as string;
     const dealId = params.dealId as string;
 
-    const { projects, loading: projectsLoading } = useProjects();
-    const { users, loading: usersLoading } = useUsers();
+    const { projects } = useProjects();
+    const { users } = useUsers();
 
     const [step, setStep] = useState(0);
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(Boolean(id || dealId));
     const [isSaving, setIsSaving] = useState(false);
     const [clientSearch, setClientSearch] = useState("");
     const [partnerSearch, setPartnerSearch] = useState("");
-    const [dealSearch, setDealSearch] = useState("");
+    const [loadingDeals, setLoadingDeals] = useState(false);
+    const [projectSelectorOpen, setProjectSelectorOpen] = useState(false);
+    const [blockSelectorOpen, setBlockSelectorOpen] = useState(false);
+    const [dealSelectorOpen, setDealSelectorOpen] = useState(false);
     const appNoManuallyEditedRef = useRef(false);
+    const rentalFetchedRef = useRef(false);
 
     const [formData, setFormData] = useState<any>({
         type: "Sale",
@@ -74,6 +93,7 @@ export default function AddBookingScreen() {
         lead: leadId || "",
         deal: dealId || "",
         project: "",
+        block: "",
         property: "",
         unitNumber: "",
         seller: "",
@@ -119,8 +139,7 @@ export default function AddBookingScreen() {
         referralIncentiveAmount: "0",
     });
 
-    const [deals, setDeals] = useState<any[]>([]);
-    const [units, setUnits] = useState<any[]>([]);
+    const [projectDeals, setProjectDeals] = useState<any[]>([]);
     const [contacts, setContacts] = useState<any[]>([]);
     const [tenantLeads, setTenantLeads] = useState<any[]>([]);
     const [liveMandates, setLiveMandates] = useState<any[]>([]);
@@ -148,31 +167,21 @@ export default function AddBookingScreen() {
     useEffect(() => {
         const init = async () => {
             try {
-                const [dRes, cRes, bRes, lRes, tlRes, mRes, vbRes] = await Promise.all([
-                    api.get('/deals?limit=100').catch(() => ({ data: [] })),
-                    api.get('/contacts?limit=500').catch(() => ({ data: [] })),
+                const [cRes, bRes, lRes, dSingleRes] = await Promise.all([
+                    api.get('/contacts?limit=40').catch(() => ({ data: [] })),
                     id ? getBookingById(id).catch(() => null) : Promise.resolve(null),
                     leadId && !id ? api.get(`/leads/${leadId}`).catch(() => null) : Promise.resolve(null),
-                    getRentalTenantLeads({ limit: 100 }).catch(() => []),
-                    getMandates({ status: 'Active', limit: 50 }).catch(() => []),
-                    api.get('/rental/visit-batches?limit=50').catch(() => ({ data: { data: [] } })),
+                    dealId && !id ? api.get(`/deals/${dealId}`).catch(() => null) : Promise.resolve(null),
                 ]);
 
-                const dealsList = extractList(dRes);
                 const contactsList = extractList(cRes);
-                const batches = extractList(vbRes);
-                setDeals(dealsList);
                 setContacts(contactsList);
-                setTenantLeads(Array.isArray(tlRes) ? tlRes : []);
-                setLiveMandates(Array.isArray(mRes) ? mRes : []);
-                setApprovedVisits(
-                    batches.filter((b: any) => b?.application?.applicationStatus === "Owner Approved")
-                );
 
                 if (bRes) {
                     const b = bRes.data || bRes;
                     const resolvedPropId = extractId(b.property);
-                    const resolvedProjectId = extractId(b.property?.projectId) || extractId(b.project);
+                    const resolvedProjectId = extractId(b.property?.projectId) || extractId(b.dealId?.projectId) || extractId(b.project);
+                    const resolvedBlock = extractSafeString(b.block || b.property?.block || b.dealId?.block).trim();
                     const rawPartPayments = Array.isArray(b.partPayments) && b.partPayments.length > 0
                         ? b.partPayments.map((pp: any) => ({
                             amount: pp?.amount != null ? String(pp.amount) : "",
@@ -195,6 +204,7 @@ export default function AddBookingScreen() {
                         lead: extractId(b.lead),
                         deal: extractId(b.dealId || b.deal),
                         project: resolvedProjectId,
+                        block: resolvedBlock,
                         property: resolvedPropId,
                         unitNumber: b.unitNumber || b.property?.unitNo || b.property?.unitNumber || "",
                         seller: extractId(b.seller),
@@ -217,9 +227,9 @@ export default function AddBookingScreen() {
                         buyerBrokeragePercent: b.buyerBrokeragePercent != null ? String(b.buyerBrokeragePercent) : "",
                         remarks: b.remarks || "",
                     }));
-                } else if (dealId) {
-                    const d = dealsList.find((x: any) => x._id === dealId);
-                    if (d) {
+                } else if (dSingleRes) {
+                    const d = dSingleRes.data?.data || dSingleRes.data || dSingleRes;
+                    if (d?._id) {
                         const rawIntent = typeof d.intent === 'object' ? (d.intent?.lookup_value || d.intent?.name || '') : String(d.intent || '');
                         const mappedType = /lease/i.test(rawIntent) ? "Lease" : (/rent/i.test(rawIntent) ? "Rent" : "Sale");
                         const rentAmt = Number(d.financialDetails?.monthlyRent || d.price || 0);
@@ -229,8 +239,9 @@ export default function AddBookingScreen() {
                             type: mappedType,
                             deal: d._id,
                             project: extractId(d.projectId),
+                            block: getDealBlock(d),
                             property: extractId(d.inventoryId),
-                            unitNumber: d.unitNo || d.inventoryId?.unitNo || d.inventoryId?.unitNumber || "",
+                            unitNumber: getDealUnitNo(d),
                             seller: extractId(d.owner || d.partyStructure?.owner),
                             lead: extractId(d.associatedContact) || extractId(d.partyStructure?.buyer) || prev.lead,
                             tenantLeadId: extractId(d.leadId) || prev.tenantLeadId,
@@ -271,43 +282,167 @@ export default function AddBookingScreen() {
         init();
     }, [id, dealId, leadId]);
 
+    const isRentalMode = formData.type === "Rent" || formData.type === "Lease";
+
+    // Lazily fetch heavy rental lists only when Rent/Lease mode is selected
+    useEffect(() => {
+        if (!isRentalMode || rentalFetchedRef.current) return;
+        rentalFetchedRef.current = true;
+        Promise.all([
+            getRentalTenantLeads({ limit: 80 }).catch(() => []),
+            getMandates({ status: 'Active', limit: 50 }).catch(() => []),
+            api.get('/rental/visit-batches?limit=50').catch(() => ({ data: { data: [] } })),
+        ]).then(([tlRes, mRes, vbRes]) => {
+            const batches = extractList(vbRes);
+            setTenantLeads(Array.isArray(tlRes) ? tlRes : []);
+            setLiveMandates(Array.isArray(mRes) ? mRes : []);
+            setApprovedVisits(
+                batches.filter((b: any) => b?.application?.applicationStatus === "Owner Approved")
+            );
+        }).catch(() => {});
+    }, [isRentalMode]);
+
+    // Debounced remote contact search so initial mount stays lightweight (40 records)
+    useEffect(() => {
+        const q = (clientSearch || partnerSearch).trim();
+        if (q.length < 2) return;
+        const timer = setTimeout(async () => {
+            try {
+                const res = await api.get('/contacts', { params: { search: q, limit: 30 } });
+                const hits = extractList(res);
+                if (hits.length > 0) {
+                    setContacts((prev) => {
+                        const seen = new Set(prev.map((c: any) => String(c?._id)));
+                        const merged = [...prev];
+                        hits.forEach((h: any) => {
+                            if (h?._id && !seen.has(String(h._id))) {
+                                seen.add(String(h._id));
+                                merged.push(h);
+                            }
+                        });
+                        return merged;
+                    });
+                }
+            } catch {}
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [clientSearch, partnerSearch]);
+
     const projectsRef = useRef(projects);
     projectsRef.current = projects;
 
     useEffect(() => {
         if (!formData.project) {
-            setUnits((prev) => (prev.length === 0 ? prev : []));
+            setProjectDeals((prev) => (prev.length === 0 ? prev : []));
             return;
         }
-        const fetchUnits = async () => {
+        let cancelled = false;
+        const fetchProjectDeals = async () => {
+            setLoadingDeals(true);
             try {
                 const p = projectsRef.current.find(x => x._id === formData.project);
-                if (p) {
-                    const res = await api.get(`/inventory?project=${encodeURIComponent(p.name)}&limit=500`);
-                    setUnits(extractList(res));
-                }
-            } catch (e) {}
+                const params: Record<string, any> = p?.name
+                    ? { project: p.name, limit: 500, sortBy: "unitNo", sortOrder: "asc" }
+                    : { projectId: formData.project, limit: 500, sortBy: "unitNo", sortOrder: "asc" };
+                const res = await api.get('/deals', { params });
+                if (!cancelled) setProjectDeals(extractList(res));
+            } catch {
+                if (!cancelled) setProjectDeals([]);
+            } finally {
+                if (!cancelled) setLoadingDeals(false);
+            }
         };
-        fetchUnits();
+        fetchProjectDeals();
+        return () => { cancelled = true; };
     }, [formData.project, projects.length]);
 
-    const selectedUnit = useMemo(
-        () => units.find((u) => u._id === formData.property) || null,
-        [units, formData.property]
+    const selectedProject = useMemo(
+        () => projects.find((p) => p._id === formData.project) || null,
+        [projects, formData.project]
     );
 
-    const handleSelectUnit = (u: any) => {
-        const uNo = extractSafeString(u.unitNo || u.unitNumber);
-        const ownerId = extractId(u.owners?.[0]);
-        const unitSize = u.size?.value ?? u.size ?? "";
-        const unitSizeLabel = extractId(u.sizeLabel) || extractSafeString(u.sizeLabel);
+    const activeProjectDeals = useMemo(
+        () => projectDeals.filter((d) => !isDealClosedOut(d) || d._id === formData.deal),
+        [projectDeals, formData.deal]
+    );
+
+    const availableBlocks = useMemo(() => {
+        if (!formData.project) return [];
+        const map = new Map<string, string>();
+        (selectedProject?.blocks || []).forEach((b: any) => {
+            const name = extractSafeString(b).trim();
+            if (name && !map.has(name.toLowerCase())) map.set(name.toLowerCase(), name);
+        });
+        let hasUnassignedBlockDeal = false;
+        activeProjectDeals.forEach((d: any) => {
+            const b = getDealBlock(d);
+            if (!b) hasUnassignedBlockDeal = true;
+            else if (!map.has(b.toLowerCase())) map.set(b.toLowerCase(), b);
+        });
+        const sorted = Array.from(map.values()).sort((a, b) =>
+            a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+        );
+        if (hasUnassignedBlockDeal && !map.has("general")) {
+            sorted.push("General");
+        }
+        return sorted;
+    }, [formData.project, selectedProject, activeProjectDeals]);
+
+    const dealsForSelectedBlock = useMemo(() => {
+        if (!formData.project || !formData.block) return [];
+        const target = formData.block.trim().toLowerCase();
+        return activeProjectDeals.filter((d: any) => {
+            const b = getDealBlock(d);
+            if (target === "general") return !b || b.toLowerCase() === "general";
+            return b.toLowerCase() === target;
+        });
+    }, [formData.project, formData.block, activeProjectDeals]);
+
+    const selectedDeal = useMemo(
+        () => activeProjectDeals.find((d) => d._id === formData.deal) || null,
+        [activeProjectDeals, formData.deal]
+    );
+
+    useEffect(() => {
+        if (formData.deal && !formData.block && selectedDeal) {
+            const resolvedBlock = getDealBlock(selectedDeal) || "General";
+            setFormData((prev: any) => (prev.block ? prev : { ...prev, block: resolvedBlock }));
+        }
+    }, [formData.deal, formData.block, selectedDeal]);
+
+    const handleSelectDeal = (d: any) => {
+        const uNo = getDealUnitNo(d);
+        const dBlock = getDealBlock(d);
+        const inv = typeof d.inventoryId === "object" && d.inventoryId ? d.inventoryId : null;
+        const ownerObj = d.owner || d.partyStructure?.owner || inv?.owners?.[0] || null;
+        const ownerId = extractId(ownerObj);
+        const unitSize = d.size?.value ?? d.size ?? inv?.size?.value ?? inv?.size ?? "";
+        const unitSizeLabel = extractId(d.sizeLabel || inv?.sizeLabel) || extractSafeString(d.sizeLabel || inv?.sizeLabel);
+        const rawIntent = extractSafeString(d.intent);
+        const mappedType = /lease/i.test(rawIntent) ? "Lease" : (/rent/i.test(rawIntent) ? "Rent" : null);
+        const dealAmt = d.price || d.amount ? String(d.price || d.amount) : "";
+        const rentAmt = Number(d.financialDetails?.monthlyRent || d.price || 0);
+        const termMo = Number(d.financialDetails?.leaseTermMonths || 11);
+
         setFormData((prev: any) => ({
             ...prev,
-            property: u._id,
-            unitNumber: uNo,
+            deal: d._id,
+            property: extractId(d.inventoryId),
+            unitNumber: uNo || prev.unitNumber,
+            block: dBlock || prev.block,
             seller: ownerId || prev.seller,
             size: unitSize ? String(unitSize) : prev.size,
             sizeLabel: unitSizeLabel || prev.sizeLabel,
+            lead: prev.lead || extractId(d.associatedContact) || extractId(d.partyStructure?.buyer) || "",
+            tenantLeadId: prev.tenantLeadId || extractId(d.leadId) || "",
+            salesAgent: prev.salesAgent || extractId(d.assignedTo) || "",
+            totalDealAmount: prev.totalDealAmount || (mappedType
+                ? (rentAmt * termMo ? String(rentAmt * termMo) : "")
+                : dealAmt),
+            monthlyRent: prev.monthlyRent || (rentAmt ? String(rentAmt) : ""),
+            securityDepositAmount: prev.securityDepositAmount || (d.financialDetails?.securityDeposit != null
+                ? String(d.financialDetails.securityDeposit)
+                : (mappedType && rentAmt ? String(rentAmt * 2) : "")),
         }));
     };
 
@@ -333,17 +468,6 @@ export default function AddBookingScreen() {
         if (!q) return pool.slice(0, 20);
         return contacts.filter((c) => contactFullName(c).toLowerCase().includes(q)).slice(0, 20);
     }, [contacts, partnerSearch]);
-
-    const filteredDeals = useMemo(() => {
-        const q = dealSearch.trim().toLowerCase();
-        if (!q) return deals.slice(0, 15);
-        return deals.filter((d) => {
-            const title = `${d.dealId || ""} ${d.projectName || ""} ${d.unitNo || ""}`.toLowerCase();
-            return title.includes(q);
-        }).slice(0, 15);
-    }, [deals, dealSearch]);
-
-    const isRentalMode = formData.type === "Rent" || formData.type === "Lease";
 
     const filteredTenantLeads = useMemo(() => {
         const q = clientSearch.trim().toLowerCase();
@@ -438,8 +562,8 @@ export default function AddBookingScreen() {
                 Alert.alert("Required", "Please select a Tenant Lead for Rental/Lease reservation.");
                 return;
             }
-            if (!cleanId(formData.property)) {
-                Alert.alert("Required", "Please select a Property Unit with an Active Rental Mandate.");
+            if (!cleanId(formData.property) && !cleanId(formData.deal)) {
+                Alert.alert("Required", "Please select a Deal / Property Unit.");
                 return;
             }
             if (!(Number(formData.monthlyRent) > 0)) {
@@ -449,7 +573,7 @@ export default function AddBookingScreen() {
             setIsSaving(true);
             try {
                 await createRentalTenancyBooking({
-                    propertyId: cleanId(formData.property),
+                    ...(cleanId(formData.property) ? { propertyId: cleanId(formData.property) } : {}),
                     ...(cleanId(formData.deal) ? { dealId: cleanId(formData.deal) } : {}),
                     tenantLeadId: cleanId(formData.tenantLeadId),
                     ...(cleanId(formData.visitBatchId) ? { visitBatchId: cleanId(formData.visitBatchId) } : {}),
@@ -485,8 +609,8 @@ export default function AddBookingScreen() {
             return;
         }
 
-        if (!formData.lead || !formData.project) {
-            Alert.alert("Error", "Client (Contact) and Project are required.");
+        if (!formData.lead || !formData.project || (!formData.deal && !formData.property)) {
+            Alert.alert("Error", "Client (Contact), Project, Block, and Deal (Unit) are required.");
             return;
         }
         setIsSaving(true);
@@ -561,7 +685,7 @@ export default function AddBookingScreen() {
         }
     };
 
-    if (loading || projectsLoading || usersLoading) {
+    if (loading) {
         return (
             <View style={[styles.center, { backgroundColor: ft.pageBg }]}>
                 <ActivityIndicator size="large" color={ft.accentBlue} />
@@ -705,61 +829,6 @@ export default function AddBookingScreen() {
                             </View>
                         )}
 
-                        {!id && deals.length > 0 && (
-                            <View style={{ marginBottom: 14 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>LINK EXISTING DEAL (OPTIONAL)</Text>
-                                <TextInput
-                                    style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, marginBottom: 8 }]}
-                                    value={dealSearch}
-                                    onChangeText={setDealSearch}
-                                    placeholder="Search deal ID, project or unit..."
-                                    placeholderTextColor={ft.mutedText}
-                                />
-                                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                                    {filteredDeals.map((d: any) => {
-                                        const selected = formData.deal === d._id;
-                                        const label = `${d.unitNo || d.dealId || "Deal"} · ${d.projectName || "Project"}`;
-                                        return (
-                                            <TouchableOpacity
-                                                key={d._id}
-                                                style={[
-                                                    styles.chip,
-                                                    { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
-                                                ]}
-                                                onPress={() => {
-                                                    const rawIntent = typeof d.intent === 'object' ? (d.intent?.lookup_value || d.intent?.name || '') : String(d.intent || '');
-                                                    const mappedType = /lease/i.test(rawIntent) ? "Lease" : (/rent/i.test(rawIntent) ? "Rent" : "Sale");
-                                                    const rentAmt = Number(d.financialDetails?.monthlyRent || d.price || 0);
-                                                    const termMo = Number(d.financialDetails?.leaseTermMonths || 11);
-                                                    setFormData((prev: any) => ({
-                                                        ...prev,
-                                                        type: mappedType,
-                                                        deal: d._id,
-                                                        project: extractId(d.projectId) || prev.project,
-                                                        property: extractId(d.inventoryId) || prev.property,
-                                                        unitNumber: d.unitNo || d.inventoryId?.unitNo || d.inventoryId?.unitNumber || prev.unitNumber,
-                                                        seller: extractId(d.owner || d.partyStructure?.owner) || prev.seller,
-                                                        lead: extractId(d.associatedContact) || extractId(d.partyStructure?.buyer) || prev.lead,
-                                                        tenantLeadId: extractId(d.leadId) || prev.tenantLeadId,
-                                                        totalDealAmount: mappedType === "Sale"
-                                                            ? (d.price || d.amount ? String(d.price || d.amount) : prev.totalDealAmount)
-                                                            : (rentAmt * termMo ? String(rentAmt * termMo) : prev.totalDealAmount),
-                                                        monthlyRent: rentAmt ? String(rentAmt) : prev.monthlyRent,
-                                                        securityDepositAmount: d.financialDetails?.securityDeposit != null
-                                                            ? String(d.financialDetails.securityDeposit)
-                                                            : prev.securityDepositAmount,
-                                                        salesAgent: extractId(d.assignedTo) || prev.salesAgent,
-                                                    }));
-                                                }}
-                                            >
-                                                <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{label}</Text>
-                                            </TouchableOpacity>
-                                        );
-                                    })}
-                                </ScrollView>
-                            </View>
-                        )}
-
                         <Text style={[styles.label, { color: ft.mutedText }]}>
                             {isRentalMode && !id ? "SEARCH TENANT LEAD" : "SEARCH CLIENT (CONTACT)"}
                         </Text>
@@ -832,51 +901,66 @@ export default function AddBookingScreen() {
 
                 {step === 1 && (
                     <FormCard>
-                        <FormSectionHeader title="Property Selection" icon="business-outline" color="#7C3AED" />
-                        <Text style={[styles.label, { color: ft.mutedText }]}>SELECT PROJECT</Text>
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                            {projects.map(p => {
-                                const selected = formData.project === p._id;
-                                return (
-                                    <TouchableOpacity
-                                        key={p._id}
-                                        style={[
-                                            styles.chip,
-                                            { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
-                                        ]}
-                                        onPress={() => setFormData({ ...formData, project: p._id, property: "", unitNumber: "", seller: "", size: "", sizeLabel: "" })}
-                                    >
-                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{p.name}</Text>
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
-                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>SELECT UNIT</Text>
-                        {units.length === 0 ? <Text style={{ color: ft.mutedText, fontStyle: 'italic' }}>Select project first...</Text> : (
-                            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                                {units.slice(0, 80).map(u => {
-                                    const selected = formData.property === u._id;
-                                    const uNo = extractSafeString(u.unitNo || u.unitNumber);
-                                    const bVal = extractSafeString(u.block);
-                                    return (
-                                        <TouchableOpacity
-                                            key={u._id}
-                                            style={[
-                                                styles.chip,
-                                                { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
-                                            ]}
-                                            onPress={() => handleSelectUnit(u)}
-                                        >
-                                            <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>
-                                                {uNo}{bVal ? ` (${bVal})` : ""}
-                                            </Text>
-                                        </TouchableOpacity>
-                                    );
-                                })}
-                            </ScrollView>
-                        )}
+                        <FormSectionHeader
+                            title="Deal Selection"
+                            subtitle="Select Project Name, Block, and Deal (Unit Number)"
+                            icon="business-outline"
+                            color="#7C3AED"
+                        />
 
-                        {selectedUnit && (
+                        <View style={{ marginBottom: 14 }}>
+                            <Text style={[styles.label, { color: ft.mutedText }]}>PROJECT NAME *</Text>
+                            <FormSelectTrigger
+                                value={selectedProject?.name || ""}
+                                placeholder="Select Project Name..."
+                                icon="business-outline"
+                                onPress={() => setProjectSelectorOpen(true)}
+                            />
+                        </View>
+
+                        <View style={{ marginBottom: 14 }}>
+                            <Text style={[styles.label, { color: ft.mutedText }]}>
+                                BLOCK * {loadingDeals ? "(Loading...)" : formData.project ? `(${availableBlocks.length})` : ""}
+                            </Text>
+                            <FormSelectTrigger
+                                value={formData.block || ""}
+                                placeholder={!formData.project ? "Select Project first..." : loadingDeals ? "Loading blocks..." : "Select Block..."}
+                                icon="grid-outline"
+                                disabled={!formData.project}
+                                onPress={() => setBlockSelectorOpen(true)}
+                            />
+                        </View>
+
+                        <View style={{ marginBottom: 6 }}>
+                            <Text style={[styles.label, { color: ft.mutedText }]}>
+                                DEAL (UNIT NUMBER) * {formData.block ? `(${dealsForSelectedBlock.length})` : ""}
+                            </Text>
+                            <FormSelectTrigger
+                                value={
+                                    selectedDeal
+                                        ? `Unit ${getDealUnitNo(selectedDeal) || "—"} · ${selectedDeal.dealId || selectedDeal.dealCode || String(selectedDeal._id).slice(-6).toUpperCase()}`
+                                        : formData.unitNumber
+                                          ? `Unit ${formData.unitNumber}`
+                                          : ""
+                                }
+                                placeholder={
+                                    !formData.project
+                                        ? "Select Project first..."
+                                        : !formData.block
+                                          ? "Select Block first..."
+                                          : loadingDeals
+                                            ? "Loading deals..."
+                                            : dealsForSelectedBlock.length === 0
+                                              ? "No active deals in this block"
+                                              : "Select Deal (Unit Number)..."
+                                }
+                                icon="home-outline"
+                                disabled={!formData.project || !formData.block}
+                                onPress={() => setDealSelectorOpen(true)}
+                            />
+                        </View>
+
+                        {selectedDeal && (
                             <View style={{
                                 marginTop: 14,
                                 padding: 14,
@@ -888,26 +972,129 @@ export default function AddBookingScreen() {
                                 borderLeftColor: "#0EA5E9",
                                 gap: 6,
                             }}>
-                                {selectedUnit.owners?.[0] ? (
-                                    <>
-                                        <Text style={{ fontSize: 10, fontWeight: "800", color: "#0284C7", letterSpacing: 0.5 }}>REGISTERED UNIT OWNER</Text>
-                                        <Text style={{ fontSize: 14, fontWeight: "800", color: ft.primaryText }}>
-                                            {extractSafeString(selectedUnit.owners[0].name) || "N/A"}
-                                            {extractSafeString(selectedUnit.owners[0].fatherName || selectedUnit.owners[0].guardian)
-                                                ? ` · S/o ${extractSafeString(selectedUnit.owners[0].fatherName || selectedUnit.owners[0].guardian)}`
-                                                : ""}
-                                        </Text>
+                                {(() => {
+                                    const inv = typeof selectedDeal.inventoryId === "object" ? selectedDeal.inventoryId : null;
+                                    const ownerObj = selectedDeal.owner || selectedDeal.partyStructure?.owner || inv?.owners?.[0] || null;
+                                    const ownerName = extractSafeString(ownerObj?.name) || selectedDeal.ownerName || "";
+                                    const fatherName = extractSafeString(ownerObj?.fatherName || ownerObj?.guardian);
+                                    return ownerName ? (
+                                        <>
+                                            <Text style={{ fontSize: 10, fontWeight: "800", color: "#0284C7", letterSpacing: 0.5 }}>
+                                                LINKED DEAL & REGISTERED OWNER
+                                            </Text>
+                                            <Text style={{ fontSize: 13.5, fontWeight: "800", color: ft.primaryText }}>
+                                                {selectedDeal.dealId || selectedDeal.dealCode || "Deal"} · Unit {getDealUnitNo(selectedDeal) || "—"}
+                                                {getDealBlock(selectedDeal) ? ` (${getDealBlock(selectedDeal)})` : ""}
+                                            </Text>
+                                            <Text style={{ fontSize: 12.5, fontWeight: "700", color: ft.secondaryText }}>
+                                                Owner: {ownerName}{fatherName ? ` · S/o ${fatherName}` : ""}
+                                            </Text>
+                                            {!!ownerObj && (
+                                                <Text style={{ fontSize: 11.5, fontWeight: "600", color: ft.mutedText }}>
+                                                    Address: {formatOwnerAddress(ownerObj)}
+                                                </Text>
+                                            )}
+                                        </>
+                                    ) : (
                                         <Text style={{ fontSize: 12, fontWeight: "600", color: ft.secondaryText }}>
-                                            Address: {formatOwnerAddress(selectedUnit.owners[0])}
+                                            {selectedDeal.dealId || "Deal Linked"} · Unit {getDealUnitNo(selectedDeal) || "—"} · No registered owner info linked.
                                         </Text>
-                                    </>
-                                ) : (
-                                    <Text style={{ fontSize: 12, fontWeight: "600", color: ft.mutedText }}>
-                                        No registered owner information linked to this unit.
-                                    </Text>
-                                )}
+                                    );
+                                })()}
                             </View>
                         )}
+
+                        <FormSelectorModal
+                            visible={projectSelectorOpen}
+                            onClose={() => setProjectSelectorOpen(false)}
+                            title="Select Project"
+                            subtitle={`${projects.length} projects available`}
+                            accentColor="#2563EB"
+                            icon="business-outline"
+                            selectedValue={formData.project}
+                            options={projects.map((p) => ({
+                                label: p.name,
+                                value: p._id,
+                                subtitle: (p.address as any)?.locality || p.address?.location || p.address?.city || undefined,
+                            }))}
+                            onSelect={(projId) =>
+                                setFormData((prev: any) => ({
+                                    ...prev,
+                                    project: projId,
+                                    block: "",
+                                    deal: "",
+                                    property: "",
+                                    unitNumber: "",
+                                    seller: "",
+                                    size: "",
+                                    sizeLabel: "",
+                                }))
+                            }
+                        />
+
+                        <FormSelectorModal
+                            visible={blockSelectorOpen}
+                            onClose={() => setBlockSelectorOpen(false)}
+                            title="Select Block"
+                            subtitle={selectedProject?.name || "Select block"}
+                            accentColor="#7C3AED"
+                            icon="grid-outline"
+                            selectedValue={formData.block}
+                            options={availableBlocks.map((b) => {
+                                const count = activeProjectDeals.filter((d) => {
+                                    const db = getDealBlock(d);
+                                    if (b.toLowerCase() === "general") return !db || db.toLowerCase() === "general";
+                                    return db.toLowerCase() === b.toLowerCase();
+                                }).length;
+                                return {
+                                    label: b,
+                                    value: b,
+                                    subtitle: `${count} active deal${count === 1 ? "" : "s"}`,
+                                };
+                            })}
+                            onSelect={(blk) =>
+                                setFormData((prev: any) => ({
+                                    ...prev,
+                                    block: blk,
+                                    deal: "",
+                                    property: "",
+                                    unitNumber: "",
+                                    seller: "",
+                                    size: "",
+                                    sizeLabel: "",
+                                }))
+                            }
+                        />
+
+                        <FormSelectorModal
+                            visible={dealSelectorOpen}
+                            onClose={() => setDealSelectorOpen(false)}
+                            title="Select Deal (Unit No.)"
+                            subtitle={`${selectedProject?.name || "Project"} • Block ${formData.block || "—"}`}
+                            accentColor="#059669"
+                            icon="home-outline"
+                            selectedValue={formData.deal}
+                            options={dealsForSelectedBlock.map((d) => {
+                                const uNo = getDealUnitNo(d) || "—";
+                                const code = d.dealId || d.dealCode || String(d._id).slice(-6).toUpperCase();
+                                const intent = extractSafeString(d.intent) || "Deal";
+                                const amt = Number(d.price || d.amount || d.financialDetails?.monthlyRent || 0);
+                                const ownerName = extractSafeString(d.owner?.name) || d.ownerName || "";
+                                return {
+                                    label: `Unit ${uNo} · ${code}`,
+                                    value: d._id,
+                                    subtitle: [
+                                        intent,
+                                        amt > 0 ? `₹${amt.toLocaleString("en-IN")}` : "",
+                                        ownerName,
+                                    ].filter(Boolean).join(" · "),
+                                };
+                            })}
+                            onSelect={(pickedDealId) => {
+                                const d = dealsForSelectedBlock.find((x) => x._id === pickedDealId);
+                                if (d) handleSelectDeal(d);
+                            }}
+                        />
 
                         {isRentalMode && !id ? (
                             <View style={{ marginTop: 18 }}>

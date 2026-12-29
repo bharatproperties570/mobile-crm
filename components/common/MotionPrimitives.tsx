@@ -722,9 +722,12 @@ const styles = StyleSheet.create({
     },
     progressBtnWrap: {
         flex: 1,
+        minHeight: 50,
     },
     progressBtn: {
         height: 50,
+        minHeight: 50,
+        width: "100%",
         borderRadius: 14,
         alignItems: "center",
         justifyContent: "center",
