@@ -472,7 +472,7 @@ describe('UnifiedMatchCenter', () => {
       },
     });
 
-    const { getByLabelText, getAllByLabelText, getAllByText } = render(
+    const { getByLabelText, getByText, queryAllByText } = render(
       <UnifiedMatchCenter
         mode="lead"
         entityId="lead-1"
@@ -489,16 +489,21 @@ describe('UnifiedMatchCenter', () => {
       />
     );
 
+    // Must NOT render local device send buttons on match cards before Dispatch Strategy modal opens
+    expect(queryAllByText('Phone WA')).toHaveLength(0);
+    expect(queryAllByText('Phone Email')).toHaveLength(0);
+    expect(queryAllByText('Phone SMS')).toHaveLength(0);
+
     fireEvent.press(getByLabelText('Select A-101 • Skyline Enclave'));
     fireEvent.press(getByLabelText('Dispatch Selected Matches'));
-    expect(getAllByText('Phone WA').length).toBeGreaterThanOrEqual(1);
-    expect(getAllByText('Phone Email').length).toBeGreaterThanOrEqual(1);
-    expect(getAllByText('Phone SMS').length).toBeGreaterThanOrEqual(1);
+    expect(getByText('Phone WA')).toBeTruthy();
+    expect(getByText('Phone Email')).toBeTruthy();
+    expect(getByText('Phone SMS')).toBeTruthy();
 
-    fireEvent.press(getAllByLabelText('Dispatch Now')[0]);
-    await waitFor(() => expect(getAllByLabelText('Send via Phone WhatsApp Instead').length).toBeGreaterThanOrEqual(1));
+    fireEvent.press(getByLabelText('Dispatch Now'));
+    await waitFor(() => expect(getByLabelText('Send via Phone WhatsApp Instead')).toBeTruthy());
 
-    fireEvent.press(getAllByLabelText('Send via Phone WhatsApp Instead')[0]);
+    fireEvent.press(getByLabelText('Send via Phone WhatsApp Instead'));
     await waitFor(() =>
       expect(openUrlSpy).toHaveBeenCalledWith(expect.stringContaining('https://wa.me/919876543210?text='))
     );
