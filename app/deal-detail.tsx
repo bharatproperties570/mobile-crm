@@ -695,6 +695,7 @@ export default function DealDetailScreen() {
     const dealIntentLabel = lv(deal?.dealIntent, getLookupValue, findUser);
     const resolvedIntent =
         dealIntentLabel !== "—" ? dealIntentLabel : intent !== "—" ? intent : "";
+    const isRentalDeal = /rent|lease/i.test(resolvedIntent);
 
     const buyer = resolveNameFromObject(deal.partyStructure?.buyer, deal.owner, getLookupValue, findUser);
     const buyerPhone =
@@ -1024,10 +1025,72 @@ export default function DealDetailScreen() {
                 </LazyDetailTab>
 
                 {/* 3. Financial */}
-                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={tabErrors.financial} onRetry={() => fetchData(true)}>
+                <LazyDetailTab active={shouldRenderTab(3)} width={appWidth} style={styles.tabContent} error={isRentalDeal ? undefined : tabErrors.financial} onRetry={() => fetchData(true)}>
                     <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
-                        <DealPriceJourneyCard dealId={id as string} deal={deal} />
+                        {!isRentalDeal && <DealPriceJourneyCard dealId={id as string} deal={deal} />}
 
+                        {isRentalDeal ? (
+                            <>
+                                <DetailCard>
+                                    <DetailSectionHeader
+                                        title="Rental & Lease Commercials"
+                                        icon="key-outline"
+                                        color="#0F766E"
+                                    />
+                                    <DetailInfoRow
+                                        label="Monthly Rent"
+                                        value={fmt(deal.financialDetails?.monthlyRent ?? deal.price)}
+                                        icon="cash-outline"
+                                        iconColor="#10B981"
+                                        accent
+                                    />
+                                    <DetailInfoRow
+                                        label="Security Deposit"
+                                        value={fmt(deal.financialDetails?.securityDeposit ?? deal.rentalConfig?.expectedSecurityDeposit)}
+                                        icon="shield-checkmark-outline"
+                                        iconColor="#2563EB"
+                                    />
+                                    <DetailInfoRow
+                                        label="Maintenance Charges"
+                                        value={deal.rentalConfig?.maintenanceCharges ? fmt(deal.rentalConfig.maintenanceCharges) : "—"}
+                                        icon="construct-outline"
+                                        iconColor="#0891B2"
+                                    />
+                                    <DetailInfoRow
+                                        label="Lease Term"
+                                        value={deal.financialDetails?.leaseTermMonths ? `${deal.financialDetails.leaseTermMonths} Months` : "—"}
+                                        icon="calendar-outline"
+                                        iconColor="#8B5CF6"
+                                    />
+                                    <DetailInfoRow
+                                        label="Lock-In Period"
+                                        value={deal.financialDetails?.lockInMonths != null ? `${deal.financialDetails.lockInMonths} Months` : "—"}
+                                        icon="lock-closed-outline"
+                                        iconColor="#D97706"
+                                    />
+                                    <DetailInfoRow
+                                        label="Annual Escalation"
+                                        value={deal.financialDetails?.escalationPercent != null ? `${deal.financialDetails.escalationPercent}%` : "—"}
+                                        icon="trending-up-outline"
+                                        iconColor="#059669"
+                                    />
+                                    <DetailInfoRow
+                                        label="Preferred Tenant Profile"
+                                        value={deal.rentalConfig?.preferredTenantType || "Any"}
+                                        icon="people-outline"
+                                        iconColor="#6366F1"
+                                    />
+                                    <TouchableOpacity
+                                        style={[styles.sharePdfInline, { backgroundColor: "#0F766E", marginTop: 12 }]}
+                                        onPress={() => router.push(`/add-booking?dealId=${id}`)}
+                                    >
+                                        <Ionicons name="document-text-outline" size={16} color="#FFFFFF" />
+                                        <Text style={styles.sharePdfInlineText}>Reserve / Convert to Rental Tenancy</Text>
+                                    </TouchableOpacity>
+                                </DetailCard>
+                            </>
+                        ) : (
+                        <>
                         <DetailCard>
                             <DetailSectionHeader
                                 title="Pricing Architecture"
@@ -1139,6 +1202,8 @@ export default function DealDetailScreen() {
                                     )}
                                 </TouchableOpacity>
                             </View>
+                        )}
+                        </>
                         )}
 
                         <DetailCard style={{ marginTop: 14 }}>

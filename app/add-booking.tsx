@@ -9,6 +9,7 @@ import { Ionicons } from "@expo/vector-icons";
 // [SENIOR] High-stability imports using relative paths
 import api from "../services/api";
 import { getBookingById, addBooking, updateBooking } from "../services/bookings.service";
+import { createRentalTenancyBooking, getMandates, getRentalTenantLeads } from "../services/rentalField.service";
 import { contactFullName } from "../services/contacts.service";
 import { extractList, safeApiCallSingle } from "../services/api.helpers";
 import { useProjects } from "../context/ProjectContext";
@@ -65,11 +66,32 @@ export default function AddBookingScreen() {
         sellerBrokeragePercent: "",
         buyerBrokeragePercent: "",
         remarks: "",
+        // Rental Lease fields
+        tenantLeadId: leadId || "",
+        visitBatchId: "",
+        leaseStartDate: new Date().toISOString().split('T')[0],
+        leaseDurationMonths: "11",
+        billingFrequency: "Monthly",
+        lockInPeriodMonths: "6",
+        noticePeriodDays: "30",
+        rentDueDay: "5",
+        gracePeriodDays: "5",
+        lateFeePerDay: "0",
+        escalationPercent: "5",
+        monthlyRent: "",
+        maintenanceCharges: "0",
+        securityDepositAmount: "",
+        advanceRentAmount: "",
+        ownerBrokerageAmount: "",
+        tenantBrokerageAmount: "",
+        reservationHoldHours: "48",
     });
 
     const [deals, setDeals] = useState<any[]>([]);
     const [units, setUnits] = useState<any[]>([]);
     const [contacts, setContacts] = useState<any[]>([]);
+    const [tenantLeads, setTenantLeads] = useState<any[]>([]);
+    const [liveMandates, setLiveMandates] = useState<any[]>([]);
 
     const extractId = (v: any): string => {
         if (!v) return "";
@@ -80,17 +102,21 @@ export default function AddBookingScreen() {
     useEffect(() => {
         const init = async () => {
             try {
-                const [dRes, cRes, bRes, lRes] = await Promise.all([
+                const [dRes, cRes, bRes, lRes, tlRes, mRes] = await Promise.all([
                     api.get('/deals?limit=100').catch(() => ({ data: [] })),
                     api.get('/contacts?limit=200').catch(() => ({ data: [] })),
                     id ? getBookingById(id).catch(() => null) : Promise.resolve(null),
                     leadId && !id ? api.get(`/leads/${leadId}`).catch(() => null) : Promise.resolve(null),
+                    getRentalTenantLeads({ limit: 100 }).catch(() => []),
+                    getMandates({ status: 'Active', limit: 50 }).catch(() => []),
                 ]);
 
                 const dealsList = extractList(dRes);
                 const contactsList = extractList(cRes);
                 setDeals(dealsList);
                 setContacts(contactsList);
+                setTenantLeads(Array.isArray(tlRes) ? tlRes : []);
+                setLiveMandates(Array.isArray(mRes) ? mRes : []);
 
                 if (bRes) {
                     const b = bRes.data || bRes;
@@ -127,23 +153,44 @@ export default function AddBookingScreen() {
                 } else if (dealId) {
                     const d = dealsList.find((x: any) => x._id === dealId);
                     if (d) {
+                        const rawIntent = typeof d.intent === 'object' ? (d.intent?.lookup_value || d.intent?.name || '') : String(d.intent || '');
+                        const mappedType = /lease/i.test(rawIntent) ? "Lease" : (/rent/i.test(rawIntent) ? "Rent" : "Sale");
+                        const rentAmt = Number(d.financialDetails?.monthlyRent || d.price || 0);
+                        const termMo = Number(d.financialDetails?.leaseTermMonths || 11);
                         setFormData((prev: any) => ({
                             ...prev,
+                            type: mappedType,
                             deal: d._id,
                             project: extractId(d.projectId),
                             property: extractId(d.inventoryId),
                             unitNumber: d.unitNo || d.inventoryId?.unitNo || d.inventoryId?.unitNumber || "",
                             lead: extractId(d.associatedContact) || extractId(d.partyStructure?.buyer) || prev.lead,
+                            tenantLeadId: extractId(d.leadId) || prev.tenantLeadId,
                             totalDealAmount: d.price || d.amount ? String(d.price || d.amount) : "",
+                            monthlyRent: rentAmt ? String(rentAmt) : prev.monthlyRent,
+                            securityDepositAmount: d.financialDetails?.securityDeposit != null
+                                ? String(d.financialDetails.securityDeposit)
+                                : (rentAmt ? String(rentAmt * 2) : prev.securityDepositAmount),
+                            advanceRentAmount: rentAmt ? String(rentAmt) : prev.advanceRentAmount,
+                            leaseDurationMonths: String(termMo),
+                            lockInPeriodMonths: String(d.financialDetails?.lockInMonths ?? 6),
+                            escalationPercent: String(d.financialDetails?.escalationPercent ?? 5),
+                            maintenanceCharges: String(d.rentalConfig?.maintenanceCharges ?? 0),
+                            ownerBrokerageAmount: d.rentalConfig?.ownerBrokerageAmount != null ? String(d.rentalConfig.ownerBrokerageAmount) : prev.ownerBrokerageAmount,
+                            tenantBrokerageAmount: d.rentalConfig?.tenantBrokerageAmount != null ? String(d.rentalConfig.tenantBrokerageAmount) : prev.tenantBrokerageAmount,
                             salesAgent: extractId(d.assignedTo) || prev.salesAgent,
                         }));
                     }
                 } else if (lRes) {
                     const lDoc = lRes.data?.data || lRes.data;
                     const linkedContactId = extractId(lDoc?.contactId || lDoc?.associatedContact);
-                    if (linkedContactId) {
-                        setFormData((prev: any) => ({ ...prev, lead: linkedContactId }));
-                    }
+                    const isRentalReq = /rent|lease/i.test(String(lDoc?.requirement?.lookup_value || lDoc?.requirement || ''));
+                    setFormData((prev: any) => ({
+                        ...prev,
+                        ...(isRentalReq ? { type: /lease/i.test(String(lDoc?.requirement?.lookup_value || lDoc?.requirement || '')) ? 'Lease' : 'Rent' } : {}),
+                        ...(linkedContactId ? { lead: linkedContactId } : {}),
+                        tenantLeadId: leadId,
+                    }));
                 }
             } catch (e) {
                 console.warn("Init load failed", e);
@@ -184,19 +231,98 @@ export default function AddBookingScreen() {
         return contacts.filter((c) => contactFullName(c).toLowerCase().includes(q)).slice(0, 20);
     }, [contacts, partnerSearch]);
 
+    const isRentalMode = formData.type === "Rent" || formData.type === "Lease";
+
+    const filteredTenantLeads = useMemo(() => {
+        const q = clientSearch.trim().toLowerCase();
+        if (!q) return tenantLeads.slice(0, 25);
+        return tenantLeads.filter((l) => {
+            const name = `${l.firstName || ""} ${l.lastName || ""} ${l.name || ""}`.trim().toLowerCase();
+            const phone = String(l.mobile || l.phone || "").toLowerCase();
+            return name.includes(q) || phone.includes(q);
+        }).slice(0, 25);
+    }, [tenantLeads, clientSearch]);
+
     const comms = useMemo(() => {
+        const eP = parseFloat(formData.executiveIncentivePercent) || 0;
+        if (isRentalMode) {
+            const sAmt = Math.round(parseFloat(formData.ownerBrokerageAmount) || 0);
+            const bAmt = Math.round(parseFloat(formData.tenantBrokerageAmount) || 0);
+            const totalComm = sAmt + bAmt;
+            const execAmt = Math.round((totalComm * eP) / 100);
+            return { sAmt, bAmt, total: totalComm, execAmt };
+        }
         const total = parseFloat(formData.totalDealAmount) || 0;
         const sP = parseFloat(formData.sellerBrokeragePercent) || 0;
         const bP = parseFloat(formData.buyerBrokeragePercent) || 0;
-        const eP = parseFloat(formData.executiveIncentivePercent) || 0;
         const sAmt = Math.round((total * sP) / 100);
         const bAmt = Math.round((total * bP) / 100);
         const totalComm = sAmt + bAmt;
         const execAmt = Math.round((totalComm * eP) / 100);
         return { sAmt, bAmt, total: totalComm, execAmt };
-    }, [formData.totalDealAmount, formData.sellerBrokeragePercent, formData.buyerBrokeragePercent, formData.executiveIncentivePercent]);
+    }, [
+        isRentalMode,
+        formData.ownerBrokerageAmount,
+        formData.tenantBrokerageAmount,
+        formData.totalDealAmount,
+        formData.sellerBrokeragePercent,
+        formData.buyerBrokeragePercent,
+        formData.executiveIncentivePercent,
+    ]);
 
     const handleSave = async () => {
+        const cleanId = (v: any) => (v && /^[a-f0-9]{24}$/i.test(String(v)) ? String(v) : undefined);
+
+        if (isRentalMode && !id) {
+            if (!cleanId(formData.tenantLeadId)) {
+                Alert.alert("Required", "Please select a Tenant Lead for Rental/Lease reservation.");
+                return;
+            }
+            if (!cleanId(formData.property)) {
+                Alert.alert("Required", "Please select a Property Unit with an Active Rental Mandate.");
+                return;
+            }
+            if (!(Number(formData.monthlyRent) > 0)) {
+                Alert.alert("Required", "Please enter a valid Monthly Rent.");
+                return;
+            }
+            setIsSaving(true);
+            try {
+                await createRentalTenancyBooking({
+                    propertyId: cleanId(formData.property),
+                    ...(cleanId(formData.deal) ? { dealId: cleanId(formData.deal) } : {}),
+                    tenantLeadId: cleanId(formData.tenantLeadId),
+                    ...(cleanId(formData.visitBatchId) ? { visitBatchId: cleanId(formData.visitBatchId) } : {}),
+                    ...(cleanId(formData.salesAgent) ? { rmId: cleanId(formData.salesAgent) } : {}),
+                    leaseStartDate: formData.leaseStartDate || new Date().toISOString().split('T')[0],
+                    leaseDurationMonths: Number(formData.leaseDurationMonths || 11),
+                    billingFrequency: formData.billingFrequency || "Monthly",
+                    lockInPeriodMonths: Number(formData.lockInPeriodMonths || 0),
+                    noticePeriodDays: Number(formData.noticePeriodDays || 30),
+                    rentDueDay: Number(formData.rentDueDay || 5),
+                    gracePeriodDays: Number(formData.gracePeriodDays || 5),
+                    lateFeePerDay: Number(formData.lateFeePerDay || 0),
+                    escalationPercent: Number(formData.escalationPercent ?? 5),
+                    monthlyRent: Number(formData.monthlyRent),
+                    maintenanceCharges: Number(formData.maintenanceCharges || 0),
+                    securityDepositAmount: Number(formData.securityDepositAmount || 0),
+                    advanceRentAmount: Number(formData.advanceRentAmount || 0),
+                    reservationHoldHours: Number(formData.reservationHoldHours || 48),
+                    ownerBrokerageAmount: comms.sAmt,
+                    tenantBrokerageAmount: comms.bAmt,
+                    executiveIncentiveAmount: comms.execAmt,
+                });
+                Alert.alert("Success", "Rental Tenancy reserved cleanly.", [
+                    { text: "OK", onPress: () => (router.canGoBack() ? router.back() : router.replace("/(tabs)/bookings")) }
+                ]);
+            } catch (e: any) {
+                Alert.alert("Rental Booking Failed", e?.response?.data?.error || e?.response?.data?.message || e?.message || "Failed to create rental tenancy.");
+            } finally {
+                setIsSaving(false);
+            }
+            return;
+        }
+
         if (!formData.lead || !formData.project) {
             Alert.alert("Error", "Client (Contact) and Project are required.");
             return;
@@ -208,10 +334,9 @@ export default function AddBookingScreen() {
                 const n = Number(v);
                 return Number.isFinite(n) ? n : undefined;
             };
-            const cleanId = (v: any) => (v && /^[a-f0-9]{24}$/i.test(String(v)) ? String(v) : undefined);
 
             const payload: Record<string, any> = {
-                type: formData.type === "Rent" ? "Rent" : "Sale",
+                type: isRentalMode ? formData.type : "Sale",
                 status: formData.status || "Pending",
                 lead: cleanId(formData.lead) || formData.lead,
                 ...(cleanId(formData.deal) ? { dealId: cleanId(formData.deal) } : {}),
@@ -280,35 +405,10 @@ export default function AddBookingScreen() {
             <ScrollView contentContainerStyle={styles.scroll}>
                 {step === 0 && (
                     <FormCard>
-                        <FormSectionHeader title="Client Context" icon="person-outline" color="#2563EB" />
-                        <Text style={[styles.label, { color: ft.mutedText }]}>SEARCH CLIENT (CONTACT)</Text>
-                        <TextInput
-                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, marginBottom: 10 }]}
-                            value={clientSearch}
-                            onChangeText={setClientSearch}
-                            placeholder="Search contact name or mobile..."
-                            placeholderTextColor={ft.mutedText}
-                        />
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-                            {filteredContacts.map(c => {
-                                const selected = formData.lead === c._id;
-                                return (
-                                    <TouchableOpacity
-                                        key={c._id}
-                                        style={[
-                                            styles.chip,
-                                            { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
-                                        ]}
-                                        onPress={() => setFormData({ ...formData, lead: c._id })}
-                                    >
-                                        <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{contactFullName(c)}</Text>
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
-                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>BOOKING TYPE</Text>
-                        <View style={styles.tabRow}>
-                            {["Sale", "Rent"].map(t => {
+                        <FormSectionHeader title={isRentalMode ? "Tenant Lead & Mandate Context" : "Client Context"} icon="person-outline" color="#2563EB" />
+                        <Text style={[styles.label, { color: ft.mutedText }]}>BOOKING TYPE</Text>
+                        <View style={[styles.tabRow, { marginBottom: 18 }]}>
+                            {["Sale", "Rent", "Lease"].map(t => {
                                 const selected = formData.type === t;
                                 return (
                                     <TouchableOpacity
@@ -327,6 +427,92 @@ export default function AddBookingScreen() {
                                 );
                             })}
                         </View>
+                        {isRentalMode && !id && liveMandates.length > 0 && (
+                            <View style={{ marginBottom: 16 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>PREFILL FROM LIVE RENTAL MANDATE (OPTIONAL)</Text>
+                                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+                                    {liveMandates.slice(0, 15).map((m: any) => {
+                                        const propObj = m.propertyId || {};
+                                        const mPropId = extractId(propObj);
+                                        const selected = mPropId && formData.property === mPropId;
+                                        const rentVal = Number(m.expectedRent ?? m.expectedMonthlyRent ?? propObj?.rentPrice?.value ?? 0);
+                                        return (
+                                            <TouchableOpacity
+                                                key={m._id}
+                                                style={[
+                                                    styles.chip,
+                                                    { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
+                                                ]}
+                                                onPress={() => setFormData((prev: any) => ({
+                                                    ...prev,
+                                                    project: extractId(propObj?.projectId) || extractId(m.projectId) || prev.project,
+                                                    property: mPropId || prev.property,
+                                                    unitNumber: propObj?.unitNo || propObj?.unitNumber || prev.unitNumber,
+                                                    deal: extractId(m.dealId) || prev.deal,
+                                                    monthlyRent: rentVal ? String(rentVal) : prev.monthlyRent,
+                                                    securityDepositAmount: String(m.expectedSecurityDeposit || rentVal * 2 || ""),
+                                                    advanceRentAmount: rentVal ? String(rentVal) : prev.advanceRentAmount,
+                                                    leaseDurationMonths: String(m.minimumLeaseMonths || 11),
+                                                    lockInPeriodMonths: String(m.lockInMonths ?? 6),
+                                                    escalationPercent: String(m.escalationPercent ?? 5),
+                                                    maintenanceCharges: String(m.maintenanceCharges ?? 0),
+                                                }))}
+                                            >
+                                                <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>
+                                                    {propObj?.unitNo || propObj?.unitNumber || m.mandateNumber || "Mandate"} · ₹{rentVal.toLocaleString('en-IN')}/mo
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </ScrollView>
+                            </View>
+                        )}
+                        <Text style={[styles.label, { color: ft.mutedText }]}>
+                            {isRentalMode && !id ? "SEARCH TENANT LEAD" : "SEARCH CLIENT (CONTACT)"}
+                        </Text>
+                        <TextInput
+                            style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText, marginBottom: 10 }]}
+                            value={clientSearch}
+                            onChangeText={setClientSearch}
+                            placeholder={isRentalMode && !id ? "Search tenant lead name or mobile..." : "Search contact name or mobile..."}
+                            placeholderTextColor={ft.mutedText}
+                        />
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+                            {isRentalMode && !id ? (
+                                filteredTenantLeads.map((l: any) => {
+                                    const selected = formData.tenantLeadId === l._id;
+                                    const display = `${l.firstName || ""} ${l.lastName || ""}`.trim() || l.name || "Tenant Lead";
+                                    return (
+                                        <TouchableOpacity
+                                            key={l._id}
+                                            style={[
+                                                styles.chip,
+                                                { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
+                                            ]}
+                                            onPress={() => setFormData({ ...formData, tenantLeadId: l._id })}
+                                        >
+                                            <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{display}</Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            ) : (
+                                filteredContacts.map(c => {
+                                    const selected = formData.lead === c._id;
+                                    return (
+                                        <TouchableOpacity
+                                            key={c._id}
+                                            style={[
+                                                styles.chip,
+                                                { backgroundColor: selected ? ft.accentSoft : ft.subBoxBg, borderColor: selected ? ft.accentBlue : ft.cardBorder },
+                                            ]}
+                                            onPress={() => setFormData({ ...formData, lead: c._id })}
+                                        >
+                                            <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>{contactFullName(c)}</Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
+                            )}
+                        </ScrollView>
                         <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>APPLICATION NO. & BOOKING DATE</Text>
                         <View style={{ flexDirection: 'row', gap: 10 }}>
                             <TextInput style={[styles.input, { flex: 1, backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.applicationNo} onChangeText={t => setFormData({ ...formData, applicationNo: t })} placeholder="App No." placeholderTextColor={ft.mutedText} />
@@ -376,69 +562,178 @@ export default function AddBookingScreen() {
                                 })}
                             </ScrollView>
                         )}
-                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>BOOKING STAGE</Text>
-                        <View style={styles.tabRow}>
-                            {["Pending", "Booked", "Agreement"].map(st => {
-                                const selected = formData.status === st;
-                                return (
-                                    <TouchableOpacity
-                                        key={st}
-                                        style={[styles.tab, { backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]}
-                                        onPress={() => setFormData({ ...formData, status: st })}
-                                    >
-                                        <Text style={[styles.tabTxt, { color: selected ? "#fff" : ft.secondaryText }]}>{st}</Text>
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </View>
+                        {isRentalMode && !id ? (
+                            <View style={{ marginTop: 18 }}>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>RESERVATION HOLD WINDOW (HOURS)</Text>
+                                <TextInput
+                                    style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]}
+                                    keyboardType="numeric"
+                                    value={formData.reservationHoldHours}
+                                    onChangeText={t => setFormData({ ...formData, reservationHoldHours: t })}
+                                    placeholder="48"
+                                    placeholderTextColor={ft.mutedText}
+                                />
+                            </View>
+                        ) : (
+                            <>
+                                <Text style={[styles.label, { color: ft.mutedText, marginTop: 18 }]}>BOOKING STAGE</Text>
+                                <View style={styles.tabRow}>
+                                    {["Pending", "Booked", "Agreement"].map(st => {
+                                        const selected = formData.status === st;
+                                        return (
+                                            <TouchableOpacity
+                                                key={st}
+                                                style={[styles.tab, { backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]}
+                                                onPress={() => setFormData({ ...formData, status: st })}
+                                            >
+                                                <Text style={[styles.tabTxt, { color: selected ? "#fff" : ft.secondaryText }]}>{st}</Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+                            </>
+                        )}
                     </FormCard>
                 )}
 
                 {step === 2 && (
                     <FormCard>
-                        <FormSectionHeader title="Financials" icon="wallet-outline" color="#10B981" />
-                        <Text style={[styles.label, { color: ft.mutedText }]}>TOTAL DEAL VALUE</Text>
-                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.totalDealAmount} onChangeText={t => setFormData({ ...formData, totalDealAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
-                        <Text style={[styles.label, { color: ft.mutedText, marginTop: 16 }]}>TOKEN AMOUNT</Text>
-                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.tokenAmount} onChangeText={t => setFormData({ ...formData, tokenAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
-                        <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>AGREEMENT AMOUNT</Text>
-                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.agreementAmount} onChangeText={t => setFormData({ ...formData, agreementAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>AGREEMENT DATE</Text>
-                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.agreementDate} onChangeText={t => setFormData({ ...formData, agreementDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
-                            </View>
-                        </View>
-                        <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>PART PAYMENT</Text>
-                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.partPaymentAmount} onChangeText={t => setFormData({ ...formData, partPaymentAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>FINAL DUE DATE</Text>
-                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.finalPaymentDate} onChangeText={t => setFormData({ ...formData, finalPaymentDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
-                            </View>
-                        </View>
+                        <FormSectionHeader title={isRentalMode ? "Rental Lease Financials" : "Financials"} icon="wallet-outline" color="#10B981" />
+                        {isRentalMode ? (
+                            <>
+                                <View style={{ flexDirection: 'row', gap: 10 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>LEASE START DATE</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.leaseStartDate} onChangeText={t => setFormData({ ...formData, leaseStartDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>DURATION (MONTHS)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.leaseDurationMonths} onChangeText={t => setFormData({ ...formData, leaseDurationMonths: t })} placeholder="11" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>MONTHLY RENT (₹)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.monthlyRent} onChangeText={t => setFormData({ ...formData, monthlyRent: t })} placeholder="₹ 35000" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>SECURITY DEPOSIT (₹)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.securityDepositAmount} onChangeText={t => setFormData({ ...formData, securityDepositAmount: t })} placeholder="₹ 70000" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>ADVANCE RENT (₹)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.advanceRentAmount} onChangeText={t => setFormData({ ...formData, advanceRentAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>MAINTENANCE (₹)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.maintenanceCharges} onChangeText={t => setFormData({ ...formData, maintenanceCharges: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                                <Text style={[styles.label, { color: ft.mutedText, marginTop: 14 }]}>BILLING FREQUENCY</Text>
+                                <View style={styles.tabRow}>
+                                    {["Monthly", "Quarterly", "Half-Yearly", "Yearly"].map(freq => {
+                                        const selected = formData.billingFrequency === freq;
+                                        return (
+                                            <TouchableOpacity
+                                                key={freq}
+                                                style={[styles.tab, { padding: 8, backgroundColor: selected ? ft.accentBlueSolid : ft.subBoxBg, borderColor: selected ? ft.accentBlueSolid : ft.cardBorder }]}
+                                                onPress={() => setFormData({ ...formData, billingFrequency: freq })}
+                                            >
+                                                <Text style={[styles.tabTxt, { fontSize: 10, color: selected ? "#fff" : ft.secondaryText }]}>{freq}</Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+                                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>LOCK-IN (MO)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.lockInPeriodMonths} onChangeText={t => setFormData({ ...formData, lockInPeriodMonths: t })} placeholder="6" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>NOTICE (DAYS)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.noticePeriodDays} onChangeText={t => setFormData({ ...formData, noticePeriodDays: t })} placeholder="30" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>ESCALATION (%)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.escalationPercent} onChangeText={t => setFormData({ ...formData, escalationPercent: t })} placeholder="5" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                                <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>RENT DUE DAY</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.rentDueDay} onChangeText={t => setFormData({ ...formData, rentDueDay: t })} placeholder="5" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>GRACE (DAYS)</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.gracePeriodDays} onChangeText={t => setFormData({ ...formData, gracePeriodDays: t })} placeholder="5" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>LATE FEE / DAY</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.lateFeePerDay} onChangeText={t => setFormData({ ...formData, lateFeePerDay: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                            </>
+                        ) : (
+                            <>
+                                <Text style={[styles.label, { color: ft.mutedText }]}>TOTAL DEAL VALUE</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.totalDealAmount} onChangeText={t => setFormData({ ...formData, totalDealAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
+                                <Text style={[styles.label, { color: ft.mutedText, marginTop: 16 }]}>TOKEN AMOUNT</Text>
+                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.tokenAmount} onChangeText={t => setFormData({ ...formData, tokenAmount: t })} placeholder="₹ 0.00" placeholderTextColor={ft.mutedText} />
+                                <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>AGREEMENT AMOUNT</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.agreementAmount} onChangeText={t => setFormData({ ...formData, agreementAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>AGREEMENT DATE</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.agreementDate} onChangeText={t => setFormData({ ...formData, agreementDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                                <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>PART PAYMENT</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.partPaymentAmount} onChangeText={t => setFormData({ ...formData, partPaymentAmount: t })} placeholder="₹ 0" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={[styles.label, { color: ft.mutedText }]}>FINAL DUE DATE</Text>
+                                        <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} value={formData.finalPaymentDate} onChangeText={t => setFormData({ ...formData, finalPaymentDate: t })} placeholder="YYYY-MM-DD" placeholderTextColor={ft.mutedText} />
+                                    </View>
+                                </View>
+                            </>
+                        )}
                     </FormCard>
                 )}
 
                 {step === 3 && (
                     <FormCard>
                         <FormSectionHeader title="Brokerage & Partner" icon="cash-outline" color="#D97706" />
-                        <View style={{ flexDirection: 'row', gap: 10 }}>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>SELLER BROKERAGE (%)</Text>
-                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.sellerBrokeragePercent} onChangeText={t => setFormData({ ...formData, sellerBrokeragePercent: t })} placeholder="e.g. 1" placeholderTextColor={ft.mutedText} />
-                                <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>≈ ₹{comms.sAmt.toLocaleString('en-IN')}</Text>
+                        {isRentalMode ? (
+                            <View style={{ flexDirection: 'row', gap: 10 }}>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={[styles.label, { color: ft.mutedText }]}>OWNER BROKERAGE (₹)</Text>
+                                    <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.ownerBrokerageAmount} onChangeText={t => setFormData({ ...formData, ownerBrokerageAmount: t })} placeholder="e.g. 15000" placeholderTextColor={ft.mutedText} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={[styles.label, { color: ft.mutedText }]}>TENANT BROKERAGE (₹)</Text>
+                                    <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.tenantBrokerageAmount} onChangeText={t => setFormData({ ...formData, tenantBrokerageAmount: t })} placeholder="e.g. 15000" placeholderTextColor={ft.mutedText} />
+                                </View>
                             </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={[styles.label, { color: ft.mutedText }]}>BUYER BROKERAGE (%)</Text>
-                                <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.buyerBrokeragePercent} onChangeText={t => setFormData({ ...formData, buyerBrokeragePercent: t })} placeholder="e.g. 1" placeholderTextColor={ft.mutedText} />
-                                <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>≈ ₹{comms.bAmt.toLocaleString('en-IN')}</Text>
+                        ) : (
+                            <View style={{ flexDirection: 'row', gap: 10 }}>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={[styles.label, { color: ft.mutedText }]}>SELLER BROKERAGE (%)</Text>
+                                    <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.sellerBrokeragePercent} onChangeText={t => setFormData({ ...formData, sellerBrokeragePercent: t })} placeholder="e.g. 1" placeholderTextColor={ft.mutedText} />
+                                    <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>≈ ₹{comms.sAmt.toLocaleString('en-IN')}</Text>
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={[styles.label, { color: ft.mutedText }]}>BUYER BROKERAGE (%)</Text>
+                                    <TextInput style={[styles.input, { backgroundColor: ft.inputBg, borderColor: ft.cardBorder, color: ft.primaryText }]} keyboardType="numeric" value={formData.buyerBrokeragePercent} onChangeText={t => setFormData({ ...formData, buyerBrokeragePercent: t })} placeholder="e.g. 1" placeholderTextColor={ft.mutedText} />
+                                    <Text style={{ color: ft.mutedText, fontSize: 11, marginTop: 4 }}>≈ ₹{comms.bAmt.toLocaleString('en-IN')}</Text>
+                                </View>
                             </View>
-                        </View>
+                        )}
                         <View style={{ marginTop: 14, padding: 12, borderRadius: 12, backgroundColor: ft.subBoxBg, borderWidth: 1, borderColor: ft.cardBorder }}>
                             <Text style={{ fontSize: 11, fontWeight: '700', color: ft.mutedText }}>TOTAL EXPECTED COMMISSION</Text>
                             <Text style={{ fontSize: 18, fontWeight: '900', color: ft.accentBlue, marginTop: 4 }}>₹{comms.total.toLocaleString('en-IN')}</Text>
@@ -500,17 +795,30 @@ export default function AddBookingScreen() {
 
                 {step === 5 && (
                     <FormCard>
-                        <FormSectionHeader title="Confirm Booking Summary" icon="checkmark-done-outline" color="#10B981" />
-                        {[
-                            { label: "Client", value: contactFullName(contacts.find(c => c._id === formData.lead)) || formData.lead || "Not selected" },
-                            { label: "Type / Stage", value: `${formData.type} • ${formData.status}` },
-                            { label: "Project", value: projects.find(p => p._id === formData.project)?.name || "Not selected" },
-                            { label: "Unit No", value: formData.unitNumber || "Not specified" },
-                            { label: "Total Deal Value", value: formData.totalDealAmount ? `₹${Number(formData.totalDealAmount).toLocaleString('en-IN')}` : "—" },
-                            { label: "Token Amount", value: formData.tokenAmount ? `₹${Number(formData.tokenAmount).toLocaleString('en-IN')}` : "—" },
-                            { label: "Total Commission", value: `₹${comms.total.toLocaleString('en-IN')}` },
-                            { label: "Sales Agent", value: users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.fullName || users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.name || "Unassigned" },
-                        ].map((row, idx) => (
+                        <FormSectionHeader title={isRentalMode ? "Confirm Rental Reservation Summary" : "Confirm Booking Summary"} icon="checkmark-done-outline" color="#10B981" />
+                        {(isRentalMode
+                            ? [
+                                { label: "Tenant Lead", value: (() => { const l = tenantLeads.find((x: any) => x._id === formData.tenantLeadId); return l ? `${l.firstName || ""} ${l.lastName || ""}`.trim() || l.name : (formData.tenantLeadId || "Not selected"); })() },
+                                { label: "Type / Frequency", value: `${formData.type} • ${formData.billingFrequency}` },
+                                { label: "Project", value: projects.find(p => p._id === formData.project)?.name || "Not selected" },
+                                { label: "Unit No", value: formData.unitNumber || "Not specified" },
+                                { label: "Lease Start / Term", value: `${formData.leaseStartDate || "—"} (${formData.leaseDurationMonths || 11} mos)` },
+                                { label: "Monthly Rent", value: formData.monthlyRent ? `₹${Number(formData.monthlyRent).toLocaleString('en-IN')}/mo` : "—" },
+                                { label: "Security Deposit", value: formData.securityDepositAmount ? `₹${Number(formData.securityDepositAmount).toLocaleString('en-IN')}` : "—" },
+                                { label: "Total Brokerage", value: `₹${comms.total.toLocaleString('en-IN')}` },
+                                { label: "RM", value: users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.fullName || users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.name || "Current RM" },
+                            ]
+                            : [
+                                { label: "Client", value: contactFullName(contacts.find(c => c._id === formData.lead)) || formData.lead || "Not selected" },
+                                { label: "Type / Stage", value: `${formData.type} • ${formData.status}` },
+                                { label: "Project", value: projects.find(p => p._id === formData.project)?.name || "Not selected" },
+                                { label: "Unit No", value: formData.unitNumber || "Not specified" },
+                                { label: "Total Deal Value", value: formData.totalDealAmount ? `₹${Number(formData.totalDealAmount).toLocaleString('en-IN')}` : "—" },
+                                { label: "Token Amount", value: formData.tokenAmount ? `₹${Number(formData.tokenAmount).toLocaleString('en-IN')}` : "—" },
+                                { label: "Total Commission", value: `₹${comms.total.toLocaleString('en-IN')}` },
+                                { label: "Sales Agent", value: users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.fullName || users.find((u: any) => (u._id || u.id) === formData.salesAgent)?.name || "Unassigned" },
+                            ]
+                        ).map((row, idx) => (
                             <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: ft.cardBorder }}>
                                 <Text style={{ color: ft.mutedText, fontSize: 12, fontWeight: '700' }}>{row.label}</Text>
                                 <Text style={{ color: ft.primaryText, fontSize: 13, fontWeight: '800' }}>{row.value}</Text>

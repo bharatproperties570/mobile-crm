@@ -499,4 +499,46 @@ describe('DealDetailScreen Document Lifecycle UX (M16-R2.24 WP2)', () => {
       expect(getAllByText('Ramesh Verma')).toHaveLength(1);
     });
   });
+
+  it('renders Rental & Lease Commercials in Financial tab and hides Net Landed Cost Sheet on Rent deals', async () => {
+    (getDealById as jest.Mock).mockResolvedValue({
+      success: true,
+      data: {
+        _id: 'deal-rent-200',
+        dealNo: 'RENT-2026-09',
+        projectName: 'Central Park Flower Valley',
+        unitNo: 'C-802',
+        stage: 'Open',
+        intent: { _id: 'intent-rent', lookup_value: 'Rent' },
+        price: 42000,
+        financialDetails: {
+          monthlyRent: 42000,
+          securityDeposit: 84000,
+          leaseTermMonths: 11,
+          lockInMonths: 6,
+          escalationPercent: 5,
+        },
+        rentalConfig: {
+          maintenanceCharges: 3200,
+          preferredTenantType: 'Family',
+        },
+      },
+    });
+
+    const { getByText, queryByText } = render(<DealDetailScreen />);
+
+    await waitFor(() => expect(getByText('Financial')).toBeTruthy(), { timeout: 4000 });
+    fireEvent.press(getByText('Financial'));
+
+    await waitFor(() => {
+      expect(getByText('Rental & Lease Commercials')).toBeTruthy();
+      expect(getByText('Monthly Rent')).toBeTruthy();
+      expect(getByText('Security Deposit')).toBeTruthy();
+      expect(getByText('₹42,000')).toBeTruthy();
+      expect(getByText('₹84,000')).toBeTruthy();
+      expect(getByText('11 Months')).toBeTruthy();
+      expect(getByText('Reserve / Convert to Rental Tenancy')).toBeTruthy();
+    });
+    expect(queryByText('Net Landed Cost Sheet')).toBeNull();
+  });
 });

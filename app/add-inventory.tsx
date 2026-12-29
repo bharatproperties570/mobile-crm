@@ -146,7 +146,7 @@ interface InventoryForm {
     occupationDate: string; ageOfConstruction: string; possessionStatus: string; furnishType: string; furnishedItems: string; locationSearch: string;
     address: { country: string; state: string; city: string; location: string; tehsil: string; postOffice: string; pincode: string; hNo: string; street: string; area: string; };
     owners: OwnerLink[]; userId?: string; assignment?: string; assignedTo: string; team: string; teams: string[]; status: string; intent: string; visibleTo: string;
-    sizeLabel?: string;
+    sizeLabel?: string; expectedRent: string; leasePrice: string;
 }
 
 const INITIAL: InventoryForm = {
@@ -160,7 +160,7 @@ const INITIAL: InventoryForm = {
     address: { country: "", state: "", city: "", location: "", tehsil: "", postOffice: "", pincode: "", hNo: "", street: "", area: "" },
     owners: [],
     assignedTo: "", team: "", teams: [], status: "Available", intent: "Sell", visibleTo: "Everyone",
-    sizeLabel: "",
+    sizeLabel: "", expectedRent: "", leasePrice: "",
 };
 
 export default function AddInventoryScreen() {
@@ -333,8 +333,15 @@ export default function AddInventoryScreen() {
                             team: extractId(inv.team),
                             teams: Array.isArray(inv.teams) ? inv.teams.map(extractId).filter(Boolean) : (inv.team ? [extractId(inv.team)].filter(Boolean) : []),
                             status: extractLabel(inv.status) || "Available",
-                            intent: extractLabel(primaryIntent) || "Sell",
+                            intent: (() => {
+                                const raw = extractLabel(primaryIntent) || "Sell";
+                                if (/lease/i.test(raw)) return "Lease";
+                                if (/rent/i.test(raw)) return "Rent";
+                                return "Sell";
+                            })(),
                             visibleTo: inv.visibleTo || "Everyone",
+                            expectedRent: inv.rentPrice?.value != null ? String(inv.rentPrice.value) : (inv.expectedRent != null ? String(inv.expectedRent) : ""),
+                            leasePrice: inv.leasePrice?.value != null ? String(inv.leasePrice.value) : "",
                         });
                         if (inv.sizeId || inv.sizeConfig) setSelectedSizeId(extractId(inv.sizeId || inv.sizeConfig));
                     }
@@ -381,6 +388,10 @@ export default function AddInventoryScreen() {
                 return match ? match._id : value;
             };
 
+            const isRentalIntent = form.intent === "Rent" || form.intent === "Lease";
+            const parsedRent = parseFloat(String(form.expectedRent || "0").replace(/[^0-9.]/g, "")) || 0;
+            const parsedLease = parseFloat(String(form.leasePrice || "0").replace(/[^0-9.]/g, "")) || 0;
+
             const payload = {
                 ...form,
                 unitNumber: form.unitNo,
@@ -390,6 +401,10 @@ export default function AddInventoryScreen() {
                 unitType: resolveId('UnitType', form.unitType),
                 status: resolveId('Status', form.status),
                 intent: [resolveId('Intent', form.intent || "Sell")], // Wrap in array for backend Intent field
+                ...(isRentalIntent && parsedRent > 0 ? { rentPrice: { value: parsedRent, currency: 'INR' } } : {}),
+                ...(form.intent === "Lease" && (parsedLease > 0 || parsedRent > 0)
+                    ? { leasePrice: { value: parsedLease > 0 ? parsedLease : parsedRent, currency: 'INR' } }
+                    : {}),
                 facing: resolveId('Facing', form.facing),
                 direction: resolveId('Direction', form.direction),
                 roadWidth: resolveId('RoadWidth', form.roadWidth),
@@ -453,8 +468,41 @@ export default function AddInventoryScreen() {
         switch (step) {
             case 0: return (
                 <FadeInView key="step0">
-                    <SectionHeader title="Basic Unit Details" icon="🏢" subtitle="Category and reference info" />
+                    <SectionHeader title="Basic Unit Details" icon="🏢" subtitle="Intent, category and reference info" />
                     <View style={[styles.card, { backgroundColor: theme.cardBg, borderColor: theme.border }]}>
+                        <Field label="Listing Intent" required>
+                            <SelectButton
+                                value={form.intent}
+                                options={['Sell', 'Rent', 'Lease'].map(i => ({ label: i === 'Sell' ? 'For Sale' : i === 'Rent' ? 'For Rent' : 'Commercial Lease', value: i }))}
+                                onSelect={(val) => setForm(f => ({ ...f, intent: val }))}
+                            />
+                        </Field>
+                        {(form.intent === "Rent" || form.intent === "Lease") && (
+                            <View style={{ backgroundColor: '#2563EB10', borderColor: '#2563EB35', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 14 }}>
+                                <Field label={form.intent === "Lease" ? "Expected Monthly Lease (₹)" : "Expected Monthly Rent (₹)"}>
+                                    <Input
+                                        label="Expected Monthly Rent"
+                                        value={form.expectedRent}
+                                        onChangeText={(t) => setForm(f => ({ ...f, expectedRent: t.replace(/[^0-9.]/g, '') }))}
+                                        placeholder="e.g. 35000"
+                                        keyboardType="numeric"
+                                        icon="cash-outline"
+                                    />
+                                </Field>
+                                {form.intent === "Lease" && (
+                                    <Field label="Lease Rate / Annual Value (₹ optional)">
+                                        <Input
+                                            label="Lease Value"
+                                            value={form.leasePrice}
+                                            onChangeText={(t) => setForm(f => ({ ...f, leasePrice: t.replace(/[^0-9.]/g, '') }))}
+                                            placeholder="e.g. 420000"
+                                            keyboardType="numeric"
+                                            icon="pricetag-outline"
+                                        />
+                                    </Field>
+                                )}
+                            </View>
+                        )}
                         <Field label="Category" required><SelectButton value={form.category} options={['Residential', 'Commercial', 'Industrial', 'Agricultural', 'Institutional'].map(c => ({ label: c, value: c }))} onSelect={(val) => setForm(f => ({ ...f, category: val, subCategory: "", unitType: "", builtupDetail: "", builtupType: "" }))} /></Field>
                         <Field label="Sub Category" required><SelectButton value={form.subCategory} options={(propertyConfig?.[form.category]?.subCategories || []).map((sc: any) => { const n = typeof sc === 'string' ? sc : (sc.name || sc.lookup_value || String(sc)); return { label: n, value: n }; })} onSelect={(val) => setForm(f => ({ ...f, subCategory: val, unitType: "", builtupDetail: "", builtupType: "" }))} /></Field>
                         <Field label="Project Name" required>
