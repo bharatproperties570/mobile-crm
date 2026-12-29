@@ -41,7 +41,7 @@ import { useAppWidth } from "@/utils/responsive";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
-const TABS = ["Activities", "Overview", "Address", "Employees", "Deals", "Inventory", "Projects"];
+const TABS = ["Activities", "Overview", "Address", "Employees", "Deals", "Inventory", "Projects", "Rental"];
 
 const formatCurrency = (value: number) => {
     if (!value) return "₹0";
@@ -128,6 +128,12 @@ export default function CompanyDetailScreen() {
     const [deals, setDeals] = useState<any[]>(() => initialCached?.deals || []);
     const [employees, setEmployees] = useState<any[]>(() => initialCached?.employees || initialSeeded?.employees || []);
     const [activities, setActivities] = useState<any[]>(() => initialCached?.activities || []);
+    const [rentalSummary, setRentalSummary] = useState<{
+        contactCount: number;
+        mandates: any[];
+        tenancies: any[];
+        statements: any[];
+    } | null>(() => initialCached?.rentalSummary || null);
 
     const lastFetchRef = useRef<number>(0);
     const lastFetchedIdRef = useRef<string | null>(null);
@@ -144,7 +150,7 @@ export default function CompanyDetailScreen() {
             const empIdsString = empIds.join(",");
 
             const nextErrors: Record<string, string | null> = {};
-            const [projRes, actRes, assetsRes, dRes, iRes] = await Promise.all([
+            const [projRes, actRes, assetsRes, dRes, iRes, rentalRes] = await Promise.all([
                 api.get(`/projects`, { params: { developerId: compId } }).catch((e: any) => {
                     nextErrors.projects = e?.message || "Failed to load company projects";
                     return { data: { data: [] } };
@@ -169,7 +175,10 @@ export default function CompanyDetailScreen() {
                           return { data: { records: [] } };
                       })
                     : Promise.resolve({ data: { records: [] } }),
+                api.get(`/rental/companies/${compId}/summary`).catch(() => ({ data: { data: null } })),
             ]);
+            const fetchedRental = rentalRes?.data?.data || null;
+            setRentalSummary(fetchedRental);
             setTabErrors(nextErrors);
 
             const projs = projRes.data?.data || [];
@@ -252,6 +261,7 @@ export default function CompanyDetailScreen() {
                 deals: fetchedDeals,
                 employees: emps,
                 activities: nextActs,
+                rentalSummary: fetchedRental,
                 timestamp: Date.now(),
             }).catch(() => {});
         } catch (err) {
@@ -278,6 +288,7 @@ export default function CompanyDetailScreen() {
                 if (snap.deals) setDeals(snap.deals);
                 if (snap.employees) setEmployees(snap.employees);
                 if (snap.activities) setActivities(snap.activities);
+                if (snap.rentalSummary) setRentalSummary(snap.rentalSummary);
                 hasRenderedRef.current = true;
                 setLoading(false);
             } else {
@@ -1026,6 +1037,105 @@ export default function CompanyDetailScreen() {
                                         </Text>
                                     </TouchableOpacity>
                                 ))
+                            )}
+                        </DetailCard>
+                    </ScrollView>
+                </LazyDetailTab>
+
+                {/* 7. Corporate Rental Portfolio */}
+                <LazyDetailTab active={shouldRenderTab(7)} width={appWidth} style={styles.tabContent}>
+                    <ScrollView contentContainerStyle={styles.innerScroll} showsVerticalScrollIndicator={false}>
+                        <DetailCard>
+                            <DetailSectionHeader
+                                title={`Corporate Rental Portfolio (${rentalSummary?.contactCount ?? 0} Linked Contacts)`}
+                                icon="key-outline"
+                                color="#0F766E"
+                                count={(rentalSummary?.tenancies?.length || 0) + (rentalSummary?.mandates?.length || 0)}
+                            />
+                            <View style={{ flexDirection: "row", gap: 10, marginBottom: 14 }}>
+                                <View style={[styles.listItemCard, { flex: 1, marginBottom: 0, borderColor: theme.border, backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F0FDFA" }]}>
+                                    <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: "700" }}>Mandates</Text>
+                                    <Text style={{ fontSize: 18, fontWeight: "900", color: "#0F766E" }}>
+                                        {rentalSummary?.mandates?.length || 0}
+                                    </Text>
+                                </View>
+                                <View style={[styles.listItemCard, { flex: 1, marginBottom: 0, borderColor: theme.border, backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#EFF6FF" }]}>
+                                    <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: "700" }}>Leases</Text>
+                                    <Text style={{ fontSize: 18, fontWeight: "900", color: "#1D4ED8" }}>
+                                        {rentalSummary?.tenancies?.length || 0}
+                                    </Text>
+                                </View>
+                                <View style={[styles.listItemCard, { flex: 1, marginBottom: 0, borderColor: theme.border, backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F5F3FF" }]}>
+                                    <Text style={{ fontSize: 11, color: theme.textLight, fontWeight: "700" }}>Statements</Text>
+                                    <Text style={{ fontSize: 18, fontWeight: "900", color: "#6D28D9" }}>
+                                        {rentalSummary?.statements?.length || 0}
+                                    </Text>
+                                </View>
+                            </View>
+
+                            {(rentalSummary?.tenancies || []).length === 0 && (rentalSummary?.mandates || []).length === 0 ? (
+                                <DetailEmptyBox icon="key-outline" message="No corporate rental mandates or leases linked yet." />
+                            ) : (
+                                <>
+                                    {(rentalSummary?.tenancies || []).map((t: any, idx: number) => (
+                                        <TouchableOpacity
+                                            key={t._id || `ten-${idx}`}
+                                            style={[
+                                                styles.listItemCard,
+                                                { backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC", borderColor: theme.border },
+                                            ]}
+                                            onPress={() =>
+                                                t.bookingId?._id
+                                                    ? router.push(`/booking-detail?id=${t.bookingId._id}` as any)
+                                                    : router.push(`/(tabs)/bookings?type=Rental` as any)
+                                            }
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    {t.tenancyNumber || "Lease"} · {t.propertyId?.projectName || "Property"}{" "}
+                                                    {t.propertyId?.unitNo || t.propertyId?.unitNumber || ""}
+                                                </Text>
+                                                <Text style={{ fontSize: 11, fontWeight: "800", color: "#059669" }}>
+                                                    {t.status || "Active"}
+                                                </Text>
+                                            </View>
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                Rent: {formatCurrency(Number(t.monthlyRent || 0))}/mo
+                                                {t.tenantContactId?.name ? ` · Tenant: ${t.tenantContactId.name}` : ""}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                    {(rentalSummary?.mandates || []).map((m: any, idx: number) => (
+                                        <TouchableOpacity
+                                            key={m._id || `mnd-${idx}`}
+                                            style={[
+                                                styles.listItemCard,
+                                                { backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC", borderColor: theme.border },
+                                            ]}
+                                            onPress={() =>
+                                                m.dealId
+                                                    ? router.push(`/deal-detail?id=${m.dealId}` as any)
+                                                    : m.propertyId?._id
+                                                      ? router.push(`/inventory-detail?id=${m.propertyId._id}` as any)
+                                                      : undefined
+                                            }
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    {m.mandateNumber || "Mandate"} · {m.propertyId?.projectName || "Unit"}{" "}
+                                                    {m.propertyId?.unitNo || m.propertyId?.unitNumber || ""}
+                                                </Text>
+                                                <Text style={{ fontSize: 11, fontWeight: "800", color: "#0F766E" }}>
+                                                    {m.status || "Draft"}
+                                                </Text>
+                                            </View>
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                Expected Rent: {formatCurrency(Number(m.expectedMonthlyRent || 0))}/mo
+                                                {m.ownerContactId?.name ? ` · Owner: ${m.ownerContactId.name}` : ""}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </>
                             )}
                         </DetailCard>
                     </ScrollView>

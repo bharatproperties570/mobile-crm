@@ -303,6 +303,18 @@ export default function RentalFieldWorkspaceScreen() {
                     </TouchableOpacity>
                 </View>
 
+                <View style={{ backgroundColor: '#F0FDFA', borderBottomWidth: 1, borderBottomColor: '#99F6E4', paddingHorizontal: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F766E', flex: 1 }}>
+                        Unified inside Home &amp; Activities &rarr; My Field Today
+                    </Text>
+                    <TouchableOpacity
+                        onPress={() => router.replace('/(tabs)/activities?field=today' as any)}
+                        style={{ backgroundColor: '#0F766E', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}
+                    >
+                        <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>Open in Activities &rarr;</Text>
+                    </TouchableOpacity>
+                </View>
+
                 <View style={[styles.searchContainer, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
                     <View style={[styles.searchBox, { backgroundColor: theme.background, borderColor: theme.border }]}>
                         <Ionicons name="search" size={15} color={theme.textMuted} />

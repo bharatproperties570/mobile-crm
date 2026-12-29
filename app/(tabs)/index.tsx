@@ -1357,10 +1357,10 @@ export default function MissionControlScreen() {
                     </View>
                     <TouchableOpacity
                         style={{ backgroundColor: isDark ? 'rgba(15, 118, 110, 0.25)' : '#0F766E18', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 }}
-                        onPress={() => router.push('/(tabs)/rental-field' as any)}
+                        onPress={() => router.push('/(tabs)/activities?field=today' as any)}
                     >
                         <Text style={{ color: isDark ? '#5EEAD4' : '#0F766E', fontSize: 11, fontWeight: '800' }}>
-                            OPEN HUB
+                            FIELD QUEUE
                         </Text>
                     </TouchableOpacity>
                 </View>
@@ -1382,7 +1382,7 @@ export default function MissionControlScreen() {
                                 ? (isDark ? 'rgba(248, 113, 113, 0.35)' : '#FCA5A5')
                                 : (isDark ? 'rgba(251, 191, 36, 0.35)' : '#FCD34D'),
                         }}
-                        onPress={() => router.push('/(tabs)/rental-field' as any)}
+                        onPress={() => router.push('/(tabs)/activities?field=today' as any)}
                     >
                         <Ionicons
                             name={isErrorQueue ? 'alert-circle' : 'cloud-upload-outline'}
@@ -1434,10 +1434,10 @@ export default function MissionControlScreen() {
                         justifyContent: 'center',
                         gap: 8,
                     }}
-                    onPress={() => router.push('/(tabs)/rental-field' as any)}
+                    onPress={() => router.push('/(tabs)/activities?field=today' as any)}
                 >
                     <Ionicons name="key-outline" size={18} color="#fff" />
-                    <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800' }}>Open Rental Field Workspace</Text>
+                    <Text style={{ color: '#fff', fontSize: 14, fontWeight: '800' }}>Open My Field Today (Activities)</Text>
                 </TouchableOpacity>
             </View>
         );

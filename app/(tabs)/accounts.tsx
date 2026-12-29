@@ -4,7 +4,7 @@ import {
     RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import api from "@/services/api";
@@ -62,8 +62,18 @@ export default function AccountsScreen() {
     const [hubVisible, setHubVisible] = useState(false);
     const slideAnim = useRef(new Animated.Value(350)).current;
 
+    const ALLOWED_ACCOUNT_TABS = ['sale', 'collections', 'statements', 'settlements', 'incentives'] as const;
+    const { mode: paramMode } = useLocalSearchParams<{ mode?: string }>();
     const [statsCollectedTotal, setStatsCollectedTotal] = useState<number | null>(null);
-    const [accountTab, setAccountTab] = useState<'sale' | AccountsRentalMode>('sale');
+    const [accountTab, setAccountTab] = useState<'sale' | AccountsRentalMode>(() =>
+        ALLOWED_ACCOUNT_TABS.includes(paramMode as any) ? (paramMode as 'sale' | AccountsRentalMode) : 'sale'
+    );
+
+    useEffect(() => {
+        if (paramMode && ALLOWED_ACCOUNT_TABS.includes(paramMode as any)) {
+            setAccountTab(paramMode as 'sale' | AccountsRentalMode);
+        }
+    }, [paramMode]);
 
     const fetchCollectedStats = useCallback(async () => {
         const res = await safeApiCallSingle<any>(() => api.get("/bookings/dashboard/stats"));

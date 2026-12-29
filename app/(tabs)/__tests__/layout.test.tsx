@@ -73,8 +73,10 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
     expect(navigate).toHaveBeenCalledWith('leads');
   });
 
-  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Company -> Inventory -> Bookings and keeps Rental Ops last', () => {
-    expect(TABS_CONFIG[TABS_CONFIG.length - 1].name).toBe('rental-field');
+  it('orders Home -> Activities -> Leads -> Deals -> Contacts -> Company -> Inventory -> Bookings -> Accounts without standalone rental-field tab', () => {
+    const tabNames = TABS_CONFIG.map((t) => t.name);
+    expect(tabNames).not.toContain('rental-field');
+    expect(tabNames).toContain('accounts');
 
     const unsortedRoutes = [...routes].reverse();
     const { getAllByRole } = render(
@@ -87,7 +89,7 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
 
     const tabs = getAllByRole('tab');
     const labels = tabs.map((t: any) => t.props.accessibilityLabel);
-    expect(labels.slice(0, 8)).toEqual([
+    expect(labels.slice(0, 9)).toEqual([
       'Home',
       'Activities',
       'Leads',
@@ -96,8 +98,8 @@ describe('CustomTabBar (Main Bottom Menu)', () => {
       'Company',
       'Inventory',
       'Bookings',
+      'Accounts',
     ]);
-    expect(labels[labels.length - 1]).toBe('Rental Ops');
   });
 
   it('renders cleanly in Black/Dark theme (#121212)', () => {

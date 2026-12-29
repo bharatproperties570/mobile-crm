@@ -23,7 +23,7 @@ export function RentalScreenHeader({ title, subtitle, rightBadge, onRefresh }: R
         if (navigation.canGoBack()) {
             router.back();
         } else {
-            router.replace('/(tabs)/rental-field' as any);
+            router.replace('/(tabs)/activities?field=today' as any);
         }
     };
 

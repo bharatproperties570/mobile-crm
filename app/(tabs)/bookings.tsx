@@ -21,6 +21,7 @@ import { printBookingDocument } from "@/utils/bookingPrint";
 import PaymentScheduleDrawer from "./bookings/PaymentScheduleDrawer";
 import BookingFilterModal from "./bookings/BookingFilterModal";
 import { refreshOverdueRentSchedules, expireOverdueReservations, generateRentObligations } from "@/services/rentalField.service";
+import { getRentalCommandTelemetry } from "@/services/dashboard.service";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import {
     BOOKING_BUILTIN_VIEWS,
@@ -241,7 +242,7 @@ function FunnelBar({ label, value, max, color, isDark, primaryText }: any) {
 // ==========================================
 export default function BookingsScreen() {
     const router = useRouter();
-    const { bookingId: paramBookingId } = useLocalSearchParams<{ bookingId?: string }>();
+    const { bookingId: paramBookingId, type: paramType, view: paramView } = useLocalSearchParams<{ bookingId?: string; type?: string; view?: string }>();
     const themeCtx = useTheme() as any;
     const { theme } = themeCtx;
     const accents = resolveThemeAccents(themeCtx);
@@ -258,14 +259,42 @@ export default function BookingsScreen() {
     const mutedText = isDark ? (theme?.textMuted || theme?.textLight || '#94A3B8') : (theme?.textLight || theme?.textMuted || '#64748B');
     const accentBlue = accents.primary;
 
-    const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>('Deals');
+    const normalizeBookingView = (raw?: string): 'Deals' | 'Ledger' | 'Analytics' => {
+        const lower = String(raw || '').toLowerCase();
+        if (lower === 'analytics') return 'Analytics';
+        if (lower === 'ledger') return 'Ledger';
+        return 'Deals';
+    };
+
+    const [viewState, setViewState] = useState<'Deals' | 'Ledger' | 'Analytics'>(() => normalizeBookingView(paramView));
     const [rentalBatchBusy, setRentalBatchBusy] = useState('');
+    const [rentalTelemetry, setRentalTelemetry] = useState<any>(null);
     const [stats, setStats] = useState<any>(null);
     const [facets, setFacets] = useState<any>(null);
     const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
 
     // Filter & Sort State (aligned with Web CRM Post-Sales Filters)
-    const [activeFilters, setActiveFilters] = useState<BookingFilters>({ ...DEFAULT_BOOKING_FILTERS });
+    const [activeFilters, setActiveFilters] = useState<BookingFilters>(() => ({
+        ...DEFAULT_BOOKING_FILTERS,
+        type: paramType === 'Rental' || paramType === 'Sale' ? paramType : DEFAULT_BOOKING_FILTERS.type,
+    }));
+
+    useEffect(() => {
+        if (paramView) {
+            setViewState(normalizeBookingView(paramView));
+        }
+        if (paramType === 'Rental' || paramType === 'Sale') {
+            setActiveFilters((prev) => (prev.type === paramType ? prev : { ...prev, type: paramType }));
+        }
+    }, [paramView, paramType]);
+
+    useEffect(() => {
+        if (viewState !== 'Analytics' || typeof getRentalCommandTelemetry !== 'function') return;
+        const periodKey = new Date().toISOString().slice(0, 7);
+        getRentalCommandTelemetry(periodKey)
+            .then((telemetry) => setRentalTelemetry(telemetry))
+            .catch(() => {});
+    }, [viewState]);
     const [sortConfig, setSortConfig] = useState<BookingSortConfig>({ ...DEFAULT_BOOKING_SORT });
     const [isFilterModalVisible, setFilterModalVisible] = useState(false);
     const [isSortModalVisible, setSortModalVisible] = useState(false);
@@ -802,7 +831,7 @@ export default function BookingsScreen() {
                         <FunnelBar label="Registry" value={stats?.registryCount || 0} max={maxFunnel} color="#10B981" isDark={isDark} primaryText={primaryText} />
                     </View>
 
-                    <View style={{ flexDirection: 'row', gap: 12 }}>
+                    <View style={{ flexDirection: 'row', gap: 12, marginBottom: 16 }}>
                         <View style={[styles.card, { flex: 1, backgroundColor: cardBg, borderColor: cardBorder }]}>
                             <Text style={{ fontSize: 24, fontWeight: '800', color: primaryText }}>{stats?.totalBookings ?? stats?.totalCount ?? 0}</Text>
                             <Text style={{ fontSize: 12, color: mutedText, marginTop: 4, fontWeight: '600' }}>Total Active Deals</Text>
@@ -814,6 +843,58 @@ export default function BookingsScreen() {
                                     : 0}%
                             </Text>
                             <Text style={{ fontSize: 12, color: mutedText, marginTop: 4, fontWeight: '600' }}>Registry Rate</Text>
+                        </View>
+                    </View>
+
+                    {/* Phase 3: Native Rental Portfolio & Ageing Telemetry inside Bookings -> Analytics */}
+                    <View style={[styles.card, { backgroundColor: cardBg, borderColor: isDark ? 'rgba(45, 212, 191, 0.3)' : '#99F6E4' }]}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                            <Text style={{ fontSize: 16, fontWeight: '800', color: primaryText }}>Rental Portfolio &amp; Ageing</Text>
+                            <View style={{ backgroundColor: isDark ? 'rgba(15, 118, 110, 0.28)' : '#F0FDFA', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
+                                <Text style={{ color: isDark ? '#5EEAD4' : '#0F766E', fontSize: 11, fontWeight: '800' }}>LIVE LEDGER</Text>
+                            </View>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                            <View style={{ flex: 1, padding: 10, borderRadius: 10, backgroundColor: subBoxBg, borderWidth: 1, borderColor: cardBorder }}>
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: mutedText }}>Active Leases</Text>
+                                <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F766E', marginTop: 2 }}>
+                                    {rentalTelemetry?.dashboard?.kpis?.activeTenanciesCount ?? 0}
+                                </Text>
+                            </View>
+                            <View style={{ flex: 1, padding: 10, borderRadius: 10, backgroundColor: subBoxBg, borderWidth: 1, borderColor: cardBorder }}>
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: mutedText }}>Collection Rate</Text>
+                                <Text style={{ fontSize: 20, fontWeight: '900', color: '#10B981', marginTop: 2 }}>
+                                    {rentalTelemetry?.performance?.monthlyCollectionRatePercent ?? 0}%
+                                </Text>
+                            </View>
+                            <View style={{ flex: 1, padding: 10, borderRadius: 10, backgroundColor: subBoxBg, borderWidth: 1, borderColor: cardBorder }}>
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: mutedText }}>Occupancy</Text>
+                                <Text style={{ fontSize: 20, fontWeight: '900', color: accentBlue, marginTop: 2 }}>
+                                    {rentalTelemetry?.performance?.occupancyRatePercent ?? 0}%
+                                </Text>
+                            </View>
+                        </View>
+
+                        <View style={{ gap: 6, marginTop: 4 }}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                <Text style={{ fontSize: 12, color: mutedText }}>Rent Overdue (1-30d)</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#D97706' }}>
+                                    ₹{Number(rentalTelemetry?.performance?.outstandingRentAgeing?.days1To30 || 0).toLocaleString('en-IN')}
+                                </Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                <Text style={{ fontSize: 12, color: mutedText }}>Rent Overdue (31-60d)</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#EA580C' }}>
+                                    ₹{Number(rentalTelemetry?.performance?.outstandingRentAgeing?.days31To60 || 0).toLocaleString('en-IN')}
+                                </Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                <Text style={{ fontSize: 12, color: mutedText }}>Rent Overdue (61+d)</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#DC2626' }}>
+                                    ₹{Number(rentalTelemetry?.performance?.outstandingRentAgeing?.days61Plus || 0).toLocaleString('en-IN')}
+                                </Text>
+                            </View>
                         </View>
                     </View>
                 </ScrollView>

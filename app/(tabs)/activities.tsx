@@ -5,7 +5,7 @@ import {
 } from "react-native";
 import { SyncEvents } from "@/utils/sync-events";
 import { FlashList } from "@shopify/flash-list";
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { Audio } from 'expo-av';
 import { getActivities, Activity, deleteActivity, updateActivity } from "@/services/activities.service";
@@ -437,9 +437,16 @@ export default function ActivitiesScreen() {
     const mutedText = isDark ? (theme.textMuted || theme.textLight || '#94A3B8') : (theme.textMuted || theme.textLight || '#64748B');
     const accentBlue = accents.primary;
     const router = useRouter();
+    const { field: paramField } = useLocalSearchParams<{ field?: string }>();
     const { trackCall } = useCallTracking();
     const [typeFilter, setTypeFilter] = useState("All");
     const [statusFilter, setStatusFilter] = useState("Pending");
+    const [fieldTodayOnly, setFieldTodayOnly] = useState(() => String(paramField || '').toLowerCase() === 'today');
+    useEffect(() => {
+        if (String(paramField || '').toLowerCase() === 'today') {
+            setFieldTodayOnly(true);
+        }
+    }, [paramField]);
     const [advFilters, setAdvFilters] = useState<ActivityFilters>(EMPTY_ACTIVITY_FILTERS);
     const [filterModalVisible, setFilterModalVisible] = useState(false);
     const [facets, setFacets] = useState<any>(null);
@@ -625,13 +632,21 @@ export default function ActivitiesScreen() {
 
     const filteredActivities = useMemo(() => {
         const seen = new Set<string>();
+        const endOfToday = new Date();
+        endOfToday.setHours(23, 59, 59, 999);
+        const fieldTypes = new Set(['Site Visit', 'Property Inspection', 'Handover', 'Maintenance Visit']);
         return activities.filter(a => {
             const id = a._id || (a as any).id;
             if (id && seen.has(id)) return false;
             if (id) seen.add(id);
+            if (fieldTodayOnly) {
+                const isFieldType = fieldTypes.has(normalizeActivityTypeKey(a.type));
+                const isDueTodayOrOverdue = Boolean(a.dueDate && new Date(a.dueDate) <= endOfToday && a.status !== 'Completed');
+                if (!isFieldType && !isDueTodayOrOverdue) return false;
+            }
             return true;
         });
-    }, [activities]);
+    }, [activities, fieldTodayOnly]);
 
     const handlePlayAudio = async (id: string, url: string) => {
         if (!url) {
@@ -925,6 +940,21 @@ export default function ActivitiesScreen() {
                     style={{ maxHeight: 48, backgroundColor: isDark ? 'rgba(15,118,110,0.16)' : '#F0FDFA', borderBottomWidth: 1, borderBottomColor: '#99F6E4' }}
                     contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 8, gap: 8, alignItems: 'center' }}
                 >
+                    <TouchableOpacity
+                        onPress={() => setFieldTodayOnly((v) => !v)}
+                        style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            backgroundColor: fieldTodayOnly ? '#1D4ED8' : '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#1D4ED8',
+                        }}
+                    >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: fieldTodayOnly ? '#FFFFFF' : '#1D4ED8' }}>
+                            My Field Today{fieldTodayOnly ? ' ✓' : ''}
+                        </Text>
+                    </TouchableOpacity>
                     <TouchableOpacity
                         onPress={() => router.push('/rental/visit-tours' as any)}
                         style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: '#0F766E' }}
