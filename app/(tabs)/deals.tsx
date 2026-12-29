@@ -35,7 +35,7 @@ import {
     countActiveDealFilters,
 } from "@/utils/dealFilterUtils";
 import { buildGenericFilterChips } from "@/utils/filterOptionHelpers";
-import { getDealScores } from "@/services/stageEngine.service";
+import { getDealScores, getStageDensity } from "@/services/stageEngine.service";
 import { formatSize, formatPrice, getSizeLabel } from "@/utils/format.utils";
 import { LivePulseDot } from "@/components/common/LivePulseDot";
 import { applyOptimisticSwrPatch, applyOptimisticSwrRemove, usePaginatedSearch } from "@/hooks/usePaginatedSearch";
@@ -151,6 +151,21 @@ const SHORT_NAMES: Record<string, string> = {
     booked: "Book",
     closed: "Closed"
 };
+
+const CLOSED_DEAL_STAGE_KEYWORDS = ["closed", "won", "lost", "unqualified", "cancelled", "sold out"];
+
+const isClosedDealStage = (stageLabel?: string) => {
+    const s = String(stageLabel || "").toLowerCase().trim();
+    if (!s) return false;
+    return CLOSED_DEAL_STAGE_KEYWORDS.some((kw) => s === kw || s.includes(kw));
+};
+
+const CLOSED_DEAL_SUB_STAGES = [
+    { key: "closed", label: "All Closed" },
+    { key: "Closed Won", label: "Won" },
+    { key: "Closed Lost", label: "Lost" },
+    { key: "Unqualified", label: "Unqualified" },
+];
 
 const STAGE_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
     open: "flag-outline",
@@ -271,18 +286,21 @@ const DealPipelineHorizontal = memo(({
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.chevronScroll}
             >
-                {stages.map((s, idx) => (
-                    <ChevronSegment
-                        key={s.label || idx}
-                        idx={idx}
-                        label={s.label}
-                        count={s.count}
-                        percentage={Math.round((s.count / totalCount) * 100)}
-                        color={s.color}
-                        isSelected={activeStage === s.label}
-                        onPress={() => onStagePress(activeStage === s.label ? null : s.label)}
-                    />
-                ))}
+                {stages.map((s, idx) => {
+                    const selected = activeStage === s.label || (s.label === "closed" && Boolean(activeStage && isClosedDealStage(activeStage)));
+                    return (
+                        <ChevronSegment
+                            key={s.label || idx}
+                            idx={idx}
+                            label={s.label}
+                            count={s.count}
+                            percentage={Math.round((s.count / totalCount) * 100)}
+                            color={s.color}
+                            isSelected={selected}
+                            onPress={() => onStagePress(selected ? null : s.label)}
+                        />
+                    );
+                })}
             </ScrollView>
         </View>
     );
@@ -640,6 +658,7 @@ export default function DealsScreen() {
     const [availableContacts, setAvailableContacts] = useState<any[]>([]);
     const [pendingAction, setPendingAction] = useState<{ type: string; deal: Deal } | null>(null);
     const [activePipelineStage, setActivePipelineStage] = useState<string | null>(null);
+    const [densityStats, setDensityStats] = useState<Array<{ stage: string; count: number }>>([]);
     const [isPublishing, setIsPublishing] = useState(false);
     const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
 
@@ -677,7 +696,18 @@ export default function DealsScreen() {
             f.sortBy === "newest" &&
             !f.activePipelineStage &&
             countActiveDealFilters(f.filters) === 0,
-        fetcher: (params, opts) => getDeals(params, opts),
+        fetcher: async (params, opts) => {
+            const [res, densityRes] = await Promise.all([
+                getDeals(params, opts),
+                params.page === "1" && typeof getStageDensity === "function"
+                    ? getStageDensity("deal").catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            if (densityRes?.success && Array.isArray(densityRes?.density)) {
+                setDensityStats(densityRes.density);
+            }
+            return res;
+        },
         buildParams: ({ search: q, filters: f, page: pg, limit: lim }) => {
             const sortField =
                 f.sortBy === 'unit-seq'
@@ -698,7 +728,9 @@ export default function DealsScreen() {
                 sortOrder,
             };
             if (q) params.search = q;
-            if (f.activePipelineStage) params.stage = f.activePipelineStage;
+            if (f.activePipelineStage) {
+                params.stage = f.activePipelineStage === "closed" ? "Closed" : f.activePipelineStage;
+            }
             return params;
         },
         onResponse: (res, meta) => {
@@ -730,14 +762,22 @@ export default function DealsScreen() {
     const pipelineStats = useMemo(() => {
         const stats: Record<string, number> = {};
         const stageColorMap = isDark ? STAGE_COLORS_DARK : STAGE_COLORS_LIGHT;
-        
-        deals.forEach(d => {
-            let stage = (resolveName(d.stage, getLookupValue) || "open").toLowerCase();
-            if (stage.includes('closed') || stage === 'won' || stage === 'lost') {
-                stage = 'closed';
-            }
-            stats[stage] = (stats[stage] || 0) + 1;
-        });
+
+        if (densityStats.length > 0) {
+            densityStats.forEach(entry => {
+                let stage = String(entry.stage || "open").toLowerCase();
+                if (isClosedDealStage(stage)) stage = "closed";
+                stats[stage] = (stats[stage] || 0) + (Number(entry.count) || 0);
+            });
+        } else {
+            deals.forEach(d => {
+                let stage = (resolveName(d.stage, getLookupValue) || "open").toLowerCase();
+                if (isClosedDealStage(stage)) {
+                    stage = 'closed';
+                }
+                stats[stage] = (stats[stage] || 0) + 1;
+            });
+        }
 
         const order = ['open', 'quote', 'negotiation', 'booked', 'closed'];
         return order.map(s => ({
@@ -745,7 +785,7 @@ export default function DealsScreen() {
             count: stats[s] || 0,
             color: stageColorMap[s] || "#64748B"
         }));
-    }, [deals, theme.background, isDark, getLookupValue]);
+    }, [deals, densityStats, theme.background, isDark, getLookupValue]);
 
     const didMountDealsFiltersRef = useRef(false);
     useEffect(() => {
@@ -770,14 +810,19 @@ export default function DealsScreen() {
     );
 
     const filteredDeals = useMemo(() => {
+        const hasExplicitClosedInFilters = Array.isArray(filters.stage) && filters.stage.some((s: string) => isClosedDealStage(s) || String(s).toLowerCase() === 'all');
         const seen = new Set<string>();
         return deals.filter((d: any) => {
             const id = d?._id || d?.id;
             if (!id || seen.has(id)) return false;
             seen.add(id);
+            if (!activePipelineStage && !hasExplicitClosedInFilters) {
+                const s = resolveName(d.stage, getLookupValue);
+                if (isClosedDealStage(s)) return false;
+            }
             return true;
         });
-    }, [deals]);
+    }, [deals, activePipelineStage, filters.stage, getLookupValue]);
 
     const filtersCount = useMemo(() => countActiveDealFilters(filters), [filters]);
 
@@ -913,11 +958,42 @@ export default function DealsScreen() {
                 />
 
                 {pipelineStats.length > 0 && (
-                    <DealPipelineHorizontal
-                        stages={pipelineStats}
-                        activeStage={activePipelineStage}
-                        onStagePress={setActivePipelineStage}
-                    />
+                    <>
+                        <DealPipelineHorizontal
+                            stages={pipelineStats}
+                            activeStage={activePipelineStage}
+                            onStagePress={setActivePipelineStage}
+                        />
+                        {activePipelineStage && isClosedDealStage(activePipelineStage) && (
+                            <ScrollView
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 8, paddingBottom: 2, gap: 8, flexDirection: "row", alignItems: "center" }}
+                            >
+                                {CLOSED_DEAL_SUB_STAGES.map((sub) => {
+                                    const isSubActive = activePipelineStage.toLowerCase() === sub.key.toLowerCase();
+                                    return (
+                                        <TouchableOpacity
+                                            key={sub.key}
+                                            onPress={() => setActivePipelineStage(sub.key)}
+                                            style={{
+                                                paddingHorizontal: 10,
+                                                paddingVertical: 4,
+                                                borderRadius: 999,
+                                                borderWidth: 1,
+                                                borderColor: isSubActive ? "#10b981" : "rgba(255,255,255,0.22)",
+                                                backgroundColor: isSubActive ? "#10b98133" : "rgba(255,255,255,0.08)",
+                                            }}
+                                        >
+                                            <Text style={{ fontSize: 10, fontWeight: "800", color: isSubActive ? "#34d399" : "#E2E8F0" }}>
+                                                {sub.label}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </ScrollView>
+                        )}
+                    </>
                 )}
             </SafeAreaView>
         </View>

@@ -59,7 +59,21 @@ const DEFAULT_TABS = [
     { id: 'closed', label: 'Closed', icon: 'checkmark-circle' },
 ];
 
-const TERMINAL_STAGES = ['won', 'lost', 'unqualified', 'dormant', 'stalled', 'closed won', 'closed lost', 'not interested'];
+const TERMINAL_STAGES = ['closed', 'won', 'lost', 'unqualified', 'cancelled', 'junk', 'dormant', 'stalled', 'closed won', 'closed (won)', 'closed lost', 'closed (lost)', 'not interested'];
+
+const CLOSED_STAGE_KEYWORDS = ['closed', 'won', 'lost', 'unqualified', 'cancelled', 'junk', 'not interested'];
+
+const isClosedLeadStage = (label?: string) => {
+    const l = String(label || '').toLowerCase().trim();
+    if (!l) return false;
+    return CLOSED_STAGE_KEYWORDS.some((kw) => l === kw || l.includes(kw));
+};
+
+const CLOSED_SUB_STAGE_DEFAULTS = [
+    { id: 'Closed Won', label: 'Won' },
+    { id: 'Closed Lost', label: 'Lost' },
+    { id: 'Unqualified', label: 'Unqualified' }
+];
 
 const formatAmount = (amount?: any) => {
     if (amount == null) return "-";
@@ -664,20 +678,35 @@ export default function LeadsScreen() {
         const statuses = getLookupsByType('Lead Status');
         if (!statuses || statuses.length === 0) return DEFAULT_TABS;
 
-        return statuses
-            .filter((l: any) => String(l?.lookup_value || '').trim().toLowerCase() !== 'all')
-            .map((l: any) => ({ id: l._id, label: l.lookup_value }));
+        const tabs: { id: string; label: string }[] = [];
+        const seen = new Set(['all', 'closed']);
+        statuses.forEach((l: any) => {
+            const label = String(l?.lookup_value || '').trim();
+            const lower = label.toLowerCase();
+            if (!label || seen.has(lower) || isClosedLeadStage(lower)) return;
+            seen.add(lower);
+            tabs.push({ id: l._id, label });
+        });
+        tabs.push({ id: 'closed', label: 'Closed' });
+        return tabs;
     }, [getLookupsByType]);
 
-    const terminalIds = useMemo(() => {
-        const statuses = getLookupsByType('Lead Status');
-        return statuses
-            .filter(l => TERMINAL_STAGES.includes(l.lookup_value.toLowerCase()))
-            .map(l => l._id);
+    const terminalOptions = useMemo(() => {
+        const stageLookups = getLookupsByType('Stage');
+        const fromLookup = (stageLookups || [])
+            .filter((l: any) => {
+                const lower = String(l?.lookup_value || '').toLowerCase().trim();
+                return isClosedLeadStage(lower) && lower !== 'closed';
+            })
+            .map((l: any) => ({ id: l._id || l.lookup_value, label: l.lookup_value }));
+        if (fromLookup.length > 0) {
+            return [{ id: 'closed', label: 'All Closed' }, ...fromLookup];
+        }
+        return [{ id: 'closed', label: 'All Closed' }, ...CLOSED_SUB_STAGE_DEFAULTS];
     }, [getLookupsByType]);
 
     const [closedSheetVisible, setClosedSheetVisible] = useState(false);
-    const [terminalOptions, setTerminalOptions] = useState<any[]>([]);
+    const [activeSubStage, setActiveSubStage] = useState<string | null>(null);
 
     const { filter: routeFilter } = useLocalSearchParams<{ filter?: string }>();
     const [activeTab, setActiveTab] = useState("all");
@@ -719,12 +748,13 @@ export default function LeadsScreen() {
         loadMore,
         refresh: onRefresh,
         reload: reloadLeads,
-    } = usePaginatedSearch<any, { activeTab: string; sortBy: string; sortOrder: number; advFilters: LeadFilters }>({
-        initialFilters: { activeTab: "all", sortBy: "createdAt", sortOrder: -1, advFilters: EMPTY_LEAD_FILTERS },
+    } = usePaginatedSearch<any, { activeTab: string; activeSubStage: string | null; sortBy: string; sortOrder: number; advFilters: LeadFilters }>({
+        initialFilters: { activeTab: "all", activeSubStage: null, sortBy: "createdAt", sortOrder: -1, advFilters: EMPTY_LEAD_FILTERS },
         limit: 20,
         debounceMs: 200,
         isDefaultFilterFn: (f) =>
             f.activeTab === "all" &&
+            !f.activeSubStage &&
             f.sortBy === "createdAt" &&
             f.sortOrder === -1 &&
             countActiveLeadFilters(f.advFilters) === 0,
@@ -755,8 +785,12 @@ export default function LeadsScreen() {
             };
             if (q) params.search = q;
 
-            if (f.activeTab !== "all") {
-                if (/^[0-9a-fA-F]{24}$/.test(f.activeTab)) {
+            if (f.activeSubStage) {
+                params.stage = f.activeSubStage;
+            } else if (f.activeTab !== "all") {
+                if (f.activeTab === "closed" || isClosedLeadStage(f.activeTab)) {
+                    params.stage = f.activeTab === "closed" ? "Closed" : f.activeTab;
+                } else if (/^[0-9a-fA-F]{24}$/.test(f.activeTab)) {
                     params.stage = f.activeTab;
                 } else {
                     params.status = f.activeTab;
@@ -782,11 +816,25 @@ export default function LeadsScreen() {
         }
         setHookFilters({
             activeTab,
+            activeSubStage,
             sortBy: sortConfig.by,
             sortOrder: sortConfig.order,
             advFilters,
         });
-    }, [activeTab, sortConfig, advFilters, setHookFilters]);
+    }, [activeTab, activeSubStage, sortConfig, advFilters, setHookFilters]);
+
+    const isClosedTabActive = activeTab === "closed" || isClosedLeadStage(activeTab) || Boolean(activeSubStage);
+
+    const visibleLeads = useMemo(() => {
+        const hasExplicitClosedAdvStage = Array.isArray(advFilters?.stage) && advFilters.stage.some((s: string) => isClosedLeadStage(s));
+        if (activeTab === "all" && !activeSubStage && !hasExplicitClosedAdvStage) {
+            return leads.filter((lead) => {
+                const stageLabel = String(getLookupValue("Stage", lead?.stage) || lead?.stage || "");
+                return !isClosedLeadStage(stageLabel);
+            });
+        }
+        return leads;
+    }, [leads, activeTab, activeSubStage, advFilters?.stage, getLookupValue]);
 
     const activeRowRef = useRef<any>(null);
 
@@ -1129,6 +1177,18 @@ export default function LeadsScreen() {
                             accessibilityState={{ selected: isActive }}
                             onPress={() => {
                                 triggerHaptic("selection");
+                                if (tab.id === "closed") {
+                                    if (activeTab === "closed") {
+                                        setActiveTab("all");
+                                        setActiveSubStage(null);
+                                    } else {
+                                        setActiveTab("closed");
+                                        setActiveSubStage(null);
+                                        setClosedSheetVisible(true);
+                                    }
+                                    return;
+                                }
+                                setActiveSubStage(null);
                                 setActiveTab((prev) => (prev === tab.id ? "all" : tab.id));
                             }}
                             style={[
@@ -1206,6 +1266,41 @@ export default function LeadsScreen() {
                     );
                 })}
             </ScrollView>
+            {isClosedTabActive && (
+                <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 8, paddingBottom: 2, gap: 8, flexDirection: "row", alignItems: "center" }}
+                >
+                    {terminalOptions.map((opt) => {
+                        const isOptActive = opt.id === "closed"
+                            ? !activeSubStage
+                            : (activeSubStage === opt.id || activeSubStage === opt.label);
+                        return (
+                            <TouchableOpacity
+                                key={opt.id}
+                                onPress={() => {
+                                    triggerHaptic("selection");
+                                    setActiveTab("closed");
+                                    setActiveSubStage(opt.id === "closed" ? null : opt.label);
+                                }}
+                                style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 4,
+                                    borderRadius: 999,
+                                    borderWidth: 1,
+                                    borderColor: isOptActive ? "#10b981" : "rgba(255,255,255,0.22)",
+                                    backgroundColor: isOptActive ? "#10b98133" : "rgba(255,255,255,0.08)"
+                                }}
+                            >
+                                <Text style={{ fontSize: 10, fontWeight: "800", color: isOptActive ? "#34d399" : "#E2E8F0" }}>
+                                    {opt.label}
+                                </Text>
+                            </TouchableOpacity>
+                        );
+                    })}
+                </ScrollView>
+            )}
         </View>
     );
 
@@ -1305,7 +1400,7 @@ export default function LeadsScreen() {
                 skeleton={<ListSkeleton count={6} variant="card" />}
             >
             <FlashList
-                data={leads}
+                data={visibleLeads}
                 extraData={liveScores}
                 renderItem={renderLeadItem}
                 keyExtractor={(item: any) => item._id}
@@ -1375,19 +1470,25 @@ export default function LeadsScreen() {
                         <View style={styles.sheetHandle} />
                         <Text style={[styles.sectionTitle, { color: theme.text, textAlign: 'center' }]}>Closed / Terminal Stages</Text>
                         <View style={{ gap: 8, marginTop: 20 }}>
-                            {terminalOptions.map(opt => (
+                            {terminalOptions.map(opt => {
+                                const isOptSelected = opt.id === 'closed'
+                                    ? (activeTab === 'closed' && !activeSubStage)
+                                    : (activeSubStage === opt.label || activeSubStage === opt.id);
+                                return (
                                 <TouchableOpacity 
                                     key={opt.id} 
-                                    style={[styles.dropdownItem, { backgroundColor: activeTab === opt.id ? theme.primary + '15' : theme.background }]}
+                                    style={[styles.dropdownItem, { backgroundColor: isOptSelected ? theme.primary + '15' : theme.background }]}
                                     onPress={() => {
-                                        setActiveTab(opt.id);
+                                        setActiveTab('closed');
+                                        setActiveSubStage(opt.id === 'closed' ? null : opt.label);
                                         setClosedSheetVisible(false);
                                     }}
                                 >
-                                    <Text style={{ color: activeTab === opt.id ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
-                                    {activeTab === opt.id && <Ionicons name="checkmark-circle" size={18} color={theme.primary} />}
+                                    <Text style={{ color: isOptSelected ? theme.primary : theme.text, fontWeight: '700' }}>{opt.label}</Text>
+                                    {isOptSelected && <Ionicons name="checkmark-circle" size={18} color={theme.primary} />}
                                 </TouchableOpacity>
-                            ))}
+                                );
+                            })}
                         </View>
                     </View>
                 </Pressable>
