@@ -67,11 +67,19 @@ jest.mock('@/context/ThemeContext', () => ({
 }));
 
 jest.mock('@/context/DepartmentContext', () => ({
-  useDepartment: () => ({
-    currentDept: mockCurrentDept,
-    config: { color: '#2563EB' },
-    setDepartment: mockSetDepartment,
-  }),
+  useDepartment: () => {
+    const ReactLib = require('react');
+    const [dept, setDept] = ReactLib.useState(mockCurrentDept);
+    return {
+      currentDept: dept,
+      config: { color: '#2563EB' },
+      setDepartment: (nextDept: string) => {
+        mockCurrentDept = nextDept;
+        setDept(nextDept);
+        mockSetDepartment(nextDept);
+      },
+    };
+  },
 }));
 
 jest.mock('@/context/LookupContext', () => ({

@@ -7,6 +7,7 @@ const mockPush = jest.fn();
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => ({}),
   useFocusEffect: (cb: () => void) => {
     const ReactLib = require('react');
     ReactLib.useEffect(() => {
@@ -83,6 +84,27 @@ jest.mock('@/context/CallTrackingContext', () => ({
 jest.mock('@/context/UserContext', () => ({
   useUsers: () => ({
     findUser: () => ({ _id: 'u1', fullName: 'Suraj Kushwaha' }),
+  }),
+}));
+
+jest.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ isAuthenticated: true, user: { _id: 'u1', fullName: 'Suraj Kushwaha' } }),
+}));
+
+jest.mock('@/hooks/useOfflineSync', () => ({
+  useOfflineSync: () => ({
+    pendingCount: 0,
+    failedCount: 0,
+    conflictCount: 0,
+    migrationError: null,
+    syncNow: jest.fn(),
+  }),
+}));
+
+jest.mock('@/hooks/usePermissions', () => ({
+  usePermissions: () => ({
+    canView: () => true,
+    hasRentalCapability: () => false,
   }),
 }));
 
