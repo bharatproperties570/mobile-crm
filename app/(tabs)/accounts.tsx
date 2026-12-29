@@ -1,9 +1,9 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
     View, Text, StyleSheet, TouchableOpacity, TextInput, ScrollView,
-    RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking
+    RefreshControl, ActivityIndicator, Animated, Modal, Pressable, Alert, Linking, Platform
 } from "react-native";
-import { AnimatedFlashList } from "@shopify/flash-list";
+import { FlashList } from "@shopify/flash-list";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter, useLocalSearchParams } from "expo-router";
@@ -191,7 +191,7 @@ export default function AccountsScreen() {
             return mapBookingsToLedger(bookings);
         },
         onResponse: () => {
-            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }).start();
+            Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: Platform.OS !== 'web' }).start();
         },
     });
 
@@ -291,28 +291,29 @@ export default function AccountsScreen() {
             ) : loading && transactions.length === 0 ? (
                 <ListSkeleton count={6} variant="card" />
             ) : (
-                <AnimatedFlashList
-                    data={transactions}
-                    keyExtractor={(item: any) => item._id}
-                    style={{ opacity: fadeAnim }}
-                    renderItem={({ item }: any) => (
-                        <LedgerCard
-                            item={item}
-                            onMenuPress={() => openHub(item)}
-                        />
-                    )}
-                    contentContainerStyle={styles.list}
-                    onEndReached={loadMore}
-                    onEndReachedThreshold={0.5}
-                    ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primary} style={{ marginVertical: 16 }} /> : null}
-                    refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefresh(); fetchCollectedStats(); }} tintColor={accents.primary} />}
-                    ListEmptyComponent={
-                        <View style={styles.empty}>
-                            <Ionicons name="receipt-outline" size={60} color={theme.border} />
-                            <Text style={[styles.emptyText, { color: theme.textLight }]}>No financial records found</Text>
-                        </View>
-                    }
-                />
+                <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
+                    <FlashList
+                        data={transactions}
+                        keyExtractor={(item: any) => item._id}
+                        renderItem={({ item }: any) => (
+                            <LedgerCard
+                                item={item}
+                                onMenuPress={() => openHub(item)}
+                            />
+                        )}
+                        contentContainerStyle={styles.list}
+                        onEndReached={loadMore}
+                        onEndReachedThreshold={0.5}
+                        ListFooterComponent={loadingMore ? <ActivityIndicator size="small" color={accents.primary} style={{ marginVertical: 16 }} /> : null}
+                        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { onRefresh(); fetchCollectedStats(); }} tintColor={accents.primary} />}
+                        ListEmptyComponent={
+                            <View style={styles.empty}>
+                                <Ionicons name="receipt-outline" size={60} color={theme.border} />
+                                <Text style={[styles.emptyText, { color: theme.textLight }]}>No financial records found</Text>
+                            </View>
+                        }
+                    />
+                </Animated.View>
             )}
 
             {/* Action Hub Modal */}
