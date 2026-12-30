@@ -753,21 +753,23 @@ export default function InventoryFeedbackScreen() {
                 onBack={() => router.canGoBack() ? router.back() : router.replace("/(tabs)/inventory")}
                 bottomContent={
                     <View style={styles.heroQuickRow}>
-                        <TouchableOpacity
-                            onPress={() => {
-                                const selected = ownersList.find(o => o.name === formData.selectedOwner);
-                                const telNumber = selected?.mobile || inventory?.ownerPhone || inventory?.associatedPhone || "";
-                                if (!telNumber) {
-                                    Alert.alert("Unavailable", `No phone number available for ${formData.selectedOwner || "owner"}.`);
-                                    return;
-                                }
-                                Linking.openURL(`tel:${String(telNumber).replace(/[^\d+]/g, "")}`);
-                            }}
-                            style={styles.heroQuickBtn}
-                        >
-                            <Ionicons name="call" size={16} color="#10B981" />
-                            <Text style={styles.heroQuickText}>Call Owner</Text>
-                        </TouchableOpacity>
+                        <View style={styles.heroQuickItemWrap}>
+                            <TouchableOpacity
+                                onPress={() => {
+                                    const selected = ownersList.find(o => o.name === formData.selectedOwner);
+                                    const telNumber = selected?.mobile || inventory?.ownerPhone || inventory?.associatedPhone || "";
+                                    if (!telNumber) {
+                                        Alert.alert("Unavailable", `No phone number available for ${formData.selectedOwner || "owner"}.`);
+                                        return;
+                                    }
+                                    Linking.openURL(`tel:${String(telNumber).replace(/[^\d+]/g, "")}`);
+                                }}
+                                style={styles.heroQuickBtn}
+                            >
+                                <Ionicons name="call" size={16} color="#10B981" />
+                                <Text style={styles.heroQuickText}>Call Owner</Text>
+                            </TouchableOpacity>
+                        </View>
                         <SquashPressable
                             onPress={() => setActiveTriggers(p => ({...p, whatsapp: !p.whatsapp}))}
                             containerStyle={styles.heroQuickItemWrap}
@@ -796,9 +798,14 @@ export default function InventoryFeedbackScreen() {
                 }
             />
 
-            <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+            <KeyboardAvoidingView
+                behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                keyboardVerticalOffset={Platform.OS === 'ios' ? 16 : 0}
+                style={{ flex: 1 }}
+            >
                 <ScrollView
-                    contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 16) + 28 }]}
+                    style={{ flex: 1 }}
+                    contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 16) + 32 }]}
                     keyboardShouldPersistTaps="handled"
                     showsVerticalScrollIndicator={false}
                 >
@@ -985,7 +992,6 @@ export default function InventoryFeedbackScreen() {
                     loading={saving}
                     succeeded={saveSuccess}
                     backgroundColor="#0B1E3D"
-                    style={styles.saveBtn}
                     textStyle={styles.saveBtnText}
                 />
             </View>
@@ -1000,9 +1006,9 @@ const styles = StyleSheet.create({
     headerTitle: { fontSize: 18, fontWeight: '700' },
     backBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
     quickBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center' },
-    heroQuickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
-    heroQuickItemWrap: { flexBasis: '47%', flexGrow: 1 },
-    heroQuickBtn: { flexBasis: '47%', flexGrow: 1, minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+    heroQuickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+    heroQuickItemWrap: { width: '48.5%', flexGrow: 1 },
+    heroQuickBtn: { width: '100%', minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
     heroQuickText: { fontSize: 12, fontWeight: '700', color: '#E2E8F0' },
     scroll: { padding: 16, paddingBottom: 40 },
     infoCard: { padding: 16, borderRadius: 16, borderWidth: 1, borderLeftWidth: 4, marginBottom: 20 },
@@ -1024,7 +1030,7 @@ const styles = StyleSheet.create({
     input: { borderRadius: 12, borderWidth: 1, padding: 12, fontSize: 14 },
     alertCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 12, borderWidth: 1, marginTop: 12 },
     alertText: { fontSize: 13, color: '#0369A1', fontWeight: '600', flex: 1 },
-    footer: { padding: 16, borderTopWidth: 1 },
+    footer: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1 },
     saveBtn: { padding: 15, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
     saveBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
     actionBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },

@@ -391,7 +391,10 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
     const scoreVal = lead.leadScore || lead.intent_index || lead.intentIndex || 50;
     const scoreColor = scoreVal >= 81 ? "#8B5CF6" : scoreVal >= 61 ? "#EF4444" : scoreVal >= 31 ? "#F59E0B" : "#64748B";
 
-    const rawStageLabel = String(getLookupValue("Stage", lead.stage) || "Incoming").trim();
+    const rawStageCandidate = getLookupValue("Stage", lead.stage);
+    const rawStageLabel = (rawStageCandidate && rawStageCandidate !== "—" && rawStageCandidate !== "-")
+        ? String(rawStageCandidate).trim()
+        : "Incoming";
     const lowStage = rawStageLabel.toLowerCase();
     const stageLabel =
         lowStage.includes("site visit") || lowStage.includes("meeting") || lowStage.includes("call") || lowStage.includes("follow")
@@ -535,8 +538,13 @@ const LeadCard = memo(({ lead, index, onPress, onMore, liveScore, onAction, onSw
                     <View style={styles.cardInner}>
                         <View style={styles.leftScoreCol}>
                             <LeadScoreRing score={scoreVal} color={scoreColor} size={40} />
-                            <View style={[styles.ownerBadge, { backgroundColor: stageCfg.color + '16' }]}>
-                                <Text style={[styles.ownerText, { color: stageCfg.color, fontSize: 8.5, fontWeight: '800' }]} numberOfLines={1}>
+                            <View style={[styles.stagePillBadge, { backgroundColor: stageCfg.color + '16', borderColor: stageCfg.color + '30' }]}>
+                                <Text
+                                    style={[styles.stagePillText, { color: stageCfg.color }]}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.7}
+                                >
                                     {stageLabel.toUpperCase()}
                                 </Text>
                             </View>
@@ -1928,7 +1936,19 @@ const styles = StyleSheet.create({
     tabText: { fontSize: 11, fontWeight: '800' },
     card: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16, borderWidth: 1, marginBottom: 6, overflow: 'hidden' },
     cardInner: { flexDirection: 'row', alignItems: 'flex-start' },
-    leftScoreCol: { alignItems: 'center', width: 50, gap: 4, paddingTop: 0 },
+    leftScoreCol: { alignItems: 'center', width: 72, gap: 4, paddingTop: 0 },
+    stagePillBadge: {
+        paddingHorizontal: 5,
+        paddingVertical: 2.5,
+        borderRadius: 6,
+        borderWidth: 1,
+        maxWidth: 72,
+        minWidth: 54,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginTop: 2,
+    },
+    stagePillText: { fontSize: 8.5, fontWeight: '800', textAlign: 'center' },
     cardContent: { flex: 1, marginLeft: 10 },
     cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 },
     cardName: { fontSize: 15, fontWeight: '800', flex: 1, letterSpacing: -0.2 },

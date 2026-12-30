@@ -483,7 +483,18 @@ class CallSyncService {
                 return { success: false, count: 0, error: 'Session changed during sync' };
             }
 
+            const requestConfig: Record<string, any> = {
+                signal: snapshot.abortController.signal,
+                _expectedSessionUserId: snapshot.userId,
+            };
+            if (!snapshot.jwtUserId) {
+                requestConfig._expectedOpaqueToken = snapshot.token;
+            }
+
             if (!logs || logs.length === 0) {
+                if (Platform.OS === 'android') {
+                    this.backfillRecentUnrecordedCalls(snapshot, requestConfig).catch(() => {});
+                }
                 return { success: true, count: 0 };
             }
 
@@ -510,20 +521,15 @@ class CallSyncService {
             }
 
             if (calls.length === 0) {
+                if (Platform.OS === 'android') {
+                    this.backfillRecentUnrecordedCalls(snapshot, requestConfig).catch(() => {});
+                }
                 return { success: true, count: 0 };
             }
 
             // Verify identity right before dispatching API request
             if (!(await this.isSnapshotStillValid(snapshot))) {
                 return { success: false, count: 0, error: 'Session changed during sync' };
-            }
-
-            const requestConfig: Record<string, any> = {
-                signal: snapshot.abortController.signal,
-                _expectedSessionUserId: snapshot.userId,
-            };
-            if (!snapshot.jwtUserId) {
-                requestConfig._expectedOpaqueToken = snapshot.token;
             }
 
             // 4. Send to backend pinned to the captured session
@@ -586,6 +592,52 @@ class CallSyncService {
             if (this.inFlightSync === snapshot) {
                 this.inFlightSync = null;
             }
+        }
+    }
+
+    /**
+     * Backfills recordings for recent CRM calls that already synced earlier without a recordingUrl
+     * (e.g., when OEM folder was connected after calls synced or dialer saved recording slightly later).
+     */
+    private async backfillRecentUnrecordedCalls(
+        snapshot: SyncSessionSnapshot,
+        requestConfig: Record<string, any>
+    ): Promise<void> {
+        if (Platform.OS !== 'android') return;
+        const folderUri = await AsyncStorage.getItem('@samsung_recording_folder_uri').catch(() => null);
+        if (!folderUri) return;
+        if (!(await this.isSnapshotStillValid(snapshot))) return;
+
+        try {
+            const diagRes = await api.get('/activities/mobile-sync-diagnostics', requestConfig);
+            const recent = diagRes?.data?.recentCalls;
+            if (!Array.isArray(recent) || recent.length === 0) return;
+
+            const candidates: MobileCall[] = recent
+                .filter((c: any) => !c?.hasRecording && Number(c?.duration || 0) > 0 && c?.mobileId && c?.phone)
+                .map((c: any) => {
+                    const dir = String(c?.direction || '').toUpperCase();
+                    const type: MobileCall['type'] = dir.includes('MISS')
+                        ? 'MISSED'
+                        : dir.includes('OUT')
+                            ? 'OUTGOING'
+                            : 'INCOMING';
+                    const parsedTs = c?.timestamp ? new Date(c.timestamp).getTime() : 0;
+                    return {
+                        id: String(c.mobileId),
+                        number: String(c.phone),
+                        type,
+                        duration: Number(c.duration || 0),
+                        timestamp: Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now(),
+                        name: c.participantName || undefined,
+                    };
+                });
+
+            if (candidates.length > 0 && (await this.isSnapshotStillValid(snapshot))) {
+                await this.syncRecordingsForCalls(candidates, snapshot, requestConfig);
+            }
+        } catch {
+            // Non-fatal
         }
     }
 

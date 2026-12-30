@@ -199,7 +199,13 @@ export default function CallDiagnosticsScreen() {
     const handleSelectFolder = async () => {
         const uri = await requestFolderPermission();
         if (uri) {
-            Alert.alert("Folder Connected", "OEM call recordings folder configured.");
+            const res = await CallSyncService.syncLogs().catch(() => null);
+            Alert.alert(
+                "Folder Connected",
+                res?.success
+                    ? "OEM call recordings folder configured and background audio sync started."
+                    : "OEM call recordings folder configured."
+            );
         }
         await loadAll(true);
     };

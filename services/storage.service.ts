@@ -1,4 +1,4 @@
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 const { StorageAccessFramework } = FileSystem as any;
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
@@ -79,6 +79,18 @@ export function parseTimestampFromRecordingName(fileName: string): number {
         if (!Number.isNaN(dt.getTime())) return dt.getTime();
     }
 
+    // Pattern 3: Epoch milliseconds / seconds embedded in filename (e.g. call_1798612217355.m4a)
+    const mEpochMs = /(?:^|[^\d])(1[6-9]\d{11})(?:[^\d]|$)/.exec(clean);
+    if (mEpochMs) {
+        const ms = Number(mEpochMs[1]);
+        if (Number.isFinite(ms) && ms > 1e12) return ms;
+    }
+    const mEpochSec = /(?:^|[^\d])(1[6-9]\d{8})(?:[^\d]|$)/.exec(clean);
+    if (mEpochSec) {
+        const ms = Number(mEpochSec[1]) * 1000;
+        if (Number.isFinite(ms) && ms > 1e12) return ms;
+    }
+
     return 0;
 }
 
@@ -105,8 +117,37 @@ export const disconnectFolder = async () => {
     await AsyncStorage.removeItem(STORAGE_KEY);
 };
 
+async function collectSafAudioFiles(dirUri: string, depth = 0): Promise<string[]> {
+    if (!StorageAccessFramework?.readDirectoryAsync) return [];
+    const entries = await StorageAccessFramework.readDirectoryAsync(dirUri).catch(() => []);
+    if (!Array.isArray(entries) || entries.length === 0) return [];
+
+    const collected: string[] = [];
+    const childDirs: string[] = [];
+
+    for (const entry of entries) {
+        const str = String(entry || '');
+        if (!str) continue;
+        if (isSupportedAudioFile(str)) {
+            collected.push(str);
+        } else if (depth < 1) {
+            const tail = decodeURIComponent(str.split('%2F').pop() || str.split('/').pop() || '');
+            // Likely a subfolder (no extension and not a hidden dot folder)
+            if (tail && !tail.startsWith('.') && !/\.[a-z0-9]{2,5}$/i.test(tail)) {
+                childDirs.push(str);
+            }
+        }
+    }
+
+    for (const subUri of childDirs) {
+        const subFiles = await collectSafAudioFiles(subUri, depth + 1);
+        collected.push(...subFiles);
+    }
+    return collected;
+}
+
 /**
- * Scans the authorized OEM call recording SAF folder once and returns normalized audio entries.
+ * Scans the authorized OEM call recording SAF folder (plus 1 subfolder level) and returns normalized audio entries.
  */
 export const scanRecordingFolder = async (windowMinutes = 180): Promise<ScannedRecordingFile[]> => {
     if (Platform.OS !== 'android') return [];
@@ -115,8 +156,7 @@ export const scanRecordingFolder = async (windowMinutes = 180): Promise<ScannedR
         const folderUri = await getAuthorizedFolder();
         if (!folderUri) return [];
 
-        const files = await (StorageAccessFramework as any).readDirectoryAsync(folderUri);
-        const audioFiles = (Array.isArray(files) ? files : []).filter((f: string) => isSupportedAudioFile(f));
+        const audioFiles = await collectSafAudioFiles(folderUri, 0);
         if (audioFiles.length === 0) return [];
 
         const now = Date.now();
@@ -147,7 +187,8 @@ export const scanRecordingFolder = async (windowMinutes = 180): Promise<ScannedR
             }
 
             const age = mTime > 0 ? Math.max(0, now - mTime) : 0;
-            if (mTime > 0 && age <= threshold) {
+            // Include timed files within window OR untimed files (mTime === 0) so Tier 1/2 phone/name match still works
+            if (mTime === 0 || age <= threshold) {
                 results.push({
                     uri: fileUri,
                     name: fileName,
@@ -305,26 +346,48 @@ export async function uploadMatchedRecording(
     if (existingUrl) return existingUrl;
 
     const { filename, mimeType } = inferAudioUploadMeta(file.name || file.uri);
+    let uploadUri = Platform.OS === 'ios' ? file.uri.replace('file://', '') : file.uri;
+    let tempCacheUri: string | null = null;
+
+    // Android SAF content:// URIs often fail inside FormData streams; stage into cacheDirectory first
+    if (Platform.OS === 'android' && String(file.uri).startsWith('content://') && FileSystem.cacheDirectory && FileSystem.copyAsync) {
+        try {
+            const safeTempName = `rec_${Date.now()}_${filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+            const candidateUri = `${FileSystem.cacheDirectory}${safeTempName}`;
+            await FileSystem.copyAsync({ from: file.uri, to: candidateUri });
+            tempCacheUri = candidateUri;
+            uploadUri = candidateUri;
+        } catch {
+            // Fall back cleanly to original content:// URI if copyAsync is unsupported on ROM
+        }
+    }
+
     const formData = new FormData() as any;
     formData.append('entityType', meta?.entityType || 'Lead');
     formData.append('entityName', meta?.entityName || 'Mobile Call Logs');
     formData.append('docCategory', 'Call Recordings');
     formData.append('docType', 'Call Recording');
     formData.append('file', {
-        uri: Platform.OS === 'ios' ? file.uri.replace('file://', '') : file.uri,
+        uri: uploadUri,
         name: filename,
         type: mimeType,
     });
 
-    const response = await api.post('/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 60000,
-        ...(meta?.signal ? { signal: meta.signal } : {}),
-    });
+    try {
+        const response = await api.post('/upload', formData, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+            timeout: 60000,
+            ...(meta?.signal ? { signal: meta.signal } : {}),
+        });
 
-    const url = response?.data?.url || response?.data?.downloadUrl || null;
-    if (url) {
-        await markRecordingUploaded(file, url);
+        const url = response?.data?.url || response?.data?.downloadUrl || null;
+        if (url) {
+            await markRecordingUploaded(file, url);
+        }
+        return url;
+    } finally {
+        if (tempCacheUri && FileSystem.deleteAsync) {
+            FileSystem.deleteAsync(tempCacheUri, { idempotent: true }).catch(() => {});
+        }
     }
-    return url;
 }

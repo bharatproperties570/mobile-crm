@@ -9,12 +9,15 @@ import {
   uploadMatchedRecording,
 } from '../storage.service';
 
-jest.mock('expo-file-system', () => ({
+jest.mock('expo-file-system/legacy', () => ({
   StorageAccessFramework: {
     requestDirectoryPermissionsAsync: jest.fn(),
     readDirectoryAsync: jest.fn(),
   },
   getInfoAsync: jest.fn(),
+  cacheDirectory: 'file:///cache/',
+  copyAsync: jest.fn(async () => undefined),
+  deleteAsync: jest.fn(async () => undefined),
 }));
 
 jest.mock('../api', () => ({

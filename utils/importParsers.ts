@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import { parseDealContent } from './dealParser';
 
 export interface ImportedMessage {
