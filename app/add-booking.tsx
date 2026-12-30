@@ -195,6 +195,7 @@ export default function AddBookingScreen() {
     const [banks, setBanks] = useState<any[]>([]);
     const [liveMandates, setLiveMandates] = useState<any[]>([]);
     const [approvedVisits, setApprovedVisits] = useState<any[]>([]);
+    const [activatingMandate, setActivatingMandate] = useState(false);
 
     const extractId = (v: any): string => {
         if (!v) return "";
@@ -536,6 +537,38 @@ export default function AddBookingScreen() {
         () => liveMandates.find((m: any) => extractId(m.propertyId) === String(formData.property)) || null,
         [liveMandates, formData.property]
     );
+
+    const handleQuickActivateMandate = async () => {
+        const targetDealId = extractId(formData.deal) || selectedDeal?._id || dealId;
+        if (!targetDealId) {
+            Alert.alert("Linked Deal Required", "Select a Deal first to sync and activate its Rental Mandate.");
+            return;
+        }
+        setActivatingMandate(true);
+        try {
+            const res = await api.post(`/rental/deals/${targetDealId}/sync-mandate`, {
+                autoActivate: true,
+                mandateType: "Exclusive",
+                mandateExpiryDays: 15,
+                consentMethod: "Digital",
+                expectedRent: Number(formData.monthlyRent || 0) || undefined,
+                expectedSecurityDeposit: Number(formData.securityDepositAmount || 0) || undefined,
+                remarks: "Activated inline from Mobile Add Booking",
+            });
+            const newMandate = res.data?.data?.mandate;
+            if (newMandate?._id) {
+                setLiveMandates((prev: any[]) => mergeById(prev, [newMandate]));
+            } else {
+                const mList = await getMandates({ status: "Active", limit: 50 }).catch(() => []);
+                if (Array.isArray(mList) && mList.length > 0) setLiveMandates(mList);
+            }
+            Alert.alert("Mandate Live", "Rental mandate synced and activated. You can now finalize this booking.");
+        } catch (err: any) {
+            Alert.alert("Activation Failed", err?.response?.data?.message || err?.response?.data?.error || "Failed to activate rental mandate.");
+        } finally {
+            setActivatingMandate(false);
+        }
+    };
 
     useEffect(() => {
         if (formData.deal && !formData.block && selectedDeal) {
@@ -1179,10 +1212,21 @@ export default function AddBookingScreen() {
                         </View>
 
                         {isRentalMode && !id && Boolean(formData.property) && !activeMandateForProperty && (
-                            <View style={{ marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: "#FFFBEB", borderWidth: 1, borderColor: "#FCD34D" }}>
+                            <View style={{ marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: "#FFFBEB", borderWidth: 1, borderColor: "#FCD34D", gap: 8 }}>
                                 <Text style={{ fontSize: 11.5, fontWeight: "700", color: "#92400E" }}>
                                     Active Rental Mandate Required: Activate the Property&apos;s Rental Mandate before reserving Tenancy.
                                 </Text>
+                                {Boolean(extractId(formData.deal) || selectedDeal?._id || dealId) && (
+                                    <TouchableOpacity
+                                        disabled={activatingMandate}
+                                        onPress={handleQuickActivateMandate}
+                                        style={{ alignSelf: "flex-start", backgroundColor: "#16A34A", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, opacity: activatingMandate ? 0.65 : 1 }}
+                                    >
+                                        <Text style={{ color: "#FFFFFF", fontSize: 11.5, fontWeight: "800" }}>
+                                            {activatingMandate ? "Activating..." : "Sync & Activate Mandate (Go Live)"}
+                                        </Text>
+                                    </TouchableOpacity>
+                                )}
                             </View>
                         )}
 
@@ -1882,6 +1926,24 @@ export default function AddBookingScreen() {
                                 <Text style={{ color: ft.primaryText, fontSize: 13, fontWeight: '800' }}>{row.value}</Text>
                             </View>
                         ))}
+                        {isRentalMode && !id && Boolean(formData.property) && !activeMandateForProperty && (
+                            <View style={{ marginTop: 14, padding: 12, borderRadius: 10, backgroundColor: "#FFFBEB", borderWidth: 1, borderColor: "#FCD34D", gap: 8 }}>
+                                <Text style={{ fontSize: 11.5, fontWeight: "700", color: "#92400E" }}>
+                                    Mandate Pending: Unit {formData.unitNumber || "selected"} needs an Active Rental Mandate before finalizing.
+                                </Text>
+                                {Boolean(extractId(formData.deal) || selectedDeal?._id || dealId) && (
+                                    <TouchableOpacity
+                                        disabled={activatingMandate}
+                                        onPress={handleQuickActivateMandate}
+                                        style={{ alignSelf: "flex-start", backgroundColor: "#16A34A", paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, opacity: activatingMandate ? 0.65 : 1 }}
+                                    >
+                                        <Text style={{ color: "#FFFFFF", fontSize: 11.5, fontWeight: "800" }}>
+                                            {activatingMandate ? "Activating Mandate..." : "Sync & Activate Mandate (Go Live)"}
+                                        </Text>
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        )}
                     </FormCard>
                 )}
             </ScrollView>

@@ -275,4 +275,67 @@ describe('AddBookingScreen enterprise speed & Project -> Block -> Deal cascade',
       expect(getAllByDisplayValue('124000').length).toBeGreaterThanOrEqual(1);
     });
   });
+
+  it('activates missing Rental Mandate inline on Step 1 when Rent Deal unit lacks an Active Mandate', async () => {
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url.startsWith('/deals')) {
+        return Promise.resolve({
+          data: {
+            records: [{
+              _id: 'deal-154',
+              dealId: 'DEAL-154',
+              projectName: 'HUDA Sector 17',
+              block: 'Second Block',
+              unitNo: '154',
+              intent: 'Rent',
+              price: 26000,
+              stage: 'Open',
+              inventoryId: { _id: 'inv-154', unitNo: '154', block: 'Second Block' },
+            }],
+          },
+        });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    (api.post as jest.Mock) = jest.fn().mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          mandate: { _id: 'mnd-154', status: 'Active', propertyId: 'inv-154' },
+        },
+      },
+    });
+
+    const { getByText, queryByText } = render(<AddBookingScreen />);
+    fireEvent.press(getByText('Rent'));
+    fireEvent.press(getByText('CONTINUE'));
+
+    fireEvent.press(getByText('Select Project Name...'));
+    await waitFor(() => expect(getByText('HUDA Sector 17')).toBeTruthy());
+    fireEvent.press(getByText('HUDA Sector 17'));
+
+    await waitFor(() => expect(getByText('Select Block...')).toBeTruthy());
+    fireEvent.press(getByText('Select Block...'));
+    await waitFor(() => expect(getByText('Second Block')).toBeTruthy());
+    fireEvent.press(getByText('Second Block'));
+
+    fireEvent.press(getByText('Select Deal (Unit Number)...'));
+    await waitFor(() => expect(getByText('Unit 154 · DEAL-154')).toBeTruthy());
+    fireEvent.press(getByText('Unit 154 · DEAL-154'));
+
+    await waitFor(() => {
+      expect(getByText('Sync & Activate Mandate (Go Live)')).toBeTruthy();
+    });
+
+    fireEvent.press(getByText('Sync & Activate Mandate (Go Live)'));
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        '/rental/deals/deal-154/sync-mandate',
+        expect.objectContaining({ autoActivate: true, mandateType: 'Exclusive' })
+      );
+      expect(queryByText('Sync & Activate Mandate (Go Live)')).toBeNull();
+    });
+  });
 });
