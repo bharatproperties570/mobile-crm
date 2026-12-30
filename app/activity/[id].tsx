@@ -18,6 +18,8 @@ import {
     Activity,
 } from "@/services/activities.service";
 import { shareContent } from "@/utils/share";
+import { extractActivityRecordingUrl } from "@/utils/callAudio";
+import { CallRecordingPlayer } from "@/components/common/CallRecordingPlayer";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
@@ -398,6 +400,66 @@ export default function ActivityDetailScreen() {
                         </View>
                     )}
                 </FormCard>
+
+                {(() => {
+                    const recUrl = extractActivityRecordingUrl(activity);
+                    if (!recUrl) return null;
+                    return (
+                        <FormCard>
+                            <FormSectionHeader title="Call Recording / Voice Memo" icon="musical-notes-outline" color="#2563EB" />
+                            <CallRecordingPlayer
+                                recordingUrl={recUrl}
+                                label={activity.type === "Call" ? "Call Recording (Google Drive / CRM)" : "Voice Note"}
+                                accentColor={ft.accentBlue}
+                                isDark={ft.isDark}
+                            />
+                        </FormCard>
+                    );
+                })()}
+
+                {(activity.details?.aiSummary || activity.details?.aiSentiment) ? (
+                    <FormCard>
+                        <FormSectionHeader
+                            title="AI Call Intelligence"
+                            icon="sparkles-outline"
+                            color="#6366F1"
+                            rightElement={
+                                activity.details?.aiSentiment ? (
+                                    <View style={{ backgroundColor: "rgba(99,102,241,0.14)", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
+                                        <Text style={{ fontSize: 11, fontWeight: "800", color: "#6366F1" }}>
+                                            {activity.details.aiSentiment}
+                                            {typeof activity.details.aiIntentScore === "number" ? ` · ${activity.details.aiIntentScore}% Intent` : ""}
+                                        </Text>
+                                    </View>
+                                ) : undefined
+                            }
+                        />
+                        {activity.details?.aiSummary ? (
+                            <Text style={[styles.descriptionText, { color: ft.primaryText, marginBottom: 8 }]}>
+                                {activity.details.aiSummary}
+                            </Text>
+                        ) : null}
+                        {Array.isArray(activity.details?.keyPhrases) && activity.details.keyPhrases.length > 0 ? (
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
+                                {activity.details.keyPhrases.slice(0, 6).map((phrase: string, idx: number) => (
+                                    <View
+                                        key={`kp-${idx}`}
+                                        style={{
+                                            paddingHorizontal: 8,
+                                            paddingVertical: 4,
+                                            borderRadius: 8,
+                                            backgroundColor: ft.subBoxBg,
+                                            borderWidth: 1,
+                                            borderColor: ft.cardBorder,
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 11, fontWeight: "600", color: ft.secondaryText }}>{phrase}</Text>
+                                    </View>
+                                ))}
+                            </View>
+                        ) : null}
+                    </FormCard>
+                ) : null}
 
                 {activity.type === "Site Visit" && (() => {
                     const lifecycle = getSiteVisitLifecycleStatus(activity);

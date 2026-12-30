@@ -462,6 +462,13 @@ export default function SettingsScreen() {
                         }
                         onPress={() => handleToggleCallerOverlay(!overlayStatus.enabled)}
                     />
+                    <SettingsItem
+                        icon="pulse-outline"
+                        label="Call Sync & Recording Diagnostics"
+                        sublabel="Check call log permissions, OEM audio folder, Drive & AI status"
+                        color="#6366F1"
+                        onPress={() => router.push("/call-diagnostics" as any)}
+                    />
                 </View>
                 {/* Security Section */}
                 <SectionHeader title="Security & Privacy" />

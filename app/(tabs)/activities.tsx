@@ -19,6 +19,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import { applyOptimisticSwrPatch, applyOptimisticSwrRemove, usePaginatedSearch } from "@/hooks/usePaginatedSearch";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
+import { buildRecordingAudioSource, extractActivityRecordingUrl } from "@/utils/callAudio";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchBar from "@/components/common/HeroSearchBar";
 import HeaderAddIcon from "@/components/common/HeaderAddIcon";
@@ -268,7 +269,7 @@ const ActivityCard = memo(({ item, onPress, onPressEntity, onDelete, onEdit, onR
                         </View>
                     </View>
 
-                    {relatedName || relatedMobile || item.details?.audioUrl ? (
+                    {relatedName || relatedMobile || extractActivityRecordingUrl(item) ? (
                         <View style={[styles.clientRow, { backgroundColor: cSubBg, borderColor: cBorder }]}>
                             {item.entityId && item.entityType && onPressEntity ? (
                                 <TouchableOpacity
@@ -332,23 +333,27 @@ const ActivityCard = memo(({ item, onPress, onPressEntity, onDelete, onEdit, onR
                                     </>
                                 ) : null}
 
-                                {item.details?.audioUrl ? (
-                                    <TouchableOpacity
-                                        style={[
-                                            styles.playBadge,
-                                            {
-                                                backgroundColor: isPlaying ? cAccent : cardAccents.primaryTint,
-                                                borderColor: cAccent + '35',
-                                            },
-                                        ]}
-                                        onPress={() => onPlayAudio(item._id!, item.details.audioUrl)}
-                                    >
-                                        <Ionicons name={isPlaying ? "pause" : "play"} size={11} color={isPlaying ? "#fff" : cAccent} />
-                                        <Text style={[styles.playBadgeText, { color: isPlaying ? "#fff" : cAccent }]}>
-                                            {isPlaying ? "PLAYING" : "VOICE"}
-                                        </Text>
-                                    </TouchableOpacity>
-                                ) : null}
+                                {(() => {
+                                    const recUrl = extractActivityRecordingUrl(item);
+                                    if (!recUrl) return null;
+                                    return (
+                                        <TouchableOpacity
+                                            style={[
+                                                styles.playBadge,
+                                                {
+                                                    backgroundColor: isPlaying ? cAccent : cardAccents.primaryTint,
+                                                    borderColor: cAccent + '35',
+                                                },
+                                            ]}
+                                            onPress={() => onPlayAudio(item._id!, recUrl)}
+                                        >
+                                            <Ionicons name={isPlaying ? "pause" : "play"} size={11} color={isPlaying ? "#fff" : cAccent} />
+                                            <Text style={[styles.playBadgeText, { color: isPlaying ? "#fff" : cAccent }]}>
+                                                {isPlaying ? "PLAYING" : "VOICE"}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })()}
                             </View>
                         </View>
                     ) : null}
@@ -676,8 +681,14 @@ export default function ActivitiesScreen() {
             }
 
             setPlayingId(id);
+            const source = await buildRecordingAudioSource(url);
+            if (!source.uri) {
+                setPlayingId(null);
+                Alert.alert("Error", "No valid audio URL available.");
+                return;
+            }
             const { sound: newSound } = await Audio.Sound.createAsync(
-                { uri: url },
+                source as any,
                 { shouldPlay: true }
             );
             setSound(newSound);

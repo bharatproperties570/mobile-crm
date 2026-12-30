@@ -49,6 +49,7 @@ class CallerOverlayModule(private val reactContext: ReactApplicationContext) :
         const val KEY_ENABLED = "overlay_enabled"
         const val KEY_API_BASE = "api_base_url"
         const val KEY_AUTH_TOKEN = "auth_token"
+        const val KEY_LAST_BG_CALL_ID = "last_bg_synced_call_id"
     }
 
     override fun getName(): String = "CallerOverlayModule"
@@ -115,6 +116,7 @@ class CallerOverlayModule(private val reactContext: ReactApplicationContext) :
                 .putBoolean(KEY_ENABLED, false)
                 .remove(KEY_AUTH_TOKEN)
                 .remove(KEY_API_BASE)
+                .remove(KEY_LAST_BG_CALL_ID)
                 .apply()
             CallerOverlayWindow.dismiss(reactContext)
             promise.resolve(true)
@@ -431,16 +433,21 @@ object CallerOverlayWindow {
 function getIncomingCallReceiverKt(pkg) {
   return `package ${pkg}.calleroverlay
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.CallLog
 import android.provider.Settings
 import android.telephony.TelephonyManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -451,6 +458,112 @@ class IncomingCallReceiver : BroadcastReceiver() {
         private val executor = Executors.newSingleThreadExecutor()
         @Volatile private var lastLookupPhone: String? = null
         @Volatile private var lastLookupTs: Long = 0L
+        @Volatile private var lastIdleSyncTs: Long = 0L
+    }
+
+    private fun handleCallEndedBackgroundSync(context: Context) {
+        val prefs = context.getSharedPreferences(CallerOverlayModule.PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(CallerOverlayModule.KEY_ENABLED, false)) return
+
+        val apiBase = prefs.getString(CallerOverlayModule.KEY_API_BASE, "") ?: ""
+        val authToken = prefs.getString(CallerOverlayModule.KEY_AUTH_TOKEN, "") ?: ""
+        if (apiBase.isBlank() || authToken.isBlank()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastIdleSyncTs < 3000L) return
+        lastIdleSyncTs = now
+
+        val pendingResult = goAsync()
+        executor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                // Allow Android CallLog ContentProvider a brief beat to commit the finished call
+                Thread.sleep(2200L)
+
+                val minTs = System.currentTimeMillis() - 180_000L
+                val projection = arrayOf(
+                    CallLog.Calls.NUMBER,
+                    CallLog.Calls.TYPE,
+                    CallLog.Calls.DATE,
+                    CallLog.Calls.DURATION,
+                    CallLog.Calls.CACHED_NAME
+                )
+                val cursor = context.contentResolver.query(
+                    CallLog.Calls.CONTENT_URI,
+                    projection,
+                    CallLog.Calls.DATE + " >= ?",
+                    arrayOf(minTs.toString()),
+                    CallLog.Calls.DATE + " DESC"
+                )
+
+                var payloadCall: JSONObject? = null
+                var mobileId = ""
+                cursor?.use { c ->
+                    if (c.moveToFirst()) {
+                        val number = (c.getString(0) ?: "").trim()
+                        val typeCode = c.getInt(1)
+                        val dateMs = c.getLong(2)
+                        val durationSec = c.getLong(3)
+                        val cachedName = c.getString(4) ?: ""
+                        if (number.isNotBlank() && dateMs > 0L) {
+                            mobileId = number + "_" + dateMs
+                            val typeStr = when (typeCode) {
+                                CallLog.Calls.INCOMING_TYPE -> "INCOMING"
+                                CallLog.Calls.OUTGOING_TYPE -> "OUTGOING"
+                                CallLog.Calls.MISSED_TYPE, CallLog.Calls.REJECTED_TYPE -> "MISSED"
+                                else -> "UNKNOWN"
+                            }
+                            payloadCall = JSONObject().apply {
+                                put("id", mobileId)
+                                put("number", number)
+                                put("type", typeStr)
+                                put("duration", durationSec)
+                                put("timestamp", dateMs)
+                                if (cachedName.isNotBlank()) put("name", cachedName)
+                            }
+                        }
+                    }
+                }
+
+                if (payloadCall == null || mobileId.isBlank()) return@execute
+                val alreadySynced = prefs.getString(CallerOverlayModule.KEY_LAST_BG_CALL_ID, "") ?: ""
+                if (alreadySynced == mobileId) return@execute
+
+                val bodyJson = JSONObject().apply {
+                    put("calls", JSONArray().apply { put(payloadCall) })
+                    put("messages", JSONArray())
+                }
+
+                val url = URL(apiBase + "/activities/mobile-sync")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4500
+                    readTimeout = 4500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Authorization", "Bearer " + authToken)
+                }
+                OutputStreamWriter(conn!!.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(bodyJson.toString())
+                    writer.flush()
+                }
+                if (conn!!.responseCode in 200..299) {
+                    prefs.edit().putString(CallerOverlayModule.KEY_LAST_BG_CALL_ID, mobileId).apply()
+                }
+            } catch (_: Exception) {
+                // Silent fail so native Telephony broadcast never crashes
+            } finally {
+                conn?.disconnect()
+                pendingResult.finish()
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -459,6 +572,7 @@ class IncomingCallReceiver : BroadcastReceiver() {
         val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
         if (state == TelephonyManager.EXTRA_STATE_IDLE) {
             CallerOverlayWindow.dismiss(context)
+            handleCallEndedBackgroundSync(context)
             return
         }
 

@@ -26,6 +26,7 @@ import { getAuthorizedFolder, requestFolderPermission, findLatestRecording } fro
 import jarvisService from "@/services/jarvis.service";
 import { createIdempotencyKey, enqueueOfflineMutation, isNetworkOfflineError } from "@/services/offlineQueue.service";
 import { reportError } from "@/services/observability.service";
+import { inferAudioUploadMeta } from "@/utils/callAudio";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormStickyFooter, useFormTheme } from "@/components/form/FormPrimitives";
 
@@ -88,6 +89,7 @@ export default function OutcomeScreen() {
     const [isPlaying, setIsPlaying] = useState(false);
     const [recordingDuration, setRecordingDuration] = useState(0);
     const recordingInterval = useRef<any>(null);
+    const uploadedAudioUrlRef = useRef<{ uri: string; url: string } | null>(null);
 
     // Auto-Sync State
     const [folderUri, setFolderUri] = useState<string | null>(null);
@@ -331,6 +333,7 @@ export default function OutcomeScreen() {
     const deleteRecording = () => {
         setRecordingUri(null);
         setRecordingDuration(0);
+        uploadedAudioUrlRef.current = null;
         if (sound) {
             sound.unloadAsync();
             setSound(null);
@@ -338,24 +341,36 @@ export default function OutcomeScreen() {
     };
 
     const uploadAudio = async (uri: string) => {
+        if (uploadedAudioUrlRef.current && uploadedAudioUrlRef.current.uri === uri && uploadedAudioUrlRef.current.url) {
+            return uploadedAudioUrlRef.current.url;
+        }
         const formData = new FormData() as any;
-        const rawName = uri.split('/').pop()?.split('?')[0] || 'voice_memo.m4a';
-        const filename = /\.(m4a|mp3|aac|wav|webm|ogg|amr)$/i.test(rawName) ? rawName : `${rawName}.m4a`;
+        const { filename, mimeType } = inferAudioUploadMeta(uri);
+        const rawEntityName = Array.isArray(pEntityName) ? pEntityName[0] : pEntityName;
+        const resolvedEntityName = rawEntityName || activity?.relatedTo?.[0]?.name || 'General';
+        const resolvedEntityType = activity?.entityType || 'Lead';
+
+        formData.append('entityType', resolvedEntityType);
+        formData.append('entityName', resolvedEntityName);
+        formData.append('docCategory', 'Call Recordings');
+        formData.append('docType', 'Call Recording');
 
         if (Platform.OS === 'web' && typeof fetch === 'function') {
             const resp = await fetch(uri);
             const blob = await resp.blob();
-            const mime = blob.type || 'audio/mp4';
+            const mime = (blob.type && blob.type.startsWith('audio/')) ? blob.type : mimeType;
             const fileObj = typeof File !== 'undefined' ? new File([blob], filename, { type: mime }) : blob;
             formData.append('file', fileObj);
             const response = await api.post('/upload', formData, { timeout: 60000 });
-            return response.data?.url || response.data?.downloadUrl;
+            const url = response.data?.url || response.data?.downloadUrl;
+            if (url) uploadedAudioUrlRef.current = { uri, url };
+            return url;
         }
 
         formData.append('file', {
             uri: Platform.OS === 'ios' ? uri.replace('file://', '') : uri,
             name: filename,
-            type: 'audio/m4a',
+            type: mimeType,
         });
 
         const response = await api.post('/upload', formData, {
@@ -363,7 +378,9 @@ export default function OutcomeScreen() {
             timeout: 60000,
         });
 
-        return response.data?.url || response.data?.downloadUrl;
+        const url = response.data?.url || response.data?.downloadUrl;
+        if (url) uploadedAudioUrlRef.current = { uri, url };
+        return url;
     };
 
     const handleJarvisCallAnalysis = async () => {
@@ -381,13 +398,19 @@ export default function OutcomeScreen() {
             }
 
             const mobileNumber = Array.isArray(pMobile) ? pMobile[0] : (pMobile || '');
-            const transcriptText = feedback.trim() || `Phone call with ${pEntityName || 'Client'}. Discussion on property requirement, budget, and follow-up.`;
+            const { mimeType } = recordingUri ? inferAudioUploadMeta(recordingUri) : { mimeType: 'audio/mp4' };
+            const userNotes = feedback.trim();
+            const transcriptText = userNotes || (!uploadedUrl
+                ? `Phone call with ${pEntityName || 'Client'}. Discussion on property requirement, budget, and follow-up.`
+                : '');
 
             const res = await jarvisService.processCallIntelligence({
                 clientPhone: mobileNumber,
                 clientName: pEntityName || '',
                 callType: (callDirection.includes('Incom') ? 'INCOMING' : 'OUTGOING') as any,
-                recordingUrl: uploadedUrl,
+                recordingUrl: uploadedUrl || undefined,
+                recordingSource: autoFetched ? 'native_oem' : 'in_app',
+                audioMimeType: mimeType,
                 transcript: transcriptText,
                 duration: recordingDuration || 60
             });
@@ -454,6 +477,7 @@ export default function OutcomeScreen() {
                     completionDate: completionDate.toISOString().split('T')[0],
                     completionTime: completionTime.toTimeString().slice(0, 5),
                     audioUrl: audioUrl,
+                    ...(audioUrl ? { recordingUrl: audioUrl } : {}),
                     ...(activity.type === "Site Visit"
                         ? {
                             visitedProperties,

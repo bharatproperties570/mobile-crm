@@ -75,6 +75,8 @@ class MainApplication : Application(), ReactApplication {
 
         const receiverSrc = fs.readFileSync(path.join(overlayDir, 'IncomingCallReceiver.kt'), 'utf8');
         expect(receiverSrc).toContain('/calls/caller-id?phone=');
+        expect(receiverSrc).toContain('/activities/mobile-sync');
+        expect(receiverSrc).toContain('CallLog.Calls.CONTENT_URI');
         expect(receiverSrc).toContain('EXTRA_STATE_RINGING');
         expect(receiverSrc).toContain('EXTRA_STATE_IDLE');
 

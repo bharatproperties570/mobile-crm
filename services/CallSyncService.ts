@@ -555,6 +555,11 @@ class CallSyncService {
                     return { success: false, count: 0, error: 'Session changed during sync' };
                 }
 
+                // Trigger non-blocking OEM recording auto-match & GDrive backfill for connected calls
+                if (Platform.OS === 'android') {
+                    this.syncRecordingsForCalls(calls, snapshot, requestConfig).catch(() => {});
+                }
+
                 return {
                     success: true,
                     count: calls.length,
@@ -581,6 +586,71 @@ class CallSyncService {
             if (this.inFlightSync === snapshot) {
                 this.inFlightSync = null;
             }
+        }
+    }
+
+    /**
+     * Scans authorized OEM call-recording folder once per sync batch, matches connected calls
+     * deterministically, uploads recordings to CRM/Google Drive, and backfills recordingUrl.
+     */
+    private async syncRecordingsForCalls(
+        calls: MobileCall[],
+        snapshot: SyncSessionSnapshot,
+        requestConfig: Record<string, any>
+    ): Promise<void> {
+        if (Platform.OS !== 'android' || !Array.isArray(calls) || calls.length === 0) return;
+
+        const connectedCalls = calls.filter((c) => Number(c?.duration || 0) > 0 && c?.type !== 'MISSED');
+        if (connectedCalls.length === 0) return;
+
+        const folderUri = await AsyncStorage.getItem('@samsung_recording_folder_uri').catch(() => null);
+        if (!folderUri) return;
+
+        if (!(await this.isSnapshotStillValid(snapshot))) return;
+
+        let storageService: any = null;
+        try {
+            storageService = require('./storage.service');
+        } catch {
+            return;
+        }
+        if (!storageService?.scanRecordingFolder || !storageService?.matchRecordingForCall || !storageService?.uploadMatchedRecording) {
+            return;
+        }
+
+        const scannedFiles = await storageService.scanRecordingFolder(180);
+        if (!Array.isArray(scannedFiles) || scannedFiles.length === 0) return;
+
+        const backfillCalls: any[] = [];
+        for (const call of connectedCalls) {
+            if (!(await this.isSnapshotStillValid(snapshot))) return;
+            const matched = storageService.matchRecordingForCall(call, scannedFiles);
+            if (!matched) continue;
+
+            try {
+                const uploadedUrl = await storageService.uploadMatchedRecording(matched, {
+                    entityType: 'Lead',
+                    entityName: call.name || call.number || 'Mobile Call Logs',
+                    signal: snapshot.abortController.signal,
+                });
+                if (uploadedUrl) {
+                    backfillCalls.push({
+                        ...call,
+                        recordingUrl: uploadedUrl,
+                        recordingSource: 'native_oem',
+                    });
+                }
+            } catch {
+                // Keep non-fatal; next sync retries unmatched/un-uploaded files via dedupe registry
+            }
+        }
+
+        if (backfillCalls.length > 0 && (await this.isSnapshotStillValid(snapshot))) {
+            await api.post(
+                '/activities/mobile-sync',
+                { calls: backfillCalls, messages: [] },
+                requestConfig
+            ).catch(() => {});
         }
     }
 }

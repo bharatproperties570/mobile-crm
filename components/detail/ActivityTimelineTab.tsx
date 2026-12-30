@@ -8,6 +8,8 @@ import { useLookup } from "@/context/LookupContext";
 import { useUsers } from "@/context/UserContext";
 import { resolveDisplayValue, sanitizeDisplayText } from "@/utils/resolveDisplay";
 import { summarizeSiteVisitStops } from "@/utils/siteVisitSummary";
+import { extractActivityRecordingUrl } from "@/utils/callAudio";
+import { CallRecordingPlayer } from "@/components/common/CallRecordingPlayer";
 
 export interface ProfileNoteItem {
     label: string;
@@ -365,6 +367,54 @@ export default function ActivityTimelineTab({
                                             {secondaryText}
                                         </Text>
                                     )}
+
+                                    {(() => {
+                                        const recUrl = extractActivityRecordingUrl(act);
+                                        if (!recUrl) return null;
+                                        return (
+                                            <CallRecordingPlayer
+                                                recordingUrl={recUrl}
+                                                label={typeLower.includes("call") ? "Call Recording" : "Voice Memo"}
+                                                compact
+                                                accentColor={dotColor}
+                                                isDark={isDarkMode}
+                                            />
+                                        );
+                                    })()}
+
+                                    {(details?.aiSummary || details?.aiSentiment) ? (
+                                        <View
+                                            style={{
+                                                marginTop: 6,
+                                                padding: 8,
+                                                borderRadius: 8,
+                                                backgroundColor: isDarkMode ? "rgba(99, 102, 241, 0.12)" : "#EEF2FF",
+                                                borderWidth: 1,
+                                                borderColor: isDarkMode ? "rgba(129, 140, 248, 0.3)" : "#C7D2FE",
+                                                gap: 3,
+                                            }}
+                                        >
+                                            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                                                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                                                    <Ionicons name="sparkles" size={11} color="#6366F1" />
+                                                    <Text style={{ fontSize: 10, fontWeight: "800", color: isDarkMode ? "#A5B4FC" : "#4338CA", letterSpacing: 0.3 }}>
+                                                        AI CALL INSIGHT
+                                                    </Text>
+                                                </View>
+                                                <Text style={{ fontSize: 10, fontWeight: "700", color: isDarkMode ? "#CBD5E1" : "#475569" }}>
+                                                    {[
+                                                        details?.aiSentiment || null,
+                                                        typeof details?.aiIntentScore === "number" ? `Intent ${details.aiIntentScore}%` : null,
+                                                    ].filter(Boolean).join(" · ")}
+                                                </Text>
+                                            </View>
+                                            {details?.aiSummary ? (
+                                                <Text style={{ fontSize: 11, color: theme.text, lineHeight: 15 }}>
+                                                    {sanitizeDisplayText(details.aiSummary, displayOpts)}
+                                                </Text>
+                                            ) : null}
+                                        </View>
+                                    ) : null}
 
                                     {typeLower.includes("site visit") && (() => {
                                         const svSummary = summarizeSiteVisitStops(details?.visitedProperties);

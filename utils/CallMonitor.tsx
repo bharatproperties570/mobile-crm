@@ -11,6 +11,7 @@ import { useOptionalCallTracking } from '../context/CallTrackingContext';
 let CallKeep: any = null;
 
 export const CALL_MONITOR_PROMPTED_KEY = '@call_monitor_permission_prompted';
+const MIN_FOREGROUND_SYNC_GAP_MS = 30_000;
 
 /**
  * Checks/requests Android READ_PHONE_STATE permission without trapping the user
@@ -69,9 +70,25 @@ export const useCallMonitor = () => {
         let isCancelled = false;
         let interval: ReturnType<typeof setInterval> | null = null;
         let syncTimer: ReturnType<typeof setTimeout> | null = null;
+        let lastSyncRunAt = 0;
+
+        const runDeltaCallSync = async (force = false) => {
+            if (isCancelled || AppState.currentState !== 'active') return;
+            const now = Date.now();
+            if (!force && now - lastSyncRunAt < MIN_FOREGROUND_SYNC_GAP_MS) return;
+            lastSyncRunAt = now;
+            try {
+                const res = await CallSyncService.syncLogs();
+                handlePendingResolutions(res);
+            } catch {
+                // Non-fatal
+            }
+        };
+
         const appStateSub = AppState.addEventListener?.('change', (nextState) => {
             if (nextState === 'active' && !isCancelled) {
                 CallerOverlayService.syncOverlayConfig?.().catch(() => {});
+                runDeltaCallSync(false);
             }
         });
 
@@ -149,18 +166,18 @@ export const useCallMonitor = () => {
                         if (isCancelled) return;
                         syncTimer = setTimeout(async () => {
                             if (isCancelled) return;
-                            const res = await CallSyncService.syncLogs();
-                            handlePendingResolutions(res);
+                            await runDeltaCallSync(true);
                         }, 2000);
                     });
                 }
 
-                // Active-only periodic sync (every 15 mins)
+                // Sync missed/background calls immediately on startup when authenticated
+                runDeltaCallSync(true);
+
+                // Active-only periodic sync (every 5 mins)
                 interval = setInterval(async () => {
-                    if (isCancelled || AppState.currentState !== 'active') return;
-                    const res = await CallSyncService.syncLogs();
-                    handlePendingResolutions(res);
-                }, 15 * 60 * 1000);
+                    await runDeltaCallSync(false);
+                }, 5 * 60 * 1000);
             } catch {
                 console.warn('[CallMonitor] Setup failed');
             }
