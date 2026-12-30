@@ -154,4 +154,125 @@ describe('AddBookingScreen enterprise speed & Project -> Block -> Deal cascade',
       expect(getByText(/Owner: Ramesh Owner/)).toBeTruthy();
     });
   });
+
+  it('loads Real Estate Agents for Channel Partner, shows Token Receipt & deducts Token in Remaining Balance', async () => {
+    (api.get as jest.Mock).mockImplementation((url: string, config?: any) => {
+      if (url === '/contacts' && config?.params?.role === 'realEstateAgents') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            records: [{ _id: 'cp-agent-1', name: 'Rajesh', surname: 'Realtor', phones: [{ number: '9815000033' }] }],
+          },
+        });
+      }
+      if (url.startsWith('/contacts')) {
+        return Promise.resolve({
+          data: {
+            records: [{ _id: 'c-1', name: 'Mohan', surname: 'Buyer', mobile: '9999999999' }],
+          },
+        });
+      }
+      if (url.startsWith('/users')) {
+        return Promise.resolve({
+          data: { data: [{ _id: 'u-1', fullName: 'Active RM', status: 'Active' }] },
+        });
+      }
+      if (url.startsWith('/teams')) {
+        return Promise.resolve({
+          data: { data: [{ _id: 'team-1', name: 'Sector 17 Desk' }] },
+        });
+      }
+      if (url.startsWith('/lookups')) {
+        return Promise.resolve({
+          data: { data: [{ _id: 'bank-1', lookup_value: 'HDFC Bank' }] },
+        });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    const { getByText, getAllByPlaceholderText, getAllByDisplayValue, UNSAFE_getAllByType } = render(<AddBookingScreen />);
+
+    // Step 0 -> Step 1 -> Step 2 (Financials)
+    fireEvent.press(getByText('CONTINUE'));
+    fireEvent.press(getByText('CONTINUE'));
+
+    // Enter Deal Value and Token Amount -> Token Receipt block renders and Remaining Balance deducts Token
+    const [dealValueInput, tokenAmountInput] = getAllByPlaceholderText('₹ 0.00');
+    fireEvent.changeText(dealValueInput, '5000000');
+    fireEvent.changeText(tokenAmountInput, '250000');
+
+    await waitFor(() => {
+      expect(getByText('TOKEN RECEIPT & LEDGER SYNC')).toBeTruthy();
+      expect(getByText(/₹\s?47,50,000|₹\s?4,750,000/)).toBeTruthy();
+    });
+
+    // Step 2 -> Step 3 (Brokerage & Partner) and enable Channel Partner switch -> fetches role=realEstateAgents
+    fireEvent.press(getByText('CONTINUE'));
+    const switches = UNSAFE_getAllByType(require('react-native').Switch);
+    fireEvent(switches[0], 'valueChange', true);
+
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith('/contacts', { params: { role: 'realEstateAgents', limit: 150 } });
+      expect(getByText('Rajesh Realtor')).toBeTruthy();
+    });
+  });
+
+  it('pre-fills proposedRent from Owner Approved VisitBatch selectedPropertyId in Rent mode', async () => {
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url.startsWith('/rental/mandates')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [{
+              _id: 'mnd-1',
+              mandateNumber: 'MND-501',
+              expectedRent: 50000,
+              propertyId: { _id: 'prop-1', unitNo: '804', block: 'Block B', projectId: 'proj-1' },
+            }],
+          },
+        });
+      }
+      if (url.startsWith('/rental/visit-batches')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [{
+              _id: 'vb-1',
+              batchNumber: 'VB-804',
+              selectedPropertyId: { _id: 'prop-1', unitNo: '804', block: 'Block B', projectId: 'proj-1' },
+              selectedMandateId: { _id: 'mnd-1', expectedRent: 50000 },
+              tenantLeadId: { _id: 'lead-1', firstName: 'Rohan' },
+              application: {
+                applicationStatus: 'Owner Approved',
+                proposedRent: 62000,
+                proposedDeposit: 124000,
+                leaseMonths: 11,
+              },
+            }],
+          },
+        });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    const { getByText, getAllByDisplayValue } = render(<AddBookingScreen />);
+    fireEvent.press(getByText('Rent'));
+
+    await waitFor(() => {
+      expect(api.get).toHaveBeenCalledWith('/rental/mandates', { params: { status: 'Active', limit: 50 } });
+      expect(api.get).toHaveBeenCalledWith('/rental/visit-batches?limit=50');
+      expect(getByText(/VB-804 · Rohan · 804/)).toBeTruthy();
+    });
+
+    fireEvent.press(getByText(/VB-804 · Rohan · 804/));
+
+    // Step 0 -> Step 1 -> Step 2 (Rental Financials) should carry proposedRent 62000 & securityDeposit 124000
+    fireEvent.press(getByText('CONTINUE'));
+    fireEvent.press(getByText('CONTINUE'));
+
+    await waitFor(() => {
+      expect(getAllByDisplayValue('62000').length).toBeGreaterThanOrEqual(2);
+      expect(getAllByDisplayValue('124000').length).toBeGreaterThanOrEqual(1);
+    });
+  });
 });

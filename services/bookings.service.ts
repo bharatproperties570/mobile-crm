@@ -8,18 +8,33 @@ export interface Booking {
     bookingDate: string;
     status: 'Pending' | 'Booked' | 'Agreement' | 'Registry' | 'Cancelled';
     lead?: string | any;
+    seller?: string | any;
     deal?: string | any;
+    dealId?: string | any;
     project?: string | any;
+    block?: string;
     property?: string | any; // Inventory reference
     unitNumber?: string;
+    size?: string;
+    sizeLabel?: string;
+    teams?: string[];
+    department?: string;
     
     // Financials
     totalDealAmount?: number;
     tokenAmount?: number;
+    tokenPaymentStatus?: 'Paid' | 'Pending';
+    tokenPaymentMode?: string;
+    tokenBankName?: string;
+    tokenReferenceNo?: string;
+    tokenPaidDate?: string;
+    initializePaymentSchedule?: boolean;
     agreementAmount?: number;
     agreementDate?: string;
     isPartPaymentEnabled?: boolean;
-    partPayments?: Array<{ amount: string; date: string }>;
+    partPayments?: Array<{ amount: string | number; date: string }>;
+    partPaymentAmount?: number;
+    partPaymentDate?: string;
     finalPaymentDate?: string;
     
     // Stakeholders
@@ -29,12 +44,16 @@ export interface Booking {
     isChannelPartnerEnabled?: boolean;
     channelPartner?: string | any;
     partnerSide?: 'Buyer Side' | 'Seller Side';
+    buyerSide?: 'Internal' | 'External';
+    channelPartnerBrokeragePercent?: number;
+    channelPartnerBrokerageAmount?: number;
     
     // Commissions
     sellerBrokeragePercent?: number;
     sellerBrokerageAmount?: number;
     buyerBrokeragePercent?: number;
     buyerBrokerageAmount?: number;
+    totalCommissionAmount?: number;
     
     remarks?: string;
     createdAt?: string;

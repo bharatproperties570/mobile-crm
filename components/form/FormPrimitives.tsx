@@ -663,6 +663,7 @@ export function FormSelectorModal({
     onSelect,
     accentColor = "#2563EB",
     icon = "list-outline",
+    onSearchQueryChange,
 }: {
     visible: boolean;
     onClose: () => void;
@@ -673,19 +674,33 @@ export function FormSelectorModal({
     onSelect: (value: string) => void;
     accentColor?: string;
     icon?: string;
+    onSearchQueryChange?: (q: string) => void;
 }) {
     const ft = useFormTheme();
     const [search, setSearch] = useState("");
+    const onSearchRef = useRef(onSearchQueryChange);
+    onSearchRef.current = onSearchQueryChange;
 
     useEffect(() => {
         if (!visible) setSearch("");
     }, [visible]);
 
+    useEffect(() => {
+        if (!visible || !onSearchRef.current) return;
+        const trimmed = search.trim();
+        if (trimmed.length < 2) return;
+        const timer = setTimeout(() => {
+            onSearchRef.current?.(trimmed);
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [search, visible]);
+
     const filtered = useMemo(
         () =>
-            (options || []).filter((o) =>
-                (o?.label || "").toString().toLowerCase().includes(search.toLowerCase())
-            ),
+            (options || []).filter((o) => {
+                const hay = `${o?.label || ""} ${o?.subtitle || ""}`.toLowerCase();
+                return hay.includes(search.toLowerCase());
+            }),
         [options, search]
     );
 
