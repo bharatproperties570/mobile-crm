@@ -195,8 +195,8 @@ export const getCollectorRates = async (params: Record<string, any> = {}) => {
     return res.data;
 };
 
-export const syncDealRentalMandate = async (dealId: string) => {
-    const res = await api.post(`/rental/deals/${encodeURIComponent(dealId)}/sync-mandate`);
+export const syncDealRentalMandate = async (dealId: string, payload: Record<string, any> = {}) => {
+    const res = await api.post(`/rental/deals/${encodeURIComponent(dealId)}/sync-mandate`, payload);
     return res.data;
 };
 

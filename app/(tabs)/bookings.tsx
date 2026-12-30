@@ -1,12 +1,13 @@
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
 import {
-    View, Text, StyleSheet, TouchableOpacity, Pressable,
+    View, Text, StyleSheet, TouchableOpacity, Pressable, DeviceEventEmitter,
     TextInput, RefreshControl, ActivityIndicator, Animated, ScrollView, Platform, Modal, KeyboardAvoidingView, Alert, StatusBar
 } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { SafeAreaView } from "react-native-safe-area-context";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveThemeAccents } from "@/utils/themeAccents";
 import { useUsers } from "@/context/UserContext";
@@ -14,7 +15,8 @@ import { useProjects } from "@/context/ProjectContext";
 import api from "@/services/api";
 import { closeBooking, getBookings } from "@/services/bookings.service";
 import { safeApiCallSingle } from "@/services/api.helpers";
-import { usePaginatedSearch } from "@/hooks/usePaginatedSearch";
+import { usePaginatedSearch, clearPaginatedSearchMemoryCache } from "@/hooks/usePaginatedSearch";
+import { SyncEvents } from "@/utils/sync-events";
 import ListSkeleton from "@/components/common/ListSkeleton";
 import HeroSearchActionControls from "@/components/common/HeroSearchActionControls";
 import HeaderAddIcon from "@/components/common/HeaderAddIcon";
@@ -398,9 +400,37 @@ export default function BookingsScreen() {
     useEffect(() => { fetchBookingStats(); }, [fetchBookingStats]);
 
     const fetchData = useCallback(() => {
+        clearPaginatedSearchMemoryCache("@cache_bookings_list_default_v2");
         reloadBookings(1);
         fetchBookingStats(true);
     }, [reloadBookings, fetchBookingStats]);
+
+    const dirtyBookingsRef = useRef(false);
+    const lastBookingsFocusRef = useRef(0);
+
+    useEffect(() => {
+        const sub = DeviceEventEmitter.addListener(SyncEvents.BOOKING_UPDATED, () => {
+            dirtyBookingsRef.current = true;
+            clearPaginatedSearchMemoryCache("@cache_bookings_list_default_v2");
+            AsyncStorage?.removeItem?.("@cache_bookings_list_default_v2")?.catch?.(() => {});
+            reloadBookings(1);
+            fetchBookingStats(true);
+        });
+        return () => sub.remove();
+    }, [reloadBookings, fetchBookingStats]);
+
+    useFocusEffect(
+        useCallback(() => {
+            const now = Date.now();
+            if (dirtyBookingsRef.current || (lastBookingsFocusRef.current > 0 && now - lastBookingsFocusRef.current > 30000)) {
+                dirtyBookingsRef.current = false;
+                clearPaginatedSearchMemoryCache("@cache_bookings_list_default_v2");
+                reloadBookings(1);
+                fetchBookingStats(true);
+            }
+            lastBookingsFocusRef.current = now;
+        }, [reloadBookings, fetchBookingStats])
+    );
 
     const fetchLedger = async (bookingId: string) => {
         setLedgerLoading(true);

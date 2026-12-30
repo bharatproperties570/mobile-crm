@@ -12,6 +12,12 @@ const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, back: jest.fn() }),
   useLocalSearchParams: () => ({}),
+  useFocusEffect: (cb: () => void) => {
+    const ReactLib = require('react');
+    ReactLib.useEffect(() => {
+      cb();
+    }, [cb]);
+  },
 }));
 
 jest.mock('react-native-safe-area-context', () => {
@@ -35,6 +41,7 @@ jest.mock('react-native-toast-message', () => ({
 jest.mock('@react-native-async-storage/async-storage', () => ({
   getItem: jest.fn().mockResolvedValue(null),
   setItem: jest.fn().mockResolvedValue(undefined),
+  removeItem: jest.fn().mockResolvedValue(undefined),
 }));
 
 const mockUseTheme = jest.fn(() => ({
@@ -383,5 +390,19 @@ describe('BookingsScreen', () => {
     fireEvent.press(getAllByText('PAY')[0]);
     await waitFor(() => expect(getByText('Payment Schedule')).toBeTruthy());
     expect(getByText('Commission Tracker')).toBeTruthy();
+  });
+
+  it('auto-reloads bookings list when SyncEvents.BOOKING_UPDATED is emitted', async () => {
+    const { getByText } = render(<BookingsScreen />);
+    await waitFor(() => expect(getByText('BK-2026-01')).toBeTruthy());
+    const initialCalls = (api.get as jest.Mock).mock.calls.filter(([u]: any[]) => u === '/bookings').length;
+
+    const { DeviceEventEmitter } = require('react-native');
+    DeviceEventEmitter.emit('booking-updated', { bookingId: 'bk-new-99' });
+
+    await waitFor(() => {
+      const nextCalls = (api.get as jest.Mock).mock.calls.filter(([u]: any[]) => u === '/bookings').length;
+      expect(nextCalls).toBeGreaterThan(initialCalls);
+    });
   });
 });

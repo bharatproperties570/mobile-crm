@@ -4,6 +4,7 @@ import {
     ActivityIndicator, Alert, Switch, StatusBar
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 
 // [SENIOR] High-stability imports using relative paths
@@ -12,6 +13,8 @@ import { getBookingById, addBooking, updateBooking } from "../services/bookings.
 import { createRentalTenancyBooking, getMandates, getRentalTenantLeads } from "../services/rentalField.service";
 import { contactFullName } from "../services/contacts.service";
 import { extractList, safeApiCallSingle } from "../services/api.helpers";
+import { clearPaginatedSearchMemoryCache } from "../hooks/usePaginatedSearch";
+import { emitSyncEvent, SyncEvents } from "../utils/sync-events";
 import { numberToIndianWords } from "../utils/format.utils";
 import { useProjects } from "../context/ProjectContext";
 import { useUsers } from "../context/UserContext";
@@ -797,6 +800,12 @@ export default function AddBookingScreen() {
                     referralIncentiveAmount: Number(formData.referralIncentiveAmount || 0),
                     ...(formData.remarks?.trim() ? { remarks: formData.remarks.trim() } : {}),
                 });
+                clearPaginatedSearchMemoryCache("@cache_bookings_list_default_v2");
+                AsyncStorage?.removeItem?.("@cache_bookings_list_default_v2")?.catch?.(() => {});
+                emitSyncEvent(SyncEvents.BOOKING_UPDATED, { dealId: cleanId(formData.deal) || dealId || undefined });
+                if (cleanId(formData.deal) || dealId) {
+                    emitSyncEvent(SyncEvents.DEAL_UPDATED, { dealId: cleanId(formData.deal) || dealId });
+                }
                 Alert.alert("Success", "Rental Tenancy reserved cleanly.", [
                     { text: "OK", onPress: () => (router.canGoBack() ? router.back() : router.replace("/(tabs)/bookings")) }
                 ]);
@@ -884,6 +893,12 @@ export default function AddBookingScreen() {
                 ? await safeApiCallSingle(() => updateBooking(id, payload))
                 : await safeApiCallSingle(() => addBooking(payload));
             if (!res.error) {
+                clearPaginatedSearchMemoryCache("@cache_bookings_list_default_v2");
+                AsyncStorage?.removeItem?.("@cache_bookings_list_default_v2")?.catch?.(() => {});
+                emitSyncEvent(SyncEvents.BOOKING_UPDATED, { bookingId: id || (res.data as any)?._id || (res.data as any)?.data?._id, dealId: cleanId(formData.deal) || dealId || undefined });
+                if (cleanId(formData.deal) || dealId) {
+                    emitSyncEvent(SyncEvents.DEAL_UPDATED, { dealId: cleanId(formData.deal) || dealId });
+                }
                 Alert.alert("Success", "Booking synchronized.", [
                     { text: "OK", onPress: () => (router.canGoBack() ? router.back() : router.replace("/(tabs)/bookings")) }
                 ]);

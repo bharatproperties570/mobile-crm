@@ -2119,10 +2119,37 @@ export default function DealDetailScreen() {
                             color: "#7C3AED",
                             onPress: async () => {
                                 try {
-                                    await syncDealRentalMandate(String(id));
+                                    await syncDealRentalMandate(String(id), {
+                                        mandateType: deal?.rentalConfig?.mandateType || "Exclusive",
+                                        mandateExpiryDays: deal?.rentalConfig?.mandateExpiryDays || 15,
+                                        consentMethod: deal?.rentalConfig?.consentMethod || "Digital",
+                                    });
+                                    await fetchData();
+                                    emitSyncEvent(SyncEvents.DEAL_UPDATED, { id: String(id) });
                                     Alert.alert("Synced", "Rental mandate synced for this deal.");
                                 } catch (err: any) {
-                                    Alert.alert("Sync Failed", err?.response?.data?.message || "Could not sync rental mandate.");
+                                    Alert.alert("Sync Failed", err?.response?.data?.message || err?.response?.data?.error || "Could not sync rental mandate.");
+                                }
+                            },
+                        }, {
+                            key: "activate-mandate",
+                            label: "Sync & Activate Mandate (Go Live)",
+                            subtitle: "Activate rental mandate & mark property Live",
+                            icon: "checkmark-circle-outline" as const,
+                            color: "#16A34A",
+                            onPress: async () => {
+                                try {
+                                    await syncDealRentalMandate(String(id), {
+                                        autoActivate: true,
+                                        mandateType: deal?.rentalConfig?.mandateType || "Exclusive",
+                                        mandateExpiryDays: deal?.rentalConfig?.mandateExpiryDays || 15,
+                                        consentMethod: deal?.rentalConfig?.consentMethod || "Digital",
+                                    });
+                                    await fetchData();
+                                    emitSyncEvent(SyncEvents.DEAL_UPDATED, { id: String(id) });
+                                    Alert.alert("Mandate Live", "Rental mandate activated and property is now Live for booking.");
+                                } catch (err: any) {
+                                    Alert.alert("Activation Failed", err?.response?.data?.message || err?.response?.data?.error || "Could not activate rental mandate.");
                                 }
                             },
                         }]
