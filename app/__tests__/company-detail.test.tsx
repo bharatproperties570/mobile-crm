@@ -348,4 +348,85 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
     expect(queryByText('Edit Terms')).toBeNull();
     expect(queryByText('+ Add Employee')).toBeNull();
   });
+
+  it('hydrates live canonical Backend /workspace response shape (totalProjects, closedRevenue, flat inventory, top-level agreementAlert & creditUtilization)', async () => {
+    mockCompanyId = 'comp-live-backend';
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/companies/comp-live-backend/workspace') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              company: {
+                _id: 'comp-live-backend',
+                name: 'Live Backend Builders',
+                relationshipType: 'Developer',
+                partnerScore: 91,
+                commissionAgreementStatus: 'Active',
+                agreementDetails: {
+                  agreementType: 'Sole Selling',
+                  standardCommission: '3% + GST',
+                  validUntil: '2027-01-10T00:00:00.000Z',
+                },
+                incentiveSlabs: [{ slabName: 'Platinum', minRevenue: 10000000, maxRevenue: 50000000, kicker: 1.5 }],
+                documents: [
+                  { _id: 'd-live-1', name: 'RERA Cert', type: 'RERA', documentNumber: 'HRERA-99', url: 'https://cdn.example.com/rera.pdf' },
+                ],
+                employees: [],
+              },
+              permissions: { projects: true, deals: true, inventory: true, contacts: true, activities: true, leads: true, bookings: true },
+              stats: {
+                totalProjects: 4,
+                totalInventory: 2,
+                totalDeals: 6,
+                closedRevenue: 24000000,
+                totalLeads: 9,
+                totalBookings: 3,
+              },
+              agreementAlert: {
+                validUntil: '2027-01-10T00:00:00.000Z',
+                daysRemaining: 9,
+                isExpired: false,
+                expiresSoon: true,
+              },
+              creditUtilization: {
+                creditLimit: 10000000,
+                outstandingAmount: 2500000,
+                utilizationPercent: 25,
+              },
+              projects: [{ _id: 'p-live-1', name: 'Live Tower', category: 'High Rise' }],
+              inventory: [
+                { _id: 'i-live-owned', unitNo: 'A-101', status: 'Available', projectName: 'Live Tower', _companyRelation: 'Owner' },
+                { _id: 'i-live-proj', unitNo: 'B-502', status: 'Available', projectName: 'Live Tower', _companyRelation: 'Project' },
+              ],
+              deals: [],
+              leads: [{ _id: 'l-live-1', firstName: 'Rohan', lastName: 'Sharma', mobile: '9800011223', requirement: 'Plot' }],
+              bookings: [{ _id: 'bk-live-1', applicationNo: 'APP-771', status: 'Active', project: { name: 'Live Tower' }, unitNumber: 'A-101', totalDealAmount: 9500000 }],
+              activities: [],
+            },
+          },
+        });
+      }
+      if (url === '/rental/companies/comp-live-backend/summary') {
+        return Promise.resolve({ data: { success: true, data: { contactCount: 2, mandates: [], tenancies: [], statements: [] } } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const { getByText, findByText } = render(<CompanyDetailScreen />);
+    await waitFor(() => expect(getByText('Live Backend Builders')).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText(/Commission agreement expires in 9 day\(s\)\./)).toBeTruthy();
+    expect(getByText('₹2.40Cr')).toBeTruthy();
+    expect(getByText('Sole Selling')).toBeTruthy();
+    expect(getByText('3% + GST')).toBeTruthy();
+    expect(getByText('Platinum')).toBeTruthy();
+    expect(getByText('+1.5%')).toBeTruthy();
+    expect(getByText(/25%/)).toBeTruthy();
+    expect(getByText('Unit A-101')).toBeTruthy();
+    expect(getByText('Unit B-502')).toBeTruthy();
+    expect(getByText('Rohan Sharma')).toBeTruthy();
+    expect(getByText('APP-771')).toBeTruthy();
+    expect(await findByText(/Corporate Rental Portfolio \(2 Linked Contacts\)/)).toBeTruthy();
+  });
 });

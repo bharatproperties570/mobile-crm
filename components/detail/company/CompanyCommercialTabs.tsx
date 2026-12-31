@@ -57,7 +57,12 @@ export function CompanyCommercialVaultTab({
             : Number(commercial?.creditUtilizationPct) || 0;
     const partnerScore = Number(commercial?.partnerScore ?? company?.partnerScore ?? 50);
     const agreement = commercial?.agreementDetails || company?.agreementDetails || {};
-    const slabs = Array.isArray(agreement?.commissionSlabs) ? agreement.commissionSlabs : [];
+    const slabs = Array.isArray(company?.incentiveSlabs) && company.incentiveSlabs.length > 0
+        ? company.incentiveSlabs
+        : Array.isArray(agreement?.commissionSlabs)
+          ? agreement.commissionSlabs
+          : [];
+    const validUntilStr = agreement?.validUntil || agreement?.endDate;
 
     const handlePickFile = async () => {
         try {
@@ -148,25 +153,27 @@ export function CompanyCommercialVaultTab({
                 />
                 <DetailInfoRow
                     label="Agreement Status"
-                    value={commercial?.commissionAgreementStatus || company?.commissionAgreementStatus || "Not Signed"}
+                    value={commercial?.commissionAgreementStatus || company?.commissionAgreementStatus || "Not Started"}
                     icon="document-text-outline"
                     iconColor="#2563EB"
                     accent
                 />
+                <DetailInfoRow label="Agreement Type" value={agreement?.agreementType} icon="briefcase-outline" iconColor="#0EA5E9" />
+                <DetailInfoRow label="Standard Commission" value={agreement?.standardCommission} icon="cash-outline" iconColor="#10B981" accent />
                 <DetailInfoRow label="Agreement No" value={agreement?.agreementNumber} icon="barcode-outline" iconColor="#6366F1" />
                 <DetailInfoRow
-                    label="Validity"
+                    label="Valid Until / Dates"
                     value={
-                        agreement?.startDate || agreement?.endDate
-                            ? `${agreement?.startDate ? String(agreement.startDate).slice(0, 10) : "—"} → ${
-                                  agreement?.endDate ? String(agreement.endDate).slice(0, 10) : "—"
-                              }`
+                        agreement?.startDate || validUntilStr
+                            ? agreement?.startDate
+                                ? `${String(agreement.startDate).slice(0, 10)} → ${validUntilStr ? String(validUntilStr).slice(0, 10) : "—"}`
+                                : String(validUntilStr).slice(0, 10)
                             : undefined
                     }
                     icon="calendar-outline"
                     iconColor="#0891B2"
                 />
-                <DetailInfoRow label="Payment Terms" value={agreement?.paymentTerms} icon="time-outline" iconColor="#D97706" />
+                <DetailInfoRow label="Payment Terms" value={agreement?.paymentTerms || agreement?.terms} icon="time-outline" iconColor="#D97706" />
                 <DetailInfoRow label="Partner Health Score" value={`${partnerScore}/100`} icon="pulse-outline" iconColor="#10B981" accent />
 
                 {/* Credit Utilization Meter */}
@@ -199,10 +206,16 @@ export function CompanyCommercialVaultTab({
                                 style={[styles.slabRow, { backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC", borderColor: theme.border }]}
                             >
                                 <Text style={[styles.slabLabel, { color: theme.text }]}>
-                                    {slab.label || slab.tier || `Slab ${idx + 1}`}
+                                    {slab.slabName || slab.label || slab.tier || `Slab ${idx + 1}`}
                                 </Text>
                                 <Text style={styles.slabRate}>
-                                    {slab.ratePercent ? `${slab.ratePercent}%` : slab.percentage ? `${slab.percentage}%` : formatCurrency(slab.flatAmount)}
+                                    {slab.kicker !== undefined && slab.kicker !== null
+                                        ? `+${slab.kicker}%`
+                                        : slab.ratePercent
+                                          ? `${slab.ratePercent}%`
+                                          : slab.percentage
+                                            ? `${slab.percentage}%`
+                                            : formatCurrency(slab.flatAmount)}
                                 </Text>
                             </View>
                         ))}
@@ -377,7 +390,7 @@ export function CompanyLeadsAndBookingsTabs({
                                     </View>
                                 </View>
                                 <Text style={[styles.listSub, { color: theme.textSecondary }]}>
-                                    {[lead.mobile || lead.phone, lv(lead.requirementType, "RequirementType", getLookupValue)]
+                                    {[lead.mobile || lead.phone, lv(lead.requirement || lead.requirementType, "RequirementType", getLookupValue)]
                                         .filter((x) => x && x !== "—")
                                         .join(" · ") || "Requirement"}
                                 </Text>
@@ -405,19 +418,19 @@ export function CompanyLeadsAndBookingsTabs({
                         >
                             <View style={styles.rowBetween}>
                                 <Text style={[styles.listTitle, { color: theme.text }]}>
-                                    {booking.bookingNumber || `Booking #${String(booking._id || "").slice(-6).toUpperCase()}`}
+                                    {booking.applicationNo || booking.bookingNumber || `Booking #${String(booking._id || "").slice(-6).toUpperCase()}`}
                                 </Text>
                                 <View style={[styles.pill, { backgroundColor: "#10B98118" }]}>
                                     <Text style={[styles.pillText, { color: "#059669" }]}>{statusText.toUpperCase()}</Text>
                                 </View>
                             </View>
                             <Text style={[styles.listSub, { color: theme.textSecondary }]}>
-                                {[lv(booking.projectName, "Any", getLookupValue), booking.unitNo ? `Unit ${booking.unitNo}` : ""]
+                                {[lv(booking.project?.name || booking.projectName, "Any", getLookupValue), (booking.unitNumber || booking.unitNo) ? `Unit ${booking.unitNumber || booking.unitNo}` : ""]
                                     .filter((x) => x && x !== "—")
                                     .join(" · ") || "Booking"}
                             </Text>
                             <Text style={[styles.priceText, { color: isDark ? "#34D399" : "#059669" }]}>
-                                {formatCurrency(booking.totalDealValue || booking.bookingAmount || booking.amount)}
+                                {formatCurrency(booking.totalDealAmount || booking.totalDealValue || booking.bookingAmount || booking.amount)}
                             </Text>
                         </TouchableOpacity>
                     );

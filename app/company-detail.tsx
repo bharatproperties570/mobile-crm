@@ -298,22 +298,87 @@ export default function CompanyDetailScreen() {
                 // Phase 1+3 single-call enterprise workspace hydration
                 const wsRes = await getCompanyWorkspace(idStr);
                 if (wsRes?.success && wsRes?.data?.company) {
-                    const ws = wsRes.data;
+                    const ws: any = wsRes.data;
                     const compData = ws.company;
+                    const emps = Array.isArray(compData.employees) && compData.employees.length > 0
+                        ? compData.employees
+                        : Array.isArray(ws.contacts)
+                          ? ws.contacts
+                          : [];
+                    const empIdSet = new Set(emps.map((e: any) => String(e?._id || e || "")).filter(Boolean));
+
+                    let ownedList: any[] = [];
+                    let assocList: any[] = [];
+                    if (Array.isArray(ws.inventory)) {
+                        ws.inventory.forEach((inv: any) => {
+                            const ownersArr = Array.isArray(inv.owners) ? inv.owners : [];
+                            const isOwned = inv._companyRelation === "Owner" || ownersArr.some((o: any) => empIdSet.has(String(o?._id || o)));
+                            if (isOwned) ownedList.push(inv);
+                            else assocList.push(inv);
+                        });
+                    } else if (ws.inventory && typeof ws.inventory === "object") {
+                        ownedList = Array.isArray(ws.inventory.owned) ? ws.inventory.owned : [];
+                        assocList = Array.isArray(ws.inventory.associated) ? ws.inventory.associated : [];
+                    }
+
+                    const nextProjects = Array.isArray(ws.projects) ? ws.projects : [];
+                    const nextDeals = Array.isArray(ws.deals) ? ws.deals : [];
+                    const nextLeads = Array.isArray(ws.leads) ? ws.leads : [];
+                    const nextBookings = Array.isArray(ws.bookings) ? ws.bookings : [];
+                    const nextActs = Array.isArray(ws.activities) ? ws.activities : [];
+                    const nextDocs = Array.isArray(ws.documents) ? ws.documents : (Array.isArray(compData.documents) ? compData.documents : []);
+
+                    const normalizedStats = {
+                        projects: ws.stats?.totalProjects ?? ws.stats?.projects ?? nextProjects.length,
+                        inventory: ws.stats?.totalInventory ?? ws.stats?.inventory ?? (ownedList.length + assocList.length),
+                        deals: ws.stats?.totalDeals ?? ws.stats?.deals ?? nextDeals.length,
+                        revenue: ws.stats?.closedRevenue ?? ws.stats?.revenue ?? 0,
+                        leads: ws.stats?.totalLeads ?? ws.stats?.leads ?? nextLeads.length,
+                        bookings: ws.stats?.totalBookings ?? ws.stats?.bookings ?? nextBookings.length,
+                    };
+
+                    const rawAlert = ws.commercial?.agreementAlert || ws.agreementAlert;
+                    const normalizedAlert = rawAlert
+                        ? {
+                              status:
+                                  rawAlert.status ||
+                                  (rawAlert.isExpired ? "expired" : rawAlert.expiresSoon ? "expiringSoon" : rawAlert.validUntil ? "active" : "none"),
+                              daysRemaining: rawAlert.daysRemaining ?? null,
+                              endDate: rawAlert.endDate || rawAlert.validUntil || null,
+                          }
+                        : undefined;
+
+                    const normalizedCommercial = {
+                        ...(ws.commercial || {}),
+                        partnerScore: ws.commercial?.partnerScore ?? compData.partnerScore ?? 50,
+                        commissionAgreementStatus: ws.commercial?.commissionAgreementStatus ?? compData.commissionAgreementStatus,
+                        creditLimit: ws.commercial?.creditLimit ?? ws.creditUtilization?.creditLimit ?? compData.creditLimit ?? 0,
+                        outstandingAmount: ws.commercial?.outstandingAmount ?? ws.creditUtilization?.outstandingAmount ?? compData.outstandingAmount ?? 0,
+                        creditUtilizationPct: ws.commercial?.creditUtilizationPct ?? ws.creditUtilization?.utilizationPercent ?? 0,
+                        agreementAlert: normalizedAlert,
+                        agreementDetails: ws.commercial?.agreementDetails || compData.agreementDetails,
+                    };
+
                     setCompany(compData);
-                    setStats(ws.stats || { projects: 0, inventory: 0, deals: 0, revenue: 0, leads: 0, bookings: 0 });
-                    setCommercial(ws.commercial || null);
-                    setProjects(ws.projects || []);
-                    setOwnedInventory(ws.inventory?.owned || []);
-                    setAssociateInventory(ws.inventory?.associated || []);
-                    setDeals(ws.deals || []);
-                    setLeads(ws.leads || []);
-                    setBookings(ws.bookings || []);
-                    setEmployees(compData.employees || []);
-                    setActivities(ws.activities || []);
-                    setDocuments(ws.documents || compData.documents || []);
-                    setRentalSummary(ws.rentalSummary || null);
-                    setWorkspacePerms(ws.meta?.permissions || null);
+                    setStats(normalizedStats);
+                    setCommercial(normalizedCommercial);
+                    setProjects(nextProjects);
+                    setOwnedInventory(ownedList);
+                    setAssociateInventory(assocList);
+                    setDeals(nextDeals);
+                    setLeads(nextLeads);
+                    setBookings(nextBookings);
+                    setEmployees(emps);
+                    setActivities(nextActs);
+                    setDocuments(nextDocs);
+                    if (ws.rentalSummary !== undefined) {
+                        setRentalSummary(ws.rentalSummary || null);
+                    } else if (!hasSessionUser || permissions.hasRentalCapability("view")) {
+                        api.get(`/rental/companies/${idStr}/summary`)
+                            .then((rRes) => setRentalSummary(rRes?.data?.data || null))
+                            .catch(() => {});
+                    }
+                    setWorkspacePerms(ws.meta?.permissions || ws.permissions || null);
                     setTabErrors({});
 
                     hasRenderedRef.current = true;
@@ -323,17 +388,17 @@ export default function CompanyDetailScreen() {
 
                     writeDetailSnapshot("company", idStr, {
                         company: compData,
-                        stats: ws.stats,
-                        commercial: ws.commercial,
-                        projects: ws.projects || [],
-                        ownedInventory: ws.inventory?.owned || [],
-                        associateInventory: ws.inventory?.associated || [],
-                        deals: ws.deals || [],
-                        leads: ws.leads || [],
-                        bookings: ws.bookings || [],
-                        employees: compData.employees || [],
-                        activities: ws.activities || [],
-                        documents: ws.documents || compData.documents || [],
+                        stats: normalizedStats,
+                        commercial: normalizedCommercial,
+                        projects: nextProjects,
+                        ownedInventory: ownedList,
+                        associateInventory: assocList,
+                        deals: nextDeals,
+                        leads: nextLeads,
+                        bookings: nextBookings,
+                        employees: emps,
+                        activities: nextActs,
+                        documents: nextDocs,
                         rentalSummary: ws.rentalSummary || null,
                         timestamp: Date.now(),
                     }).catch(() => {});
@@ -445,7 +510,7 @@ export default function CompanyDetailScreen() {
         );
     }
 
-    const effectiveCanEdit = workspacePerms ? Boolean(workspacePerms.canEdit ?? canEditCompany) : canEditCompany;
+    const effectiveCanEdit = workspacePerms && typeof workspacePerms.canEdit === "boolean" ? workspacePerms.canEdit : canEditCompany;
     const primaryPhone = company.phones?.[0]?.phoneNumber || company.authorizedSignatory?.mobile;
     const primaryEmail = company.emails?.[0]?.address || company.authorizedSignatory?.email;
     const companyTypeLabel = lv(company.companyType, "CompanyType", getLookupValue);

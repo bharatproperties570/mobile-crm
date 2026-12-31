@@ -90,6 +90,8 @@ interface CompanyForm {
     commissionAgreementStatus: string;
     creditLimit: string;
     outstandingAmount: string;
+    agreementType: string;
+    standardCommission: string;
     agreementNumber: string;
     agreementStartDate: string;
     agreementEndDate: string;
@@ -141,6 +143,8 @@ const INITIAL: CompanyForm = {
     commissionAgreementStatus: "Not Signed",
     creditLimit: "",
     outstandingAmount: "",
+    agreementType: "",
+    standardCommission: "",
     agreementNumber: "",
     agreementStartDate: "",
     agreementEndDate: "",
@@ -290,11 +294,13 @@ export default function AddCompanyScreen() {
                     commissionAgreementStatus: comp.commissionAgreementStatus || "Not Signed",
                     creditLimit: comp.creditLimit ? String(comp.creditLimit) : "",
                     outstandingAmount: comp.outstandingAmount ? String(comp.outstandingAmount) : "",
+                    agreementType: ag.agreementType || "",
+                    standardCommission: ag.standardCommission || "",
                     agreementNumber: ag.agreementNumber || "",
                     agreementStartDate: toDateInput(ag.startDate),
-                    agreementEndDate: toDateInput(ag.endDate),
+                    agreementEndDate: toDateInput(ag.validUntil || ag.endDate),
                     agreementRenewalDate: toDateInput(ag.renewalDate),
-                    paymentTerms: ag.paymentTerms || "",
+                    paymentTerms: ag.paymentTerms || ag.terms || "",
                     signatoryName: sig.name || "",
                     signatoryDesignation: typeof sig.designation === "object" ? sig.designation?.lookup_value || "" : sig.designation || "",
                     signatoryMobile: sig.mobile || "",
@@ -421,15 +427,20 @@ export default function AddCompanyScreen() {
                           }
                         : undefined,
                 agreementDetails:
+                    form.agreementType ||
+                    form.standardCommission ||
                     form.agreementNumber ||
                     form.agreementStartDate ||
                     form.agreementEndDate ||
                     form.agreementRenewalDate ||
                     form.paymentTerms
                         ? {
+                              agreementType: form.agreementType.trim() || undefined,
+                              standardCommission: form.standardCommission.trim() || undefined,
                               agreementNumber: form.agreementNumber.trim() || undefined,
                               startDate: form.agreementStartDate || undefined,
                               endDate: form.agreementEndDate || undefined,
+                              validUntil: form.agreementEndDate || undefined,
                               renewalDate: form.agreementRenewalDate || undefined,
                               paymentTerms: form.paymentTerms.trim() || undefined,
                           }
@@ -575,6 +586,14 @@ export default function AddCompanyScreen() {
                             <Field label="Commission Agreement Status">
                                 <SelectButton value={form.commissionAgreementStatus} options={AGREEMENT_STATUS_OPTIONS} onSelect={set("commissionAgreementStatus")} />
                             </Field>
+                            <View style={styles.row}>
+                                <View style={{ flex: 1 }}>
+                                    <Input label="Agreement Type" value={form.agreementType} onChangeText={set("agreementType")} placeholder="Exclusive Mandate" />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                    <Input label="Standard Commission" value={form.standardCommission} onChangeText={set("standardCommission")} placeholder="2% + GST" />
+                                </View>
+                            </View>
                             <View style={styles.row}>
                                 <View style={{ flex: 1 }}>
                                     <Input label="Agreement No" value={form.agreementNumber} onChangeText={set("agreementNumber")} placeholder="MOU-2026-01" />
