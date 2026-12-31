@@ -168,4 +168,36 @@ describe('NotificationListModal UI & Deep-Link Navigation (M10/M14)', () => {
       params: { id: 'lead-anil' },
     });
   });
+
+  it('displays Unit number & Block chip when dealCode is absent (legacy scheduled_match)', () => {
+    const legacyHydrated = {
+      _id: 'n-unit-1823',
+      type: 'scheduled_match',
+      title: '60% Match · Anil Kumar',
+      message: 'Anil Kumar (9220705960) ↔ Unit 1823-Third Block · Sector 4 Kurukshetra (₹2.65Cr)',
+      isRead: false,
+      createdAt: new Date().toISOString(),
+      metadata: {
+        leadId: 'lead-anil',
+        leadName: 'Anil Kumar',
+        leadMobile: '9220705960',
+        dealId: 'deal-1823',
+        unitNo: '1823',
+        block: 'Third Block',
+        projectName: 'Sector 4 Kurukshetra',
+        priceText: '₹2.65Cr',
+        matchPercent: 60,
+        categoryTag: 'match',
+      },
+    };
+    mockSampleNotifications.push(legacyHydrated as any);
+    try {
+      const { getByText } = render(
+        <NotificationListModal visible={true} onClose={jest.fn()} />
+      );
+      expect(getByText('Unit 1823 (Third Block) · Sector 4 Kurukshetra · ₹2.65Cr')).toBeTruthy();
+    } finally {
+      mockSampleNotifications.pop();
+    }
+  });
 });

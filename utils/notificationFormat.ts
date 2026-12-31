@@ -115,9 +115,16 @@ export function extractNotificationPresentation(notification: any = {}): Notific
     if (phoneMatch) leadMobile = phoneMatch[1];
   }
 
+  const metaUnit = meta.unitNo || meta.unitNumber || '';
+  const unitFallbackMatch = !metaUnit && category === 'match'
+    ? rawMessage.match(/\b(?:Unit|Plot)\s+([A-Z0-9][A-Z0-9\s-]{0,18}?)(?=\s*[·(↔,]|$)/i)
+    : null;
+  const unitVal = String(metaUnit || unitFallbackMatch?.[1] || '').trim();
+  const blockVal = String(meta.block || '').trim();
+
   const dealParts: string[] = [];
   if (meta.dealCode) dealParts.push(`#${meta.dealCode}`);
-  if (meta.unitNo) dealParts.push(`Unit ${meta.unitNo}`);
+  if (unitVal) dealParts.push(`Unit ${unitVal}${blockVal && !unitVal.includes(blockVal) ? ` (${blockVal})` : ''}`);
   if (meta.projectName) dealParts.push(String(meta.projectName));
   if (meta.priceText) dealParts.push(String(meta.priceText));
 
