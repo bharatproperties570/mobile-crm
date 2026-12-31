@@ -4,6 +4,7 @@ export const SyncEvents = {
     ACTIVITY_COMPLETED: 'activity-completed',
     LEAD_UPDATED: 'lead-updated',
     CONTACT_UPDATED: 'contact-updated',
+    COMPANY_UPDATED: 'company-updated',
     DEAL_UPDATED: 'deal-updated',
     BOOKING_UPDATED: 'booking-updated',
     INVENTORY_UPDATED: 'inventory-updated',

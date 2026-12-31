@@ -3,9 +3,12 @@ import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import CompanyDetailScreen from '../company-detail';
 import api from '@/services/api';
 import { getActivities } from '@/services/activities.service';
+import { clearDetailCacheForTests } from '@/utils/detailCache';
+
+let mockCompanyId = 'comp-100';
 
 jest.mock('expo-router', () => ({
-  useLocalSearchParams: () => ({ id: 'comp-100' }),
+  useLocalSearchParams: () => ({ id: mockCompanyId }),
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: () => true }),
   useFocusEffect: (cb: () => void) => {
     const ReactLib = require('react');
@@ -26,6 +29,10 @@ jest.mock('react-native-safe-area-context', () => {
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
   };
 });
+
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: [] })),
+}));
 
 jest.mock('@/context/ThemeContext', () => ({
   useTheme: () => ({
@@ -67,17 +74,21 @@ jest.mock('@/context/LookupContext', () => ({
 
 jest.mock('@/services/api', () => ({
   __esModule: true,
-  default: { get: jest.fn() },
+  default: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
 }));
 
 jest.mock('@/services/activities.service', () => ({
   getActivities: jest.fn(),
 }));
 
-describe('CompanyDetailScreen Lead-Style UI Parity', () => {
+describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearDetailCacheForTests();
+    mockCompanyId = 'comp-100';
+  });
 
+  it('preserves legacy multi-endpoint fallback hydration and inventory display rules', async () => {
     const sampleCompany = {
       _id: 'comp-100',
       name: 'Apex Builders Pvt Ltd',
@@ -168,9 +179,7 @@ describe('CompanyDetailScreen Lead-Style UI Parity', () => {
         },
       ],
     });
-  });
 
-  it('renders Lead-style hero header, Activities timeline with Tasks/Notes filters, and all preserved company sections', async () => {
     const { getAllByText, getByText, getByLabelText, queryByText } = render(<CompanyDetailScreen />);
 
     await waitFor(() => expect(getByText('Apex Builders Pvt Ltd')).toBeTruthy(), { timeout: 4000 });
@@ -180,7 +189,7 @@ describe('CompanyDetailScreen Lead-Style UI Parity', () => {
     expect(getByText('Developer')).toBeTruthy();
     expect(getByText(/Real Estate · Preferred Partner/)).toBeTruthy();
 
-    ['Activities', 'Overview', 'Address', 'Employees', 'Deals', 'Inventory', 'Projects'].forEach((tab) =>
+    ['Activities', 'Overview', 'Commercial', 'Address', 'Employees', 'Deals', 'Leads', 'Bookings', 'Inventory', 'Projects'].forEach((tab) =>
       expect(getAllByText(tab).length).toBeGreaterThanOrEqual(1)
     );
 
@@ -199,5 +208,144 @@ describe('CompanyDetailScreen Lead-Style UI Parity', () => {
     fireEvent.press(getByLabelText('Filter activities'));
     expect(getByText('Tasks')).toBeTruthy();
     expect(getByText('Notes')).toBeTruthy();
+  });
+
+  it('hydrates in one call from /companies/:id/workspace with KYC vault, multi-offices, commercial terms, leads & bookings', async () => {
+    mockCompanyId = 'comp-ws-1';
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/companies/comp-ws-1/workspace') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              company: {
+                _id: 'comp-ws-1',
+                name: 'Sovereign Realty Partners',
+                relationshipType: 'Channel Partner',
+                industry: 'Real Estate',
+                gstNumber: '06AAAAA1111A1Z5',
+                reraNumber: 'HRERA-PKL-991',
+                partnerScore: 88,
+                isPreferredPartner: true,
+                isVerifiedBroker: true,
+                addresses: {
+                  registeredOffice: { street: 'MG Road', city: 'Gurugram', state: 'Haryana' },
+                  corporateOffice: { street: 'Golf Course Road', city: 'Gurugram', state: 'Haryana' },
+                  siteOffice: [{ siteName: 'Wing B Pavilion', street: 'Sector 65', city: 'Gurugram' }],
+                },
+                employees: [],
+                groups: [{ _id: 'g1', name: 'North India Elite' }],
+              },
+              stats: { projects: 2, inventory: 4, deals: 3, revenue: 12000000, leads: 5, bookings: 2 },
+              commercial: {
+                partnerScore: 88,
+                commissionAgreementStatus: 'Active',
+                creditLimit: 5000000,
+                outstandingAmount: 500000,
+                creditUtilizationPct: 10,
+                agreementAlert: { status: 'expiringSoon', daysRemaining: 6, endDate: '2027-01-07T00:00:00.000Z' },
+                agreementDetails: {
+                  agreementNumber: 'MOU-2026-88',
+                  paymentTerms: 'Net 15 Days',
+                  commissionSlabs: [{ label: 'Tier 1 Luxury', ratePercent: 2.5 }],
+                },
+              },
+              documents: [
+                { _id: 'doc-1', name: 'Signed Channel Partner MOU', type: 'MOU', documentNumber: 'MOU-2026-88', url: 'https://cdn.example.com/mou.pdf' },
+              ],
+              projects: [{ _id: 'p-ws-1', name: 'Sovereign Greens', category: 'Plots' }],
+              inventory: { owned: [], associated: [] },
+              deals: [],
+              leads: [{ _id: 'l-1', firstName: 'Asha', lastName: 'Verma', mobile: '9876543210', stage: 'Qualified' }],
+              bookings: [{ _id: 'b-1', bookingNumber: 'BK-2026-09', status: 'Confirmed', projectName: 'Sovereign Greens', unitNo: 'G-12', totalDealValue: 7500000 }],
+              activities: [{ _id: 'a-1', type: 'Call', subject: 'Quarterly Review', status: 'Completed', createdAt: '2026-12-20T09:00:00.000Z' }],
+              rentalSummary: { contactCount: 1, mandates: [], tenancies: [], statements: [] },
+              meta: { permissions: { canEdit: true } },
+            },
+          },
+        });
+      }
+      throw new Error(`Unexpected legacy API call: ${url}`);
+    });
+
+    const { getByText, getByLabelText } = render(<CompanyDetailScreen />);
+
+    await waitFor(() => expect(getByText('Sovereign Realty Partners')).toBeTruthy(), { timeout: 4000 });
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(api.get).toHaveBeenCalledWith('/companies/comp-ws-1/workspace');
+
+    expect(getByText(/Commission agreement expires in 6 day\(s\)\./)).toBeTruthy();
+    expect(getByText('HRERA-PKL-991')).toBeTruthy();
+    expect(getByText('North India Elite')).toBeTruthy();
+    expect(getByText('MOU-2026-88')).toBeTruthy();
+    expect(getByText('Tier 1 Luxury')).toBeTruthy();
+    expect(getByText('2.5%')).toBeTruthy();
+    expect(getByText(/10%/)).toBeTruthy();
+    expect(getByText('Signed Channel Partner MOU')).toBeTruthy();
+    expect(getByLabelText('Upload KYC document')).toBeTruthy();
+    expect(getByText('Corporate Office')).toBeTruthy();
+    expect(getByText('Site Office · Wing B Pavilion')).toBeTruthy();
+    expect(getByText('Asha Verma')).toBeTruthy();
+    expect(getByText('BK-2026-09')).toBeTruthy();
+  });
+
+  it('fails closed with Access Denied (403) when workspace endpoint returns 403', async () => {
+    mockCompanyId = 'comp-denied';
+    (api.get as jest.Mock).mockRejectedValue({
+      response: { status: 403, data: { error: 'Forbidden' } },
+    });
+
+    const { getByText } = render(<CompanyDetailScreen />);
+    await waitFor(() => expect(getByText('Access Denied (403)')).toBeTruthy(), { timeout: 4000 });
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(api.get).not.toHaveBeenCalledWith('/companies/comp-denied');
+  });
+
+  it('renders Company not found state on 404 without falling back', async () => {
+    mockCompanyId = 'comp-missing';
+    (api.get as jest.Mock).mockRejectedValue({
+      response: { status: 404, data: { error: 'Company not found' } },
+    });
+
+    const { getByText } = render(<CompanyDetailScreen />);
+    await waitFor(() => expect(getByText('Company not found')).toBeTruthy(), { timeout: 4000 });
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides edit and document vault mutation controls when workspace meta.permissions.canEdit is false', async () => {
+    mockCompanyId = 'comp-readonly';
+    (api.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/companies/comp-readonly/workspace') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: {
+              company: { _id: 'comp-readonly', name: 'ReadOnly Corp', employees: [] },
+              stats: { projects: 0, inventory: 0, deals: 0, revenue: 0, leads: 0, bookings: 0 },
+              commercial: { commissionAgreementStatus: 'Active', partnerScore: 70 },
+              documents: [{ _id: 'doc-ro', name: 'ReadOnly MOU', type: 'MOU', url: 'https://cdn.example.com/ro.pdf' }],
+              projects: [],
+              inventory: { owned: [], associated: [] },
+              deals: [],
+              leads: [],
+              bookings: [],
+              activities: [],
+              rentalSummary: null,
+              meta: { permissions: { canEdit: false } },
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    const { getByText, queryByLabelText, queryByText } = render(<CompanyDetailScreen />);
+    await waitFor(() => expect(getByText('ReadOnly Corp')).toBeTruthy(), { timeout: 4000 });
+
+    expect(getByText('ReadOnly MOU')).toBeTruthy();
+    expect(queryByLabelText('Upload KYC document')).toBeNull();
+    expect(queryByLabelText('Delete ReadOnly MOU')).toBeNull();
+    expect(queryByText('Edit Terms')).toBeNull();
+    expect(queryByText('+ Add Employee')).toBeNull();
   });
 });
