@@ -563,7 +563,6 @@ export default function MissionControlScreen() {
     } = useOfflineSync();
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
-    const { notifications, unreadCount: nc, markAsRead: mr, markAllAsRead: mar } = useNotifications();
     const { users, teams } = useUsers();
     const [selectedFilter, setSelectedFilter] = useState('all');
     const [scopeSearch, setScopeSearch] = useState('');
@@ -2052,85 +2051,6 @@ export default function MissionControlScreen() {
                         </TouchableOpacity>
                     </Modal>
                 </Animated.View>
-
-                {/* 14. Notifications Modal (Real-time Flow) */}
-                <Modal
-                    visible={isNotificationModalOpen}
-                    animationType="slide"
-                    transparent={true}
-                    onRequestClose={() => setIsNotificationModalOpen(false)}
-                >
-                    <View style={[styles.modalOverlay, { backgroundColor: 'rgba(11, 30, 61, 0.55)' }]}>
-                        <View style={[styles.notificationModal, { backgroundColor: cardBg, borderColor: cardBorder, borderTopWidth: isDark ? 1 : 0 }]}>
-                            <ActionSheetHeader
-                                title="Notifications"
-                                subtitle={`${nc} Unread Alerts`}
-                                accentColor={accents.primary}
-                                icon="notifications-outline"
-                                onClose={() => setIsNotificationModalOpen(false)}
-                                accessibilityLabel="Close notifications"
-                            />
-
-                            <View style={{ padding: 18, flex: 1 }}>
-                                {nc > 0 && (
-                                    <TouchableOpacity
-                                        style={{ marginBottom: 14, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: accents.primaryTint, alignSelf: 'flex-start' }}
-                                        onPress={() => mar()}
-                                    >
-                                        <Text style={{ fontSize: 12, fontWeight: '800', color: accentBlue }}>MARK ALL AS READ</Text>
-                                    </TouchableOpacity>
-                                )}
-
-                                <ScrollView showsVerticalScrollIndicator={false}>
-                                    {notifications.length === 0 ? (
-                                        <View style={{ alignItems: 'center', marginTop: 48 }}>
-                                            <View style={{ width: 76, height: 76, borderRadius: 22, backgroundColor: subBoxBg, borderWidth: 1, borderColor: cardBorder, justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
-                                                <Ionicons name="notifications-off-outline" size={36} color={mutedText} />
-                                            </View>
-                                            <Text style={{ fontSize: 16, fontWeight: '800', color: primaryText }}>All Clear!</Text>
-                                            <Text style={{ fontSize: 12, color: secondaryText, marginTop: 6 }}>No notifications to show for now.</Text>
-                                        </View>
-                                    ) : (
-                                        notifications.map((n: any) => (
-                                            <TouchableOpacity
-                                                key={n._id}
-                                                style={[
-                                                    styles.notificationItem,
-                                                    {
-                                                        backgroundColor: n.isRead ? subBoxBg : accents.primaryTint,
-                                                        borderLeftColor: n.isRead ? cardBorder : accents.primary,
-                                                        borderColor: cardBorder,
-                                                    }
-                                                ]}
-                                                onPress={() => {
-                                                    mr(n._id);
-                                                    if (n.link) {
-                                                        setIsNotificationModalOpen(false);
-                                                        router.push(n.link);
-                                                    }
-                                                }}
-                                            >
-                                                <View style={[styles.notifIconWrap, { backgroundColor: accents.primaryTint }]}>
-                                                    <Ionicons
-                                                        name={n.type === 'assignment' ? 'person-add' : n.type === 'reminder' ? 'time' : 'notifications'}
-                                                        size={18}
-                                                        color={accentBlue}
-                                                    />
-                                                </View>
-                                                <View style={{ flex: 1 }}>
-                                                    <Text style={[styles.notifTitle, { color: primaryText }]} numberOfLines={1}>{n.title}</Text>
-                                                    <Text style={[styles.notifMsg, { color: secondaryText }]} numberOfLines={2}>{n.message}</Text>
-                                                    <Text style={[styles.notifTime, { color: mutedText }]}>{new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
-                                                </View>
-                                                {!n.isRead && <View style={[styles.notifDot, { backgroundColor: accents.primary }]} />}
-                                            </TouchableOpacity>
-                                        ))
-                                    )}
-                                </ScrollView>
-                            </View>
-                        </View>
-                    </View>
-                </Modal>
             </ScrollView>
         </View>
     );
@@ -2523,12 +2443,4 @@ const styles = StyleSheet.create({
     scopeSearchInput: { flex: 1, fontSize: 13.5, fontWeight: '600', paddingVertical: 0 },
     filterOption: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 14, borderWidth: 1, marginBottom: 8 },
     filterOptionText: { fontSize: 14, fontWeight: '700' },
-
-    notificationModal: { borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '80%', overflow: 'hidden' },
-    notificationItem: { flexDirection: 'row', gap: 12, padding: 12, borderRadius: 14, marginBottom: 10, borderWidth: 1, borderLeftWidth: 4 },
-    notifIconWrap: { width: 38, height: 38, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
-    notifTitle: { fontSize: 14, fontWeight: '800' },
-    notifMsg: { fontSize: 12, fontWeight: '500', marginTop: 2 },
-    notifTime: { fontSize: 10, fontWeight: '700', marginTop: 4 },
-    notifDot: { width: 8, height: 8, borderRadius: 4, position: 'absolute', top: 10, right: 10 }
 });
