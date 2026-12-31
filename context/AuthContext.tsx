@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSegments, useRootNavigationState } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { storage } from "@/services/storage";
+import { clearRuntimeAuthFallback, storage } from "@/services/storage";
 import api, { set401Callback } from "@/services/api";
 import { clearOfflineQueue } from "@/services/offlineQueue.service";
 import jarvisService from "@/services/jarvis.service";
@@ -793,6 +793,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             await CallSyncService.clearSyncCursor(priorUserId);
             clearPaginatedSearchMemoryCache();
+            clearRuntimeAuthFallback();
             await clearBiometricPreference().catch(() => {});
             setToken(null);
             setRefreshToken(null);

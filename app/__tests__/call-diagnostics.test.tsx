@@ -79,9 +79,12 @@ describe('CallDiagnosticsScreen', () => {
       pendingResolutions: [],
     });
     jest.spyOn(storageService, 'getAuthorizedFolder').mockResolvedValue('content://com.android.externalstorage.documents/tree/primary%3ARecordings%2FCall');
-    jest.spyOn(storageService, 'scanRecordingFolder').mockResolvedValue([
-      { uri: 'content://rec1.m4a', name: 'Call_9876543210.m4a', mTime: Date.now(), age: 1000 },
-    ]);
+    jest.spyOn(storageService, 'inspectRecordingFolder').mockResolvedValue({
+      totalAudioCount: 4,
+      recent24hCount: 2,
+      recent3hCount: 1,
+      sampleFileNames: ['Call_9876543210.m4a'],
+    });
 
     (api.get as jest.Mock).mockResolvedValue({
       data: {
@@ -108,7 +111,7 @@ describe('CallDiagnosticsScreen', () => {
       expect(getByText('Ready')).toBeTruthy();
       expect(getByText('25')).toBeTruthy();
       expect(getByText('Amit Sharma · 58s')).toBeTruthy();
-      expect(getByText('Audio files detected in last 3h: 1')).toBeTruthy();
+      expect(getByText('Audio files in folder: 4 (2 in last 24h)')).toBeTruthy();
     });
 
     fireEvent.press(getByTestId('sync-calls-now-btn'));

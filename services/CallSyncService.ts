@@ -670,7 +670,7 @@ class CallSyncService {
             return;
         }
 
-        const scannedFiles = await storageService.scanRecordingFolder(180);
+        const scannedFiles = await storageService.scanRecordingFolder(1440);
         if (!Array.isArray(scannedFiles) || scannedFiles.length === 0) return;
 
         const backfillCalls: any[] = [];

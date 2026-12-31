@@ -18,11 +18,19 @@ export const SUPPORTED_AUDIO_EXTENSIONS = [
     '.3gp',
     '.3gpp',
     '.3g2',
+    '.3ga',
     '.ogg',
     '.opus',
     '.wav',
     '.flac',
 ];
+
+export interface RecordingFolderInspection {
+    totalAudioCount: number;
+    recent24hCount: number;
+    recent3hCount: number;
+    sampleFileNames: string[];
+}
 
 export interface ScannedRecordingFile {
     uri: string;
@@ -203,6 +211,31 @@ export const scanRecordingFolder = async (windowMinutes = 180): Promise<ScannedR
     } catch (e) {
         console.error('[StorageService] Scan error:', e);
         return [];
+    }
+};
+
+/**
+ * Inspects the authorized recording folder without age truncation so Diagnostics can display
+ * total audio file count, 24h/3h recent counts, and latest detected sample filenames.
+ */
+export const inspectRecordingFolder = async (): Promise<RecordingFolderInspection> => {
+    if (Platform.OS !== 'android') {
+        return { totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [] };
+    }
+
+    try {
+        const all = await scanRecordingFolder(365 * 24 * 60);
+        const now = Date.now();
+        const ms3h = 3 * 60 * 60 * 1000;
+        const ms24h = 24 * 60 * 60 * 1000;
+        return {
+            totalAudioCount: all.length,
+            recent24hCount: all.filter((f) => f.mTime === 0 || now - f.mTime <= ms24h).length,
+            recent3hCount: all.filter((f) => f.mTime === 0 || now - f.mTime <= ms3h).length,
+            sampleFileNames: all.slice(0, 3).map((f) => f.name),
+        };
+    } catch {
+        return { totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [] };
     }
 };
 

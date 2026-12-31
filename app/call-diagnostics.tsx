@@ -25,9 +25,9 @@ import CallerOverlayService, { OverlayStatusSnapshot } from "@/services/CallerOv
 import {
     disconnectFolder,
     getAuthorizedFolder,
+    inspectRecordingFolder,
+    RecordingFolderInspection,
     requestFolderPermission,
-    scanRecordingFolder,
-    ScannedRecordingFile,
 } from "@/services/storage.service";
 
 interface DiagnosticsPayload {
@@ -96,7 +96,12 @@ export default function CallDiagnosticsScreen() {
     const [refreshing, setRefreshing] = useState(false);
     const [syncing, setSyncing] = useState(false);
     const [folderUri, setFolderUri] = useState<string | null>(null);
-    const [scannedFiles, setScannedFiles] = useState<ScannedRecordingFile[]>([]);
+    const [folderStats, setFolderStats] = useState<RecordingFolderInspection>({
+        totalAudioCount: 0,
+        recent24hCount: 0,
+        recent3hCount: 0,
+        sampleFileNames: [],
+    });
     const [callLogGranted, setCallLogGranted] = useState(Platform.OS !== "android");
     const [phoneStateGranted, setPhoneStateGranted] = useState(Platform.OS !== "android");
     const [overlayStatus, setOverlayStatus] = useState<OverlayStatusSnapshot | null>(null);
@@ -106,9 +111,9 @@ export default function CallDiagnosticsScreen() {
     const [diagnostics, setDiagnostics] = useState<DiagnosticsPayload | null>(null);
     const [backendError, setBackendError] = useState<string | null>(null);
 
-    const loadAll = useCallback(async (isRefresh = false) => {
-        if (isRefresh) setRefreshing(true);
-        else setLoading(true);
+    const loadAll = useCallback(async (isPullRefresh = false, silentReload = false) => {
+        if (isPullRefresh) setRefreshing(true);
+        else if (!silentReload) setLoading(true);
 
         try {
             if (Platform.OS === "android") {
@@ -125,11 +130,14 @@ export default function CallDiagnosticsScreen() {
                 CallerOverlayService.getStatus().catch(() => null),
                 CallSyncService.resolveAuthenticatedUserId().catch(() => null),
                 api
-                    .get("/activities/mobile-sync-diagnostics")
+                    .get("/activities/mobile-sync-diagnostics", {
+                        timeout: 12000,
+                        "axios-retry": { retries: 0 },
+                    } as any)
                     .then((res) => ({ ok: true as const, data: res.data }))
                     .catch((err) => ({
                         ok: false as const,
-                        error: err?.response?.data?.error || err?.message || "Diagnostics unavailable",
+                        error: err?.response?.data?.error || err?.response?.data?.message || err?.message || "Diagnostics unavailable",
                     })),
             ]);
 
@@ -145,10 +153,15 @@ export default function CallDiagnosticsScreen() {
             }
 
             if (folder) {
-                const files = await scanRecordingFolder(180).catch(() => []);
-                setScannedFiles(files);
+                const inspected = await inspectRecordingFolder().catch(() => ({
+                    totalAudioCount: 0,
+                    recent24hCount: 0,
+                    recent3hCount: 0,
+                    sampleFileNames: [],
+                }));
+                setFolderStats(inspected);
             } else {
-                setScannedFiles([]);
+                setFolderStats({ totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [] });
             }
 
             if (diagRes.ok && diagRes.data?.success) {
@@ -180,7 +193,7 @@ export default function CallDiagnosticsScreen() {
             } else {
                 setLastSyncMsg(`Sync skipped/failed: ${res?.error || "Check permissions"}`);
             }
-            await loadAll(true);
+            await loadAll(false, true);
         } catch (err: any) {
             setLastSyncMsg(err?.message || "Sync failed");
         } finally {
@@ -193,7 +206,7 @@ export default function CallDiagnosticsScreen() {
         if (!granted) {
             Alert.alert("Permissions Needed", "Please allow Call Log and Phone State access in Android Settings.");
         }
-        await loadAll(true);
+        await loadAll(false, true);
     };
 
     const handleSelectFolder = async () => {
@@ -207,12 +220,12 @@ export default function CallDiagnosticsScreen() {
                     : "OEM call recordings folder configured."
             );
         }
-        await loadAll(true);
+        await loadAll(false, true);
     };
 
     const handleDisconnectFolder = async () => {
         await disconnectFolder();
-        await loadAll(true);
+        await loadAll(false, true);
     };
 
     const cursorDisplay = cursorTs && !Number.isNaN(Number(cursorTs))
@@ -298,7 +311,7 @@ export default function CallDiagnosticsScreen() {
                             {overlayStatus?.nativeAvailable && !overlayStatus?.permissionGranted && (
                                 <TouchableOpacity
                                     style={[styles.secondaryBtn, { borderColor: ft.cardBorder, backgroundColor: ft.subBoxBg }]}
-                                    onPress={() => CallerOverlayService.setOverlayEnabled(true).then(() => loadAll(true))}
+                                    onPress={() => CallerOverlayService.setOverlayEnabled(true).then(() => loadAll(false, true))}
                                 >
                                     <Text style={[styles.secondaryBtnText, { color: "#0EA5E9" }]}>Allow Overlay</Text>
                                 </TouchableOpacity>
@@ -317,9 +330,16 @@ export default function CallDiagnosticsScreen() {
                         Path: {formatReadableFolder(folderUri)}
                     </Text>
                     {folderUri ? (
-                        <Text style={[styles.helperText, { color: ft.mutedText }]}>
-                            Audio files detected in last 3h: {scannedFiles.length}
-                        </Text>
+                        <View style={{ marginBottom: 10, gap: 2 }}>
+                            <Text style={[styles.helperText, { color: ft.mutedText, marginBottom: 0 }]}>
+                                Audio files in folder: {folderStats.totalAudioCount} ({folderStats.recent24hCount} in last 24h)
+                            </Text>
+                            {folderStats.sampleFileNames.length > 0 ? (
+                                <Text style={[styles.helperText, { color: ft.secondaryText, marginBottom: 0 }]} numberOfLines={1}>
+                                    Latest: {folderStats.sampleFileNames[0]}
+                                </Text>
+                            ) : null}
+                        </View>
                     ) : (
                         <Text style={[styles.helperText, { color: "#D97706" }]}>
                             Select your dialer recording folder (e.g. Recordings/Call or MIUI/sound_recorder/call_rec) for auto-upload.
