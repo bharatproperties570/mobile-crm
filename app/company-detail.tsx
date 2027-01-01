@@ -300,11 +300,12 @@ export default function CompanyDetailScreen() {
                 if (wsRes?.success && wsRes?.data?.company) {
                     const ws: any = wsRes.data;
                     const compData = ws.company;
-                    const emps = Array.isArray(compData.employees) && compData.employees.length > 0
-                        ? compData.employees
-                        : Array.isArray(ws.contacts)
-                          ? ws.contacts
-                          : [];
+                    const empMap = new Map<string, any>();
+                    [...(Array.isArray(compData.employees) ? compData.employees : []), ...(Array.isArray(ws.contacts) ? ws.contacts : [])].forEach((emp: any) => {
+                        const key = String(emp?._id || emp || "").trim();
+                        if (key && !empMap.has(key)) empMap.set(key, emp);
+                    });
+                    const emps = Array.from(empMap.values());
                     const empIdSet = new Set(emps.map((e: any) => String(e?._id || e || "")).filter(Boolean));
 
                     let ownedList: any[] = [];
@@ -824,43 +825,58 @@ export default function CompanyDetailScreen() {
                             {deals.length === 0 ? (
                                 <DetailEmptyBox icon="wallet-outline" message="No deals found for this company." />
                             ) : (
-                                deals.map((d, i) => (
-                                    <TouchableOpacity
-                                        key={d._id || i}
-                                        style={[
-                                            styles.listItemCard,
-                                            { backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC", borderColor: theme.border },
-                                        ]}
-                                        onPress={() => router.push(`/deal-detail?id=${d._id}`)}
-                                    >
-                                        <View style={styles.listItemHeader}>
-                                            <Text style={[styles.listItemTitle, { color: theme.text }]}>
-                                                Deal #{d._id?.substring(d._id.length - 6).toUpperCase()}
-                                            </Text>
-                                            <View
-                                                style={[
-                                                    styles.statusPill,
-                                                    { backgroundColor: d.stage === "Closed" ? "#10B98118" : "#2563EB18" },
-                                                ]}
-                                            >
-                                                <Text
+                                deals.map((d, i) => {
+                                    const partyName =
+                                        d.owner?.fullName ||
+                                        [d.owner?.name, d.owner?.surname].filter(Boolean).join(" ").trim() ||
+                                        d.ownerName ||
+                                        d.associatedContact?.fullName ||
+                                        d.associatedContact?.name ||
+                                        d.associateName ||
+                                        "";
+                                    const projTitle = d.projectId?.name || d.projectName?.name || lv(d.projectName) || "Project";
+                                    const dealPrice = d.closingDetails?.closingPrice ?? d.price ?? d.quotePrice ?? d.amount ?? 0;
+                                    const dealStageStr = String(lv(d.stage || "Pending"));
+                                    return (
+                                        <TouchableOpacity
+                                            key={d._id || i}
+                                            style={[
+                                                styles.listItemCard,
+                                                { backgroundColor: isDark ? "rgba(255,255,255,0.03)" : "#F8FAFC", borderColor: theme.border },
+                                            ]}
+                                            onPress={() => router.push(`/deal-detail?id=${d._id}`)}
+                                        >
+                                            <View style={styles.listItemHeader}>
+                                                <Text style={[styles.listItemTitle, { color: theme.text }]}>
+                                                    {d.dealId || `Deal #${d._id?.substring(d._id.length - 6).toUpperCase()}`}
+                                                </Text>
+                                                <View
                                                     style={[
-                                                        styles.statusPillText,
-                                                        { color: d.stage === "Closed" ? "#059669" : "#2563EB" },
+                                                        styles.statusPill,
+                                                        { backgroundColor: /closed/i.test(dealStageStr) ? "#10B98118" : "#2563EB18" },
                                                     ]}
                                                 >
-                                                    {String(lv(d.stage || "Pending")).toUpperCase()}
-                                                </Text>
+                                                    <Text
+                                                        style={[
+                                                            styles.statusPillText,
+                                                            { color: /closed/i.test(dealStageStr) ? "#059669" : "#2563EB" },
+                                                        ]}
+                                                    >
+                                                        {dealStageStr.toUpperCase()}
+                                                    </Text>
+                                                </View>
                                             </View>
-                                        </View>
-                                        <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
-                                            {d.projectName?.name || lv(d.projectName) || "Project"}
-                                        </Text>
-                                        <Text style={[styles.listItemPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
-                                            {formatCurrency(d.price)}
-                                        </Text>
-                                    </TouchableOpacity>
-                                ))
+                                            <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
+                                                {[projTitle !== "—" ? projTitle : "Project", d.unitNo ? `Unit ${d.unitNo}` : "", partyName]
+                                                    .filter(Boolean)
+                                                    .join(" · ")}
+                                            </Text>
+                                            <Text style={[styles.listItemPrice, { color: isDark ? "#60A5FA" : "#0B1E3D" }]}>
+                                                {formatCurrency(dealPrice)}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })
                             )}
                         </DetailCard>
                     </ScrollView>

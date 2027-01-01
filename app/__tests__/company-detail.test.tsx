@@ -399,7 +399,17 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
                 { _id: 'i-live-owned', unitNo: 'A-101', status: 'Available', projectName: 'Live Tower', _companyRelation: 'Owner' },
                 { _id: 'i-live-proj', unitNo: 'B-502', status: 'Available', projectName: 'Live Tower', _companyRelation: 'Project' },
               ],
-              deals: [],
+              deals: [
+                {
+                  _id: 'deal-emp-1',
+                  dealId: 'SELL-901',
+                  unitNo: 'A-101',
+                  projectId: { name: 'Live Tower' },
+                  owner: { fullName: 'Vikram Mehta' },
+                  stage: 'Negotiation',
+                  quotePrice: 12500000,
+                },
+              ],
               leads: [{ _id: 'l-live-1', firstName: 'Rohan', lastName: 'Sharma', mobile: '9800011223', requirement: 'Plot' }],
               bookings: [{ _id: 'bk-live-1', applicationNo: 'APP-771', status: 'Active', project: { name: 'Live Tower' }, unitNumber: 'A-101', totalDealAmount: 9500000 }],
               activities: [],
@@ -427,6 +437,8 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
     expect(getByText('Unit B-502')).toBeTruthy();
     expect(getByText('Rohan Sharma')).toBeTruthy();
     expect(getByText('APP-771')).toBeTruthy();
+    expect(getByText('SELL-901')).toBeTruthy();
+    expect(getByText('₹1.25Cr')).toBeTruthy();
     expect(await findByText(/Corporate Rental Portfolio \(2 Linked Contacts\)/)).toBeTruthy();
   });
 });
