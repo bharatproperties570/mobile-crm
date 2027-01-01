@@ -30,6 +30,8 @@ export interface RecordingFolderInspection {
     recent24hCount: number;
     recent3hCount: number;
     sampleFileNames: string[];
+    safReadable: boolean;
+    error?: string;
 }
 
 export interface ScannedRecordingFile {
@@ -55,12 +57,14 @@ export const isSupportedAudioFile = (fileUriOrName: string): boolean => {
 
 /**
  * Fallback parser when Android SAF content:// URI lacks reliable modificationTime.
- * Parses patterns like `_261230_142210` (YYMMDD_HHMMSS) or `20261230-142210` (YYYYMMDD-HHMMSS).
+ * Parses patterns like `_261230_142210` (YYMMDD_HHMMSS), `20261230-142210` (YYYYMMDD-HHMMSS),
+ * or continuous MIUI/Oppo `20261230142210`, using strict calendar bounds so 10-digit phone numbers
+ * never false-match as years.
  */
 export function parseTimestampFromRecordingName(fileName: string): number {
     const clean = String(fileName || '');
-    // Pattern 1: YYYYMMDD[_-]HHMMSS
-    const m4 = /(\d{4})[-_]?(\d{2})[-_]?(\d{2})[_-](\d{2})[:_-]?(\d{2})[:_-]?(\d{2})/.exec(clean);
+    // Pattern 1: YYYYMMDD[_-]?HHMMSS (year 2000-2099, valid month/day/time, bounded by non-digits)
+    const m4 = /(?:^|[^\d])(20\d{2})[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])[-_]?([01]\d|2[0-3])[:_-]?([0-5]\d)[:_-]?([0-5]\d)(?:[^\d]|$)/.exec(clean);
     if (m4) {
         const dt = new Date(
             Number(m4[1]),
@@ -73,8 +77,8 @@ export function parseTimestampFromRecordingName(fileName: string): number {
         if (!Number.isNaN(dt.getTime())) return dt.getTime();
     }
 
-    // Pattern 2: YYMMDD[_-]HHMMSS (Samsung / MIUI default)
-    const m2 = /(?:^|[^\d])(\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})(?:[^\d]|$)/.exec(clean);
+    // Pattern 2: YYMMDD[_-]HHMMSS (Samsung / MIUI default, e.g. _261231_191110)
+    const m2 = /(?:^|[^\d])(\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_-]([01]\d|2[0-3])[:_-]?([0-5]\d)[:_-]?([0-5]\d)(?:[^\d]|$)/.exec(clean);
     if (m2) {
         const dt = new Date(
             2000 + Number(m2[1]),
@@ -127,7 +131,7 @@ export const disconnectFolder = async () => {
 
 async function collectSafAudioFiles(dirUri: string, depth = 0): Promise<string[]> {
     if (!StorageAccessFramework?.readDirectoryAsync) return [];
-    const entries = await StorageAccessFramework.readDirectoryAsync(dirUri).catch(() => []);
+    const entries = await StorageAccessFramework.readDirectoryAsync(dirUri);
     if (!Array.isArray(entries) || entries.length === 0) return [];
 
     const collected: string[] = [];
@@ -148,11 +152,50 @@ async function collectSafAudioFiles(dirUri: string, depth = 0): Promise<string[]
     }
 
     for (const subUri of childDirs) {
-        const subFiles = await collectSafAudioFiles(subUri, depth + 1);
+        const subFiles = await collectSafAudioFiles(subUri, depth + 1).catch(() => []);
         collected.push(...subFiles);
     }
     return collected;
 }
+
+/**
+ * Inspects the authorized recording folder without age truncation so Diagnostics can display
+ * total audio file count, 24h/3h recent counts, SAF readability status, and latest sample filenames.
+ */
+export const inspectRecordingFolder = async (): Promise<RecordingFolderInspection> => {
+    if (Platform.OS !== 'android') {
+        return { totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [], safReadable: true };
+    }
+
+    try {
+        const folderUri = await getAuthorizedFolder();
+        if (!folderUri) {
+            return { totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [], safReadable: false };
+        }
+        // Probe root SAF readability first so stale/revoked permissions across APK reinstalls are surfaced
+        await StorageAccessFramework.readDirectoryAsync(folderUri);
+        const all = await scanRecordingFolder(365 * 24 * 60);
+        const now = Date.now();
+        const ms3h = 3 * 60 * 60 * 1000;
+        const ms24h = 24 * 60 * 60 * 1000;
+        return {
+            totalAudioCount: all.length,
+            recent24hCount: all.filter((f) => f.mTime === 0 || now - f.mTime <= ms24h).length,
+            recent3hCount: all.filter((f) => f.mTime === 0 || now - f.mTime <= ms3h).length,
+            sampleFileNames: all.slice(0, 3).map((f) => f.name),
+            safReadable: true,
+        };
+    } catch (err: any) {
+        return {
+            totalAudioCount: 0,
+            recent24hCount: 0,
+            recent3hCount: 0,
+            sampleFileNames: [],
+            safReadable: false,
+            error: err?.message || 'Folder read permission expired',
+        };
+    }
+};
 
 /**
  * Scans the authorized OEM call recording SAF folder (plus 1 subfolder level) and returns normalized audio entries.
@@ -215,31 +258,6 @@ export const scanRecordingFolder = async (windowMinutes = 180): Promise<ScannedR
 };
 
 /**
- * Inspects the authorized recording folder without age truncation so Diagnostics can display
- * total audio file count, 24h/3h recent counts, and latest detected sample filenames.
- */
-export const inspectRecordingFolder = async (): Promise<RecordingFolderInspection> => {
-    if (Platform.OS !== 'android') {
-        return { totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [] };
-    }
-
-    try {
-        const all = await scanRecordingFolder(365 * 24 * 60);
-        const now = Date.now();
-        const ms3h = 3 * 60 * 60 * 1000;
-        const ms24h = 24 * 60 * 60 * 1000;
-        return {
-            totalAudioCount: all.length,
-            recent24hCount: all.filter((f) => f.mTime === 0 || now - f.mTime <= ms24h).length,
-            recent3hCount: all.filter((f) => f.mTime === 0 || now - f.mTime <= ms3h).length,
-            sampleFileNames: all.slice(0, 3).map((f) => f.name),
-        };
-    } catch {
-        return { totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [] };
-    }
-};
-
-/**
  * Deterministic 3-tier matcher pairing a phone call record to an OEM dialer recording file.
  */
 export function matchRecordingForCall(
@@ -253,19 +271,19 @@ export function matchRecordingForCall(
     const callEnd = callStart + callDurationMs;
     const cleanDigits = String(call?.number || '').replace(/\D/g, '').slice(-10);
 
-    // Tier 1: Exact normalized last-10 phone digits in filename + reasonable +/- 10m window
+    // Tier 1: Exact normalized last-10 phone digits in filename + reasonable +/- 10m window (or untimed SAF entry)
     if (cleanDigits.length >= 10) {
         const phoneMatch = scannedFiles.find((f) => {
             const nameDigits = f.name.replace(/\D/g, '');
             if (!nameDigits.includes(cleanDigits)) return false;
-            return callStart <= 0 || (f.mTime >= callStart - 10 * 60 * 1000 && f.mTime <= callEnd + 10 * 60 * 1000);
+            return callStart <= 0 || f.mTime <= 0 || (f.mTime >= callStart - 10 * 60 * 1000 && f.mTime <= callEnd + 10 * 60 * 1000);
         });
         if (phoneMatch) {
             return { ...phoneMatch, exact: true, matchStrategy: 'phone' };
         }
     }
 
-    // Tier 2: Saved Contact / Caller name token match (e.g. Samsung "Call recording Rahul_261230.m4a")
+    // Tier 2: Saved Contact / Caller name token match (e.g. Samsung "Call Deepak Kainwal_261231_191110.m4a")
     const rawName = String(call?.name || '').trim().toLowerCase();
     const tokens = rawName
         .split(/\s+/)
@@ -276,7 +294,7 @@ export function matchRecordingForCall(
             const lowerName = f.name.toLowerCase();
             const hasToken = tokens.some((tok) => lowerName.includes(tok));
             if (!hasToken) return false;
-            return f.mTime >= callStart - 60 * 1000 && f.mTime <= callEnd + 3 * 60 * 1000;
+            return f.mTime <= 0 || (f.mTime >= callStart - 2 * 60 * 1000 && f.mTime <= callEnd + 5 * 60 * 1000);
         });
         if (nameMatch) {
             return { ...nameMatch, exact: true, matchStrategy: 'contact_name' };

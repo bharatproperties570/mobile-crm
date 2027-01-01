@@ -43,12 +43,24 @@ describe('storage.service OEM Call Recording Matcher & Dedupe Registry (Phase 2)
     expect(isSupportedAudioFile('backup.pdf')).toBe(false);
   });
 
-  it('parses YYMMDD_HHMMSS and YYYYMMDD-HHMMSS timestamps from OEM filenames', () => {
+  it('parses YYMMDD_HHMMSS, YYYYMMDD-HHMMSS, and Samsung 10-digit phone filenames without phone-as-year false match', () => {
     const ts1 = parseTimestampFromRecordingName('Call recording Rahul_261230_142210.m4a');
     expect(ts1).toBe(new Date(2026, 11, 30, 14, 22, 10).getTime());
 
     const ts2 = parseTimestampFromRecordingName('REC-20261230-091505.aac');
     expect(ts2).toBe(new Date(2026, 11, 30, 9, 15, 5).getTime());
+
+    // Real Samsung Dialer unsaved number format from user device
+    const ts3 = parseTimestampFromRecordingName('Call 9729074718_261231_190228.m4a');
+    expect(ts3).toBe(new Date(2026, 11, 31, 19, 2, 28).getTime());
+
+    // Real Samsung Dialer saved contact format from user device
+    const ts4 = parseTimestampFromRecordingName('Call Deepak Kainwal_261231_191110.m4a');
+    expect(ts4).toBe(new Date(2026, 11, 31, 19, 11, 10).getTime());
+
+    // Continuous 14-digit MIUI/Oppo timestamp
+    const ts5 = parseTimestampFromRecordingName('Call@9876543210_20261231190228.mp3');
+    expect(ts5).toBe(new Date(2026, 11, 31, 19, 2, 28).getTime());
   });
 
   it('matches recordings deterministically by phone, contact name, or tight window without false-attaching stale files', () => {

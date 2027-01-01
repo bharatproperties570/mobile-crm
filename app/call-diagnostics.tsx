@@ -101,6 +101,7 @@ export default function CallDiagnosticsScreen() {
         recent24hCount: 0,
         recent3hCount: 0,
         sampleFileNames: [],
+        safReadable: true,
     });
     const [callLogGranted, setCallLogGranted] = useState(Platform.OS !== "android");
     const [phoneStateGranted, setPhoneStateGranted] = useState(Platform.OS !== "android");
@@ -158,10 +159,11 @@ export default function CallDiagnosticsScreen() {
                     recent24hCount: 0,
                     recent3hCount: 0,
                     sampleFileNames: [],
+                    safReadable: false,
                 }));
                 setFolderStats(inspected);
             } else {
-                setFolderStats({ totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [] });
+                setFolderStats({ totalAudioCount: 0, recent24hCount: 0, recent3hCount: 0, sampleFileNames: [], safReadable: false });
             }
 
             if (diagRes.ok && diagRes.data?.success) {
@@ -324,22 +326,32 @@ export default function CallDiagnosticsScreen() {
                     <FormSectionHeader title="OEM Recording Folder (SAF)" icon="folder-open-outline" color="#F59E0B" />
                     <View style={styles.rowBetween}>
                         <Text style={[styles.rowLabel, { color: ft.primaryText }]}>Folder Status</Text>
-                        <StatusPill ok={Boolean(folderUri)} labelOk="Connected" labelFail="Not Set" />
+                        <StatusPill
+                            ok={Boolean(folderUri && folderStats.safReadable !== false)}
+                            labelOk="Connected"
+                            labelFail={folderUri ? "Re-grant Needed" : "Not Set"}
+                        />
                     </View>
                     <Text style={[styles.helperText, { color: ft.secondaryText }]} numberOfLines={2}>
                         Path: {formatReadableFolder(folderUri)}
                     </Text>
                     {folderUri ? (
-                        <View style={{ marginBottom: 10, gap: 2 }}>
-                            <Text style={[styles.helperText, { color: ft.mutedText, marginBottom: 0 }]}>
-                                Audio files in folder: {folderStats.totalAudioCount} ({folderStats.recent24hCount} in last 24h)
+                        folderStats.safReadable === false ? (
+                            <Text style={[styles.helperText, { color: "#D97706" }]}>
+                                Folder read access expired (happens after APK reinstall). Tap Re-grant Access below and select {formatReadableFolder(folderUri)}.
                             </Text>
-                            {folderStats.sampleFileNames.length > 0 ? (
-                                <Text style={[styles.helperText, { color: ft.secondaryText, marginBottom: 0 }]} numberOfLines={1}>
-                                    Latest: {folderStats.sampleFileNames[0]}
+                        ) : (
+                            <View style={{ marginBottom: 10, gap: 2 }}>
+                                <Text style={[styles.helperText, { color: ft.mutedText, marginBottom: 0 }]}>
+                                    Audio files in folder: {folderStats.totalAudioCount} ({folderStats.recent24hCount} in last 24h)
                                 </Text>
-                            ) : null}
-                        </View>
+                                {folderStats.sampleFileNames.length > 0 ? (
+                                    <Text style={[styles.helperText, { color: ft.secondaryText, marginBottom: 0 }]} numberOfLines={1}>
+                                        Latest: {folderStats.sampleFileNames[0]}
+                                    </Text>
+                                ) : null}
+                            </View>
+                        )
                     ) : (
                         <Text style={[styles.helperText, { color: "#D97706" }]}>
                             Select your dialer recording folder (e.g. Recordings/Call or MIUI/sound_recorder/call_rec) for auto-upload.
@@ -352,7 +364,7 @@ export default function CallDiagnosticsScreen() {
                             onPress={handleSelectFolder}
                         >
                             <Text style={[styles.secondaryBtnText, { color: ft.accentBlue }]}>
-                                {folderUri ? "Change Folder" : "Select Recording Folder"}
+                                {folderUri ? (folderStats.safReadable === false ? "Re-grant Access" : "Change Folder") : "Select Recording Folder"}
                             </Text>
                         </TouchableOpacity>
                         {folderUri ? (

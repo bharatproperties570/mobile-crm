@@ -84,6 +84,7 @@ describe('CallDiagnosticsScreen', () => {
       recent24hCount: 2,
       recent3hCount: 1,
       sampleFileNames: ['Call_9876543210.m4a'],
+      safReadable: true,
     });
 
     (api.get as jest.Mock).mockResolvedValue({
