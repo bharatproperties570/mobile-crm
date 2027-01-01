@@ -12,6 +12,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { getContacts } from "@/services/contacts.service";
 import { useTheme } from "@/context/ThemeContext";
+import { useLookup } from "@/context/LookupContext";
 import { useFormTheme } from "@/components/form/FormPrimitives";
 import { ActionSheetHeader, actionSheetStyles } from "@/components/ActionSheetPrimitives";
 import {
@@ -39,6 +40,7 @@ export function ReferralContactField({
 }: ReferralContactFieldProps) {
     const { theme } = useTheme();
     const isDark = theme.background === "#0F172A" || theme.background === "#121212";
+    const { getLookupValue } = useLookup();
     const ft = useFormTheme();
 
     const [modalVisible, setModalVisible] = useState(false);
@@ -91,9 +93,9 @@ export function ReferralContactField({
         };
     }, [modalVisible, subSource, searchQuery, retryToken]);
 
-    const displayName = resolvedContact ? formatReferralContactName(resolvedContact) : "";
+    const displayName = resolvedContact ? formatReferralContactName(resolvedContact, getLookupValue) : "";
     const displayPhone = resolvedContact ? getReferralContactPhone(resolvedContact) : "";
-    const displaySubtitle = resolvedContact ? getReferralContactSubtitle(resolvedContact) : "";
+    const displaySubtitle = resolvedContact ? getReferralContactSubtitle(resolvedContact, getLookupValue) : "";
 
     const handleChoose = (item: any) => {
         const cid = item?._id || item?.id || null;
@@ -262,9 +264,9 @@ export function ReferralContactField({
                                     renderItem={({ item }) => {
                                         const cid = item?._id || item?.id;
                                         const active = (resolvedContact?._id || value) === cid;
-                                        const cName = formatReferralContactName(item);
+                                        const cName = formatReferralContactName(item, getLookupValue);
                                         const cPhone = getReferralContactPhone(item);
-                                        const cSub = getReferralContactSubtitle(item);
+                                        const cSub = getReferralContactSubtitle(item, getLookupValue);
                                         return (
                                             <TouchableOpacity
                                                 testID={`referral-contact-option-${cid}`}

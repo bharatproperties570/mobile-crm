@@ -47,13 +47,33 @@ const SUB_SOURCE_ROLE_RULES = [
     },
 ];
 
-function extractLookupLabel(value: unknown): string {
+const OBJECT_ID_REGEX = /^[a-f0-9]{24}$/i;
+
+type LookupResolver = ((type: string, val: any) => string) | null | undefined;
+
+function extractLookupLabel(
+    value: unknown,
+    lookupType = '',
+    getLookupValue?: LookupResolver
+): string {
     if (!value) return '';
     if (typeof value === 'object') {
         const obj = value as Record<string, unknown>;
-        return String(obj.lookup_value || obj.name || obj.label || obj.value || '').trim();
+        const str = String(obj.lookup_value || obj.name || obj.label || obj.value || '').trim();
+        return OBJECT_ID_REGEX.test(str) ? '' : str;
     }
-    return String(value).trim();
+    const raw = String(value).trim();
+    if (!raw) return '';
+    if (OBJECT_ID_REGEX.test(raw)) {
+        if (typeof getLookupValue === 'function') {
+            const resolved = String(getLookupValue(lookupType, raw) || '').trim();
+            if (resolved && resolved !== '-' && resolved !== '—' && !OBJECT_ID_REGEX.test(resolved)) {
+                return resolved;
+            }
+        }
+        return '';
+    }
+    return raw;
 }
 
 export function shouldShowReferralContactField(campaign: unknown, source: unknown): boolean {
@@ -104,9 +124,9 @@ export function buildReferralContactParams(
     };
 }
 
-export function formatReferralContactName(contact: any): string {
+export function formatReferralContactName(contact: any, getLookupValue?: LookupResolver): string {
     if (!contact || typeof contact !== 'object') return '';
-    const title = extractLookupLabel(contact.title);
+    const title = extractLookupLabel(contact.title, 'Title', getLookupValue);
     const first = String(contact.name || contact.firstName || '').trim();
     const last = String(contact.surname || contact.lastName || '').trim();
     const combined = [title, first, last].filter(Boolean).join(' ').trim();
@@ -122,10 +142,12 @@ export function getReferralContactPhone(contact: any): string {
     return String(contact.mobile || '').trim();
 }
 
-export function getReferralContactSubtitle(contact: any): string {
+export function getReferralContactSubtitle(contact: any, getLookupValue?: LookupResolver): string {
     if (!contact || typeof contact !== 'object') return '';
-    const subProf = extractLookupLabel(contact.professionSubCategory);
-    const prof = extractLookupLabel(contact.professionCategory);
+    const subProf = extractLookupLabel(contact.professionSubCategory, 'ProfessionSubCategory', getLookupValue)
+        || extractLookupLabel(contact.professionSubCategory, 'ProfessionalSubCategory', getLookupValue);
+    const prof = extractLookupLabel(contact.professionCategory, 'ProfessionCategory', getLookupValue)
+        || extractLookupLabel(contact.professionCategory, 'ProfessionalCategory', getLookupValue);
     const company = String(contact.company || '').trim();
     return [subProf || prof, company].filter(Boolean).join(' • ');
 }

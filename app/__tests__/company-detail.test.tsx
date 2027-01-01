@@ -193,7 +193,7 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
       expect(getAllByText(tab).length).toBeGreaterThanOrEqual(1)
     );
 
-    expect(getByText('Enterprise Desk')).toBeTruthy();
+    await waitFor(() => expect(getByText('Enterprise Desk')).toBeTruthy(), { timeout: 4000 });
     expect(getByText('Sneha Koli')).toBeTruthy();
     expect(getAllByText('Apex Heights').length).toBeGreaterThanOrEqual(3);
     expect(getByText('Senior Sales Director')).toBeTruthy();
@@ -274,7 +274,7 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
     expect(api.get).toHaveBeenCalledTimes(1);
     expect(api.get).toHaveBeenCalledWith('/companies/comp-ws-1/workspace');
 
-    expect(getByText(/Commission agreement expires in 6 day\(s\)\./)).toBeTruthy();
+    expect(await waitFor(() => getByText(/Commission agreement expires in 6 day\(s\)\./), { timeout: 4000 })).toBeTruthy();
     expect(getByText('HRERA-PKL-991')).toBeTruthy();
     expect(getByText('North India Elite')).toBeTruthy();
     expect(getByText('MOU-2026-88')).toBeTruthy();
@@ -342,7 +342,7 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
     const { getByText, queryByLabelText, queryByText } = render(<CompanyDetailScreen />);
     await waitFor(() => expect(getByText('ReadOnly Corp')).toBeTruthy(), { timeout: 4000 });
 
-    expect(getByText('ReadOnly MOU')).toBeTruthy();
+    await waitFor(() => expect(getByText('ReadOnly MOU')).toBeTruthy(), { timeout: 4000 });
     expect(queryByLabelText('Upload KYC document')).toBeNull();
     expect(queryByLabelText('Delete ReadOnly MOU')).toBeNull();
     expect(queryByText('Edit Terms')).toBeNull();
@@ -409,6 +409,15 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
                   stage: 'Negotiation',
                   quotePrice: 12500000,
                 },
+                {
+                  _id: 'deal-emp-2',
+                  dealId: 'SELL-902',
+                  projectId: { name: 'Live Tower' },
+                  inventoryId: { _id: 'inv-ref-902', unitNo: '704', block: 'C Block' },
+                  owner: { fullName: 'Vikram Mehta' },
+                  stage: 'Open',
+                  quotePrice: 9800000,
+                },
               ],
               leads: [{ _id: 'l-live-1', firstName: 'Rohan', lastName: 'Sharma', mobile: '9800011223', requirement: 'Plot' }],
               bookings: [{ _id: 'bk-live-1', applicationNo: 'APP-771', status: 'Active', project: { name: 'Live Tower' }, unitNumber: 'A-101', totalDealAmount: 9500000 }],
@@ -438,6 +447,8 @@ describe('CompanyDetailScreen Account-360 SaaS Parity', () => {
     expect(getByText('Rohan Sharma')).toBeTruthy();
     expect(getByText('APP-771')).toBeTruthy();
     expect(getByText('SELL-901')).toBeTruthy();
+    expect(getByText('SELL-902')).toBeTruthy();
+    expect(getByText(/C Block • Unit 704/)).toBeTruthy();
     expect(getByText('₹1.25Cr')).toBeTruthy();
     expect(await findByText(/Corporate Rental Portfolio \(2 Linked Contacts\)/)).toBeTruthy();
   });

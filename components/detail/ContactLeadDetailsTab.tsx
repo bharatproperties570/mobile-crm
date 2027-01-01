@@ -462,7 +462,7 @@ export const ContactLeadDetailsTab = React.memo(function ContactLeadDetailsTab({
                     <DetailInfoRow
                         label="Referred By"
                         value={[
-                            formatReferralContactName(record.referredBy),
+                            formatReferralContactName(record.referredBy, getLookupValue),
                             getReferralContactPhone(record.referredBy),
                         ]
                             .filter(Boolean)

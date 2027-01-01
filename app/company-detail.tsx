@@ -178,17 +178,37 @@ export default function CompanyDetailScreen() {
                     }
                 }
 
-                const dealMap = new Map<string, any>();
-                [...(dRes?.data?.records || []), ...assetDeals].forEach((d: any) => {
-                    if (d?._id) dealMap.set(String(d._id), d);
-                });
-                const fetchedDeals = Array.from(dealMap.values());
-
                 const invMap = new Map<string, any>();
                 [...(iRes?.data?.records || iRes?.data?.data || []), ...assetProps, ...projInv].forEach((item: any) => {
                     if (item?._id) invMap.set(String(item._id), item);
                 });
                 const allInv = Array.from(invMap.values());
+
+                const dealMap = new Map<string, any>();
+                [...(dRes?.data?.records || []), ...assetDeals].forEach((d: any) => {
+                    if (!d?._id) return;
+                    const invObj = d.inventoryId && typeof d.inventoryId === "object"
+                        ? d.inventoryId
+                        : invMap.get(String(d.inventoryId || ""));
+                    const enrichedUnitNo =
+                        d.unitNo ||
+                        d.unitNumber ||
+                        d.propertyNo ||
+                        invObj?.unitNo ||
+                        invObj?.unitNumber ||
+                        invObj?.unitName ||
+                        invObj?.flatNo ||
+                        invObj?.plotNo ||
+                        "";
+                    const enrichedBlock = d.block || invObj?.block || invObj?.tower || "";
+                    dealMap.set(String(d._id), {
+                        ...d,
+                        ...(invObj ? { inventoryId: invObj } : {}),
+                        ...(enrichedUnitNo ? { unitNo: enrichedUnitNo } : {}),
+                        ...(enrichedBlock ? { block: enrichedBlock } : {}),
+                    });
+                });
+                const fetchedDeals = Array.from(dealMap.values());
 
                 const ownedList: any[] = [];
                 const assocList: any[] = [];
@@ -834,7 +854,25 @@ export default function CompanyDetailScreen() {
                                         d.associatedContact?.name ||
                                         d.associateName ||
                                         "";
-                                    const projTitle = d.projectId?.name || d.projectName?.name || lv(d.projectName) || "Project";
+                                    const invObj = d.inventoryId && typeof d.inventoryId === "object" ? d.inventoryId : null;
+                                    const unitNoVal = String(
+                                        d.unitNo ||
+                                            d.unitNumber ||
+                                            d.propertyNo ||
+                                            invObj?.unitNo ||
+                                            invObj?.unitNumber ||
+                                            invObj?.unitName ||
+                                            invObj?.flatNo ||
+                                            invObj?.plotNo ||
+                                            ""
+                                    ).trim();
+                                    const blockVal = String(d.block || invObj?.block || invObj?.tower || "").trim();
+                                    const unitDisplay = unitNoVal
+                                        ? blockVal
+                                            ? `${blockVal} • Unit ${unitNoVal}`
+                                            : `Unit ${unitNoVal}`
+                                        : "";
+                                    const projTitle = d.projectId?.name || d.projectName?.name || lv(d.projectName) || invObj?.projectName || "Project";
                                     const dealPrice = d.closingDetails?.closingPrice ?? d.price ?? d.quotePrice ?? d.amount ?? 0;
                                     const dealStageStr = String(lv(d.stage || "Pending"));
                                     return (
@@ -867,7 +905,7 @@ export default function CompanyDetailScreen() {
                                                 </View>
                                             </View>
                                             <Text style={[styles.listItemSub, { color: theme.textSecondary }]}>
-                                                {[projTitle !== "—" ? projTitle : "Project", d.unitNo ? `Unit ${d.unitNo}` : "", partyName]
+                                                {[projTitle !== "—" ? projTitle : "Project", unitDisplay, partyName]
                                                     .filter(Boolean)
                                                     .join(" · ")}
                                             </Text>
