@@ -15,6 +15,7 @@ import { contactFullName } from "../services/contacts.service";
 import { extractList, safeApiCallSingle } from "../services/api.helpers";
 import { clearPaginatedSearchMemoryCache } from "../hooks/usePaginatedSearch";
 import { emitSyncEvent, SyncEvents } from "../utils/sync-events";
+import { doesMandateMatchFloor } from "../utils/floorScope";
 import { numberToIndianWords } from "../utils/format.utils";
 import { useProjects } from "../context/ProjectContext";
 import { useUsers } from "../context/UserContext";
@@ -138,6 +139,7 @@ export default function AddBookingScreen() {
         block: "",
         property: "",
         unitNumber: "",
+        floor: "",
         seller: "",
         size: "",
         sizeLabel: "",
@@ -267,6 +269,7 @@ export default function AddBookingScreen() {
                         block: resolvedBlock,
                         property: resolvedPropId,
                         unitNumber: b.unitNumber || b.property?.unitNo || b.property?.unitNumber || "",
+                        floor: extractSafeString(b.floor || b.dealId?.floor) || "",
                         seller: extractId(b.seller),
                         totalDealAmount: b.totalDealAmount != null ? String(b.totalDealAmount) : "",
                         tokenAmount: b.tokenAmount != null ? String(b.tokenAmount) : "",
@@ -314,6 +317,7 @@ export default function AddBookingScreen() {
                             block: getDealBlock(d),
                             property: extractId(d.inventoryId),
                             unitNumber: getDealUnitNo(d),
+                            floor: extractSafeString(d.floor) || "",
                             seller: extractId(ownerObj),
                             lead: extractId(buyerObj) || prev.lead,
                             tenantLeadId: extractId(d.leadId) || (Array.isArray(d.leads) ? extractId(d.leads[0]) : "") || prev.tenantLeadId,
@@ -537,8 +541,11 @@ export default function AddBookingScreen() {
     );
 
     const activeMandateForProperty = useMemo(
-        () => liveMandates.find((m: any) => extractId(m.propertyId) === String(formData.property)) || null,
-        [liveMandates, formData.property]
+        () => liveMandates.find((m: any) =>
+            extractId(m.propertyId) === String(formData.property) &&
+            doesMandateMatchFloor(m, formData.floor)
+        ) || null,
+        [liveMandates, formData.property, formData.floor]
     );
 
     const handleQuickActivateMandate = async () => {
@@ -603,6 +610,7 @@ export default function AddBookingScreen() {
             deal: d._id,
             property: extractId(d.inventoryId),
             unitNumber: uNo || prev.unitNumber,
+            floor: extractSafeString(d.floor) || "",
             block: dBlock || prev.block,
             seller: ownerId || prev.seller,
             size: unitSize ? String(unitSize) : prev.size,
@@ -762,6 +770,7 @@ export default function AddBookingScreen() {
                 await createRentalTenancyBooking({
                     ...(cleanId(formData.property) ? { propertyId: cleanId(formData.property) } : {}),
                     ...(cleanId(formData.deal) ? { dealId: cleanId(formData.deal) } : {}),
+                    ...(formData.floor ? { floor: formData.floor } : {}),
                     tenantLeadId: cleanId(formData.tenantLeadId),
                     ...(cleanId(pickedLead?.contactDetails) ? { tenantContactId: cleanId(pickedLead.contactDetails) } : {}),
                     ...(cleanId(formData.visitBatchId) ? { visitBatchId: cleanId(formData.visitBatchId) } : {}),
@@ -848,6 +857,7 @@ export default function AddBookingScreen() {
                 ...(formData.block ? { block: formData.block } : {}),
                 ...(!id && cleanId(formData.property) ? { property: cleanId(formData.property) } : {}),
                 ...(formData.unitNumber ? { unitNumber: formData.unitNumber } : {}),
+                ...(formData.floor ? { floor: formData.floor } : {}),
                 ...(cleanId(formData.seller) ? { seller: cleanId(formData.seller) } : {}),
                 ...(formData.size ? { size: formData.size } : {}),
                 ...(formData.sizeLabel ? { sizeLabel: formData.sizeLabel } : {}),
@@ -997,6 +1007,7 @@ export default function AddBookingScreen() {
                                                     block: extractSafeString(propObj?.block) || prev.block,
                                                     property: extractId(propObj) || prev.property,
                                                     unitNumber: propObj?.unitNumber || propObj?.unitNo || prev.unitNumber,
+                                                    floor: extractSafeString(vb.floor || mandObj?.floor) || prev.floor,
                                                     deal: extractId(vb.dealId) || extractId(mandObj?.dealId) || prev.deal,
                                                     tenantLeadId: extractId(vb.tenantLeadId) || prev.tenantLeadId,
                                                     lead: extractId(vb.tenantLeadId?.contactDetails) || prev.lead,
@@ -1047,6 +1058,7 @@ export default function AddBookingScreen() {
                                                         block: extractSafeString(propObj?.block) || prev.block,
                                                         property: mPropId || prev.property,
                                                         unitNumber: propObj?.unitNo || propObj?.unitNumber || prev.unitNumber,
+                                                        floor: extractSafeString(m.floor) || prev.floor,
                                                         seller: extractId(m.ownerContactId) || prev.seller,
                                                         deal: extractId(m.dealId) || prev.deal,
                                                         monthlyRent: rentVal ? String(rentVal) : prev.monthlyRent,
@@ -1061,7 +1073,7 @@ export default function AddBookingScreen() {
                                                 }}
                                             >
                                                 <Text style={[styles.chipTxt, { color: selected ? ft.accentBlue : ft.secondaryText }]}>
-                                                    {propObj?.unitNo || propObj?.unitNumber || m.mandateNumber || "Mandate"} · ₹{rentVal.toLocaleString('en-IN')}/mo
+                                                    {propObj?.unitNo || propObj?.unitNumber || m.mandateNumber || "Mandate"}{m.floor ? ` (${m.floor})` : ""} · ₹{rentVal.toLocaleString('en-IN')}/mo
                                                 </Text>
                                             </TouchableOpacity>
                                         );
@@ -1204,9 +1216,9 @@ export default function AddBookingScreen() {
                             <FormSelectTrigger
                                 value={
                                     selectedDeal
-                                        ? `Unit ${getDealUnitNo(selectedDeal) || "—"} · ${selectedDeal.dealId || selectedDeal.dealCode || String(selectedDeal._id).slice(-6).toUpperCase()}`
+                                        ? `Unit ${getDealUnitNo(selectedDeal) || "—"}${selectedDeal.floor ? ` · ${selectedDeal.floor}` : ""} · ${selectedDeal.dealId || selectedDeal.dealCode || String(selectedDeal._id).slice(-6).toUpperCase()}`
                                         : formData.unitNumber
-                                          ? `Unit ${formData.unitNumber}`
+                                          ? `Unit ${formData.unitNumber}${formData.floor ? ` · ${formData.floor}` : ""}`
                                           : ""
                                 }
                                 placeholder={
@@ -1376,7 +1388,7 @@ export default function AddBookingScreen() {
                                 const amt = Number(d.price || d.amount || d.financialDetails?.monthlyRent || 0);
                                 const ownerName = extractSafeString(d.owner?.name) || d.ownerName || "";
                                 return {
-                                    label: `Unit ${uNo} · ${code}`,
+                                    label: `Unit ${uNo}${d.floor ? ` · ${d.floor}` : ""} · ${code}`,
                                     value: d._id,
                                     subtitle: [
                                         intent,

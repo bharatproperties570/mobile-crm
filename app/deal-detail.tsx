@@ -783,7 +783,7 @@ export default function DealDetailScreen() {
                 shareContent({
                     title: "Deal Details",
                     message: [
-                        `Deal: ${unitNo}`,
+                        `Deal: ${unitNo}${isRentalDeal && deal.floor ? ` · ${deal.floor}` : ""}`,
                         projectName && projectName !== "—" ? `Project: ${projectName}` : null,
                         `Price: ${fmt(deal.price)}`,
                         `Stage: ${stageLabel || "Open"}`,
@@ -819,7 +819,12 @@ export default function DealDetailScreen() {
                     router.canGoBack() ? router.back() : router.push("/(tabs)/deals")
                 }
                 name={unitNo}
-                nameTag={unitType !== "—" ? unitType : undefined}
+                nameTag={
+                    [
+                        unitType !== "—" ? unitType : "",
+                        isRentalDeal && deal.floor ? String(deal.floor) : "",
+                    ].filter(Boolean).join(" • ") || undefined
+                }
                 code={
                     deal.dealNo
                         ? `#${deal.dealNo}`
@@ -953,6 +958,14 @@ export default function DealDetailScreen() {
                                 icon="business-outline"
                                 iconColor="#2563EB"
                             />
+                            {isRentalDeal && deal.floor ? (
+                                <DetailInfoRow
+                                    label="Scoped Floor"
+                                    value={String(deal.floor)}
+                                    icon="layers-outline"
+                                    iconColor="#059669"
+                                />
+                            ) : null}
                             <DetailInfoRow
                                 label="Block"
                                 value={block}

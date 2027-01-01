@@ -192,7 +192,10 @@ export default function MarketingBroadcastScreen() {
         if (isProjectMode) return resolveDisplayValue(entity.name, { fallback: "Project" });
         const proj = resolveDisplayValue(entity.projectName || entity.projectId, { getLookupValue, fallback: "" });
         const unit = resolveDisplayValue(entity.unitNo || entity.unitNumber, { getLookupValue, fallback: "" });
-        return meta?.title || [proj, unit ? `#${unit}` : ""].filter(Boolean).join(" ") || entity.dealId || "Deal";
+        const floor = /^(rent|lease)$/i.test(String(resolveDisplayValue(entity.intent, { getLookupValue, fallback: "" }) || "")) && entity.floor
+            ? String(entity.floor).trim()
+            : (entity.rentalScope === "FLOOR_WISE" && entity.floor ? String(entity.floor).trim() : "");
+        return meta?.title || [proj, unit ? `#${unit}` : "", floor].filter(Boolean).join(" ") || entity.dealId || "Deal";
     }, [entity, isProjectMode, meta?.title, getLookupValue]);
 
     const entitySubline = useMemo(() => {
@@ -634,9 +637,13 @@ export default function MarketingBroadcastScreen() {
                                           switch (source) {
                                               case "customer_name":
                                                   return "[Recipient Name]";
+                                              case "floor":
+                                              case "floor_level":
+                                              case "floorLevel":
+                                                  return entity?.floor ? String(entity.floor) : "";
                                               case "property_list_default":
                                               case "matchListDefault":
-                                                  return `1️⃣ 🏢 ${entityHeadline} | 📐 ${meta?.features?.[0] || "Specs"} | 💰 ${meta?.price || "Price on Request"}`;
+                                                  return `1️⃣ 🏢 ${entityHeadline}${entity?.floor ? ` (${entity.floor})` : ""} | 📐 ${meta?.features?.[0] || "Specs"} | 💰 ${meta?.price || "Price on Request"}`;
                                               default:
                                                   return `[${source}]`;
                                           }

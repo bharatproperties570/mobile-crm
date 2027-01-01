@@ -12,6 +12,7 @@ import { getSizeLabel } from "@/utils/format.utils";
 import api from "@/services/api";
 import { uploadPhase11Document } from "@/services/documents.service";
 import { validateUploadAsset } from "@/utils/uploadPolicy";
+import { emitSyncEvent, SyncEvents } from "@/utils/sync-events";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import { FormCard, FormSectionHeader, FormSelectorModal, useFormTheme } from "@/components/form/FormPrimitives";
 
@@ -339,6 +340,10 @@ export default function AddBuiltupDetailsScreen() {
             const response = await api.put(endpoint, payload);
 
             if (response.data && response.data.success) {
+                emitSyncEvent(
+                    type === 'Deal' ? SyncEvents.DEAL_UPDATED : SyncEvents.INVENTORY_UPDATED,
+                    { id, type }
+                );
                 Alert.alert("Success", "Built-up & Furnishing details updated successfully!", [
                     { text: "OK", onPress: () => handleGoBack() }
                 ]);

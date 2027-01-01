@@ -20,6 +20,7 @@ import {
     resolveLocationIntelligence,
     resolveUnitSpecs,
 } from '@/utils/unitSpecs';
+import { isFloorScopedDeal } from '@/utils/floorScope';
 
 interface MobileSpecRowProps {
     label: string;
@@ -175,11 +176,13 @@ export const BuiltupDetailsSection: React.FC<SectionProps> = ({ item, linkedInve
         () => resolveBuiltupSpecs(item, { linkedInventory, getLookupValue }),
         [item, linkedInventory, getLookupValue]
     );
+    const floorScoped = isFloorScopedDeal(item);
+    const scopedFloorLabel = floorScoped ? String(item?.floor || '').trim() : '';
 
     return (
         <DetailCard>
             <DetailSectionHeader
-                title="Built-up Details"
+                title={floorScoped && scopedFloorLabel ? `Built-up · ${scopedFloorLabel}` : 'Built-up Details'}
                 icon="business-outline"
                 color="#4F46E5"
                 count={builtup.floors.length > 0 ? builtup.floors.length : undefined}

@@ -4,6 +4,8 @@
  * and `LocationDetailsCard.jsx` across both Inventory and Deal detail screens.
  */
 
+import { filterBuiltupRowsForDeal } from './floorScope';
+
 export type LookupResolver = (type: string, val: any) => string;
 
 const isPresent = (val: any): boolean =>
@@ -390,12 +392,7 @@ export function resolveBuiltupSpecs(
     const primary = item || linkedInventory;
     const inv = linkedInventory || (item?.inventoryId && typeof item.inventoryId === 'object' ? item.inventoryId : null);
 
-    const rawFloors =
-        Array.isArray(primary?.builtupDetails) && primary.builtupDetails.length > 0
-            ? primary.builtupDetails
-            : Array.isArray(inv?.builtupDetails)
-                ? inv.builtupDetails
-                : [];
+    const rawFloors = filterBuiltupRowsForDeal(primary, inv);
 
     const floors: ResolvedBuiltupFloor[] = rawFloors.map((row: any, idx: number) => ({
         floor: resolveFieldText(row?.floor, 'Any', getLookupValue) !== '—' ? resolveFieldText(row?.floor, 'Any', getLookupValue) : `Level ${idx + 1}`,

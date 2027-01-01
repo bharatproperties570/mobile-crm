@@ -279,8 +279,9 @@ function resolveItemTitle(item: any, mode: "deal" | "lead"): string {
         return fullName || item?.contactDetails?.name || item?.name || "CRM Lead";
     }
     const unitNo = item?.unitNo || item?.unitNumber || item?.inventoryId?.unitNo || "Unit";
+    const floor = item?.floor ? String(item.floor).trim() : "";
     const project = extractLookupLabel(item?.projectName || item?.projectId?.name) || "Property";
-    return `${unitNo} • ${project}`;
+    return [unitNo, floor, project].filter(Boolean).join(" • ");
 }
 
 export function UnifiedMatchCenter({
@@ -510,12 +511,13 @@ export function UnifiedMatchCenter({
         const formatDealLine = (d: any, index: number) => {
             const project = extractLookupLabel(d?.projectName || d?.projectId?.name || d?.inventoryId?.projectName) || "Property";
             const unit = d?.unitNo || d?.unitNumber || d?.inventoryId?.unitNo || "";
+            const floor = d?.floor ? String(d.floor).trim() : "";
             const block = extractLookupLabel(d?.block || d?.inventoryId?.block);
             const location = extractLookupLabel(d?.location || d?.locCity || d?.inventoryId?.location);
             const size = extractLookupLabel(d?.sizeLabel || d?.sizeConfig || d?.inventoryId?.sizeLabel) || (d?.size ? `${d.size} ${d.sizeUnit || ""}`.trim() : "");
             const price = formatIndianBudget(d?.price || d?.expectedPrice);
             const parts = [
-                `${index + 1}. *${project}*${!hideUnit && unit ? ` (Unit ${unit})` : ""}`,
+                `${index + 1}. *${project}*${!hideUnit && unit ? ` (Unit ${unit}${floor ? ` · ${floor}` : ""})` : (floor ? ` (${floor})` : "")}`,
                 !hideLocation && (block || location) ? `📍 ${[block, location].filter(Boolean).join(", ")}` : "",
                 size ? `📐 ${size}` : "",
                 !hidePrice && price ? `💰 ${price}` : "",
@@ -714,6 +716,7 @@ export function UnifiedMatchCenter({
             const unit = String(
                 item?.unitNo || item?.unitNumber || item?.inventoryId?.unitNo || item?.inventoryId?.unitNumber || ""
             ).trim();
+            const floor = item?.floor ? String(item.floor).trim() : "";
             const invId = item?.inventoryId?._id || (typeof item?.inventoryId === "string" ? item.inventoryId : undefined);
             const dealId = mode === "lead" ? item?._id : entityId;
 
@@ -721,7 +724,8 @@ export function UnifiedMatchCenter({
                 project: proj,
                 block: blk,
                 unitNo: unit,
-                property: unit,
+                ...(floor ? { floor } : {}),
+                property: floor && unit ? `${unit} · ${floor}` : unit,
                 ...(invId ? { inventoryId: String(invId) } : {}),
                 ...(dealId ? { dealId: String(dealId) } : {}),
                 result: "",

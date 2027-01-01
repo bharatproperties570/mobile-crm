@@ -514,8 +514,18 @@ const DealCard = memo(({
                                                        '#2563EB';
 
                                     return (
-                                        <View style={{ backgroundColor: intentColor + '15', paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 5, borderWidth: 1, borderColor: intentColor + '30' }}>
+                                        <View key="intent-pill" style={{ backgroundColor: intentColor + '15', paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 5, borderWidth: 1, borderColor: intentColor + '30' }}>
                                             <Text style={{ fontSize: 9.5, color: intentColor, fontWeight: '800' }}>{intent.toUpperCase()}</Text>
+                                        </View>
+                                    );
+                                })()}
+                                {(() => {
+                                    const intentTxt = resolveName(deal.intent, getLookupValue);
+                                    const isRental = /rent|lease/i.test(String(intentTxt || ''));
+                                    if (!isRental || !deal.floor) return null;
+                                    return (
+                                        <View style={{ backgroundColor: '#10B98115', paddingHorizontal: 5, paddingVertical: 1.5, borderRadius: 5, borderWidth: 1, borderColor: '#10B98140' }}>
+                                            <Text style={{ fontSize: 9.5, color: '#047857', fontWeight: '800' }}>{String(deal.floor).toUpperCase()}</Text>
                                         </View>
                                     );
                                 })()}

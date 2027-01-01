@@ -34,6 +34,7 @@ import {
 } from "@/services/social.service";
 import { useLookup } from "@/context/LookupContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
+import { isFloorScopedDeal, extractScopedFloorMedia } from "@/utils/floorScope";
 
 interface PlatformDef {
     key: SocialPlatformKey;
@@ -168,7 +169,9 @@ export default function PromoteStudioScreen() {
             const rec = entityRes?.data?.data || entityRes?.data || entityRes?.record || entityRes;
             setEntity(rec);
 
+            const scopedFloorMedia = isFloorScopedDeal(rec) ? extractScopedFloorMedia(rec, rec?.inventoryId) : { primaryImage: "" };
             const defaultImg =
+                scopedFloorMedia.primaryImage ||
                 rec?.websiteMetadata?.featuredImage ||
                 rec?.projectImages?.[0]?.url ||
                 rec?.inventoryImages?.[0]?.url ||
@@ -271,7 +274,8 @@ export default function PromoteStudioScreen() {
         if (entityType === "Project") return resolveDisplayValue(entity.name, { fallback: "Project" });
         const proj = resolveDisplayValue(entity.projectName || entity.projectId, { getLookupValue, fallback: "" });
         const unit = resolveDisplayValue(entity.unitNo || entity.unitNumber, { getLookupValue, fallback: "" });
-        return [proj, unit ? `#${unit}` : ""].filter(Boolean).join(" ") || entity.dealId || "Deal";
+        const floor = isFloorScopedDeal(entity) && entity.floor ? String(entity.floor).trim() : "";
+        return [proj, unit ? `#${unit}` : "", floor].filter(Boolean).join(" ") || entity.dealId || "Deal";
     }, [entity, entityType, getLookupValue]);
 
     const handleGenerateCopy = async () => {

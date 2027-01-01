@@ -308,7 +308,7 @@ export default function RentalSearchMatchScreen() {
 
                             return (
                                 <View
-                                    key={pid}
+                                    key={String(row.mandateId || pid || idx)}
                                     style={[styles.card, { backgroundColor: theme.card, borderColor: selected ? '#2563EB' : theme.border, borderWidth: selected ? 2 : 1 }]}
                                 >
                                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
@@ -316,10 +316,10 @@ export default function RentalSearchMatchScreen() {
                                             <Ionicons name={selected ? 'checkbox' : 'square-outline'} size={20} color={selected ? '#2563EB' : theme.textMuted} />
                                             <View style={{ flex: 1 }}>
                                                 <Text style={{ fontSize: 15, fontWeight: '800', color: theme.text }}>
-                                                    {prop.projectName || 'Rental Unit'} {prop.unitNo || prop.unitNumber ? `• ${prop.unitNo || prop.unitNumber}` : ''}
+                                                    {prop.projectName || 'Rental Unit'} {prop.unitNo || prop.unitNumber ? `• ${prop.unitNo || prop.unitNumber}` : ''}{row.floor || prop.floor ? ` · ${row.floor || prop.floor}` : ''}
                                                 </Text>
                                                 <Text style={{ fontSize: 12, color: theme.textMuted }}>
-                                                    {prop.sector || prop.city || 'Gurugram'} • {row.furnishType || prop.furnishType || 'Furnished'} • {row.mandateType || 'Exclusive'}
+                                                    {prop.sector || prop.city || 'Gurugram'} • {row.furnishType || prop.furnishType || 'Furnished'} • {row.mandateType || 'Exclusive'}{Number(row.floorBuiltupSummary?.totalArea) > 0 ? ` • ${row.floorBuiltupSummary.totalArea} ${row.floorBuiltupSummary.areaUnit || 'Sq.Ft.'}` : ''}
                                                 </Text>
                                             </View>
                                         </TouchableOpacity>
@@ -380,7 +380,7 @@ export default function RentalSearchMatchScreen() {
                             <ScrollView>
                                 {compareItems.map((c: any, idx: number) => (
                                     <View key={idx} style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.border }}>
-                                        <Text style={{ fontWeight: '800', color: theme.text }}>{c.projectName} #{c.unitNo}</Text>
+                                        <Text style={{ fontWeight: '800', color: theme.text }}>{c.projectName} #{c.unitNo}{c.floor ? ` · ${c.floor}` : ''}</Text>
                                         <Text style={{ fontSize: 12, color: theme.textMuted }}>
                                             Rent: ₹{Number(c.expectedRent || 0).toLocaleString('en-IN')}/mo • Deposit: ₹{Number(c.expectedSecurityDeposit || 0).toLocaleString('en-IN')} • Rating: {c.inspectionRating || 'N/A'}
                                         </Text>

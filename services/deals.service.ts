@@ -53,7 +53,19 @@ export interface Deal {
     sizeUnit?: string;
     sizeConfig?: any;
     sizeLabel?: string;
-    floor?: number | string;
+    floor?: number | string | null;
+    floorKey?: string;
+    rentalScope?: 'WHOLE_UNIT' | 'FLOOR_WISE';
+    floorBuiltupSummary?: {
+        floor?: string;
+        totalArea?: number;
+        areaUnit?: string;
+        rowCount?: number;
+        clusters?: string[];
+        images?: string[];
+        videos?: string[];
+    } | null;
+    builtupDetails?: any[];
     corner?: string;
     intent?: string | { lookup_value: string };
     quotePrice?: number;
@@ -192,6 +204,11 @@ export const getPriceSuggestion = async (inventoryId: string) => {
 
 export const getCollectorRates = async (params: Record<string, any> = {}) => {
     const res = await api.get("/collector-rates", { params });
+    return res.data;
+};
+
+export const getInventoryBuiltupFloors = async (inventoryId: string) => {
+    const res = await api.get(`/inventory/${encodeURIComponent(inventoryId)}/builtup-floors`);
     return res.data;
 };
 

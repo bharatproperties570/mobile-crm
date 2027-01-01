@@ -80,6 +80,25 @@ interface LookupContextType {
     refreshLookups: () => Promise<void>;
 }
 
+const DEFAULT_DEAL_MASTER_FIELDS = {
+    dealTypes: ['Registry case', 'Transfer case', 'GPA', 'Society case', 'Lease/Rent', 'Other'],
+    buyerTypes: ['Male', 'Female', 'Joint'],
+    sources: ['Walk-in', 'Newspaper', '99acres', 'Social Media', 'Cold Calling', 'Own Website', 'Referral'],
+    closureReasons: ['Budget Mismatch', 'Location Issue', 'Documentation Issue', 'Competitor Deal', 'Client Postponed'],
+};
+
+const mergeDealMasterFields = (incoming: any) => {
+    if (!incoming || typeof incoming !== 'object') return DEFAULT_DEAL_MASTER_FIELDS;
+    return {
+        ...DEFAULT_DEAL_MASTER_FIELDS,
+        ...incoming,
+        dealTypes: Array.isArray(incoming.dealTypes) && incoming.dealTypes.length > 0 ? incoming.dealTypes : DEFAULT_DEAL_MASTER_FIELDS.dealTypes,
+        buyerTypes: Array.isArray(incoming.buyerTypes) && incoming.buyerTypes.length > 0 ? incoming.buyerTypes : DEFAULT_DEAL_MASTER_FIELDS.buyerTypes,
+        sources: Array.isArray(incoming.sources) && incoming.sources.length > 0 ? incoming.sources : DEFAULT_DEAL_MASTER_FIELDS.sources,
+        closureReasons: Array.isArray(incoming.closureReasons) && incoming.closureReasons.length > 0 ? incoming.closureReasons : DEFAULT_DEAL_MASTER_FIELDS.closureReasons,
+    };
+};
+
 const LookupContext = createContext<LookupContextType | undefined>(undefined);
 
 export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -87,7 +106,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const [propertyConfig, setPropertyConfig] = useState<any>(null);
     const [masterFields, setMasterFields] = useState<any>(null);
     const [leadMasterFields, setLeadMasterFields] = useState<any>(null);
-    const [dealMasterFields, setDealMasterFields] = useState<any>(null);
+    const [dealMasterFields, setDealMasterFields] = useState<any>(DEFAULT_DEAL_MASTER_FIELDS);
     const [idIndex, setIdIndex] = useState<Map<string, Lookup>>(new Map());
     const [typeIndex, setTypeIndex] = useState<Map<string, Lookup[]>>(new Map());
     const [loading, setLoading] = useState(true);
@@ -280,7 +299,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 if (cachedConfig.value) setPropertyConfig(cachedConfig.value);
                 if (cachedMasterFields.value) setMasterFields(cachedMasterFields.value);
                 if (cachedLeadFields.value) setLeadMasterFields(cachedLeadFields.value);
-                if (cachedDealFields.value) setDealMasterFields(cachedDealFields.value);
+                if (cachedDealFields.value) setDealMasterFields(mergeDealMasterFields(cachedDealFields.value));
             } catch (e) {
                 console.warn("[LookupContext] Cache read failed", e);
             }
@@ -322,7 +341,7 @@ export const LookupProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             if (sessionEpochRef.current !== callEpoch) return;
 
             if (dealSettled.status === 'fulfilled' && dealSettled.value.data?.data?.value) {
-                const val = dealSettled.value.data.data.value;
+                const val = mergeDealMasterFields(dealSettled.value.data.data.value);
                 setDealMasterFields(val);
                 await writePilotCacheJson(PILOT_LOOKUP_CACHE_SPECS.dealMasterFields, val, pilotSession).catch(() => {});
             }
