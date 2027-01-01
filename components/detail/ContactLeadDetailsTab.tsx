@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, Linking } from "react-native"
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "@/context/ThemeContext";
 import { resolveDisplayValue } from "@/utils/resolveDisplay";
+import { formatReferralContactName, getReferralContactPhone } from "@/utils/referralContactFilter";
 import { DetailCard, DetailSectionHeader, DetailInfoRow } from "./DetailPrimitives";
 
 export interface ContactLeadDetailsTabProps {
@@ -455,6 +456,19 @@ export const ContactLeadDetailsTab = React.memo(function ContactLeadDetailsTab({
                         value={campaignLabel}
                         icon="flag-outline"
                         iconColor="#D97706"
+                    />
+                ) : null}
+                {record.referredBy && typeof record.referredBy === "object" ? (
+                    <DetailInfoRow
+                        label="Referred By"
+                        value={[
+                            formatReferralContactName(record.referredBy),
+                            getReferralContactPhone(record.referredBy),
+                        ]
+                            .filter(Boolean)
+                            .join(" • ")}
+                        icon="person-add-outline"
+                        iconColor="#4F46E5"
                     />
                 ) : null}
                 <DetailInfoRow

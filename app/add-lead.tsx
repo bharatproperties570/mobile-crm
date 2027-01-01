@@ -20,6 +20,8 @@ import { useProjects } from "@/context/ProjectContext";
 import { useTheme, SPACING } from "@/context/ThemeContext";
 import { MultiSearchableDropdown } from "@/components/MultiSearchableDropdown";
 import { safeApiCall, safeApiCallSingle } from "@/services/api.helpers";
+import { ReferralContactField } from "@/components/form/ReferralContactField";
+import { shouldShowReferralContactField } from "@/utils/referralContactFilter";
 import { DistributionToast } from "@/components/DistributionToast";
 import FormHeroHeader from "@/components/form/FormHeroHeader";
 import {
@@ -146,7 +148,7 @@ export default function AddLead() {
         projectName: [], projectTowers: [], propertyNo: "", propertyNoEnd: "", unitSelectionMode: "Single",
         project: "", location: "",
         sizeLabel: "", inventoryId: "",
-        status: "", source: "", subSource: "", campaign: "", subCampaign: "",
+        status: "", source: "", subSource: "", campaign: "", subCampaign: "", referredBy: "",
         owner: "", teams: [], team: "", visibleTo: "Everyone", stage: "Incoming", description: "", tags: [],
         // Profile fields
         fatherName: "", gender: "", maritalStatus: "", birthDate: "", anniversaryDate: "",
@@ -156,6 +158,7 @@ export default function AddLead() {
     const [units, setUnits] = useState<any[]>([]);
     const [isLoadingUnits, setIsLoadingUnits] = useState(false);
     const [activeDropdown, setActiveDropdown] = useState<'unit' | 'teams' | null>(null);
+    const [referredByContact, setReferredByContact] = useState<any>(null);
 
     const categoriesList = useMemo(() => {
         return propertyConfig && Object.keys(propertyConfig).length > 0 
@@ -387,6 +390,7 @@ function SearchableDropdown({
                         subSource: l.subSource?.lookup_value || l.subSource || "",
                         campaign: l.campaign?.lookup_value || l.campaign || "",
                         subCampaign: l.subCampaign?.lookup_value || l.subCampaign || "",
+                        referredBy: l.referredBy?._id || l.referredBy || "",
                         owner: l.assignment?.assignedTo?._id || l.assignment?.assignedTo || "",
                         teams: Array.isArray(l.assignment?.team)
                             ? l.assignment.team.map((t: any) => typeof t === 'object' ? (t?._id || t?.id) : t).filter(Boolean)
@@ -400,6 +404,9 @@ function SearchableDropdown({
                         description: l.description || "",
                         tags: l.tags || [],
                     });
+                    if (l.referredBy && typeof l.referredBy === "object") {
+                        setReferredByContact(l.referredBy);
+                    }
                 } else if (existingContact) {
                     const c = existingContact;
                     setFormData((prev: any) => ({
@@ -500,6 +507,12 @@ function SearchableDropdown({
                 subSource: getLookupId("SubSource", formData.subSource),
                 campaign: getLookupId("Campaign", formData.campaign),
                 subCampaign: getLookupId("Sub Campaign", formData.subCampaign),
+                referredBy: shouldShowReferralContactField(
+                    getLookupValue("Campaign", formData.campaign) || formData.campaign,
+                    getLookupValue("Source", formData.source) || formData.source
+                )
+                    ? (formData.referredBy || null)
+                    : null,
                 location: formData.location || undefined,
                 project: formData.project || undefined,
                 locBlock: formData.projectTowers,
@@ -703,7 +716,26 @@ function SearchableDropdown({
         const options = getLookupsByType(lookupType)
             .filter(l => !parentId || l.parent_id === parentId || (l as any).parent_lookup_id === parentId)
             .map(l => ({ label: l.lookup_value, value: l._id }));
-        return <SelectButton value={formData[field]} options={options} onSelect={(val) => setFormData({ ...formData, [field]: val })} />;
+        return (
+            <SelectButton
+                value={formData[field]}
+                options={options}
+                onSelect={(val) => {
+                    if (field === 'campaign') {
+                        setReferredByContact(null);
+                        setFormData({ ...formData, campaign: val, source: '', subSource: '', referredBy: '' });
+                    } else if (field === 'source') {
+                        setReferredByContact(null);
+                        setFormData({ ...formData, source: val, subSource: '', referredBy: '' });
+                    } else if (field === 'subSource') {
+                        setReferredByContact(null);
+                        setFormData({ ...formData, subSource: val, referredBy: '' });
+                    } else {
+                        setFormData({ ...formData, [field]: val });
+                    }
+                }}
+            />
+        );
     };
 
     const renderLeadMasterSelect = (masterKey: string, field: keyof typeof formData) => {
@@ -1140,7 +1172,10 @@ function SearchableDropdown({
                                     <SelectButton
                                         value={formData.campaign}
                                         options={leadMasterFields.campaigns.map((c: any) => ({ label: c.name, value: c.name }))}
-                                        onSelect={(val) => setFormData({ ...formData, campaign: val, source: "", subSource: "" })}
+                                        onSelect={(val) => {
+                                            setReferredByContact(null);
+                                            setFormData({ ...formData, campaign: val, source: "", subSource: "", referredBy: "" });
+                                        }}
                                     />
                                 ) : renderSingleSelect("Campaign", "campaign")}
                             </Field>
@@ -1150,7 +1185,10 @@ function SearchableDropdown({
                                     <SelectButton
                                         value={formData.source}
                                         options={(leadMasterFields?.campaigns?.find((c: any) => c.name === formData.campaign)?.sources || []).map((s: any) => ({ label: s.name, value: s.name }))}
-                                        onSelect={(val) => setFormData({ ...formData, source: val, subSource: "" })}
+                                        onSelect={(val) => {
+                                            setReferredByContact(null);
+                                            setFormData({ ...formData, source: val, subSource: "", referredBy: "" });
+                                        }}
                                     />
                                 ) : renderSingleSelect("Source", "source", formData.campaign)}
                             </Field>
@@ -1160,10 +1198,28 @@ function SearchableDropdown({
                                     <SelectButton
                                         value={formData.subSource}
                                         options={(leadMasterFields?.campaigns?.find((c: any) => c.name === formData.campaign)?.sources?.find((s: any) => s.name === formData.source)?.mediums || []).map((m: any) => ({ label: m, value: m }))}
-                                        onSelect={(val) => setFormData({ ...formData, subSource: val })}
+                                        onSelect={(val) => {
+                                            setReferredByContact(null);
+                                            setFormData({ ...formData, subSource: val, referredBy: "" });
+                                        }}
                                     />
                                 ) : (formData.source ? renderSingleSelect("SubSource", "subSource", formData.source) : null)}
                             </Field>
+
+                            {shouldShowReferralContactField(
+                                getLookupValue("Campaign", formData.campaign) || formData.campaign,
+                                getLookupValue("Source", formData.source) || formData.source
+                            ) ? (
+                                <ReferralContactField
+                                    subSource={getLookupValue("SubSource", formData.subSource) || formData.subSource}
+                                    value={formData.referredBy}
+                                    selectedContact={referredByContact}
+                                    onSelect={(contactId, contactObj) => {
+                                        setReferredByContact(contactObj);
+                                        setFormData({ ...formData, referredBy: contactId || "" });
+                                    }}
+                                />
+                            ) : null}
                             <Field label="Assignment">
                                 <Text style={[styles.subLabel, { color: theme.textSecondary }]}>Team(s)</Text>
                                 <TouchableOpacity 
